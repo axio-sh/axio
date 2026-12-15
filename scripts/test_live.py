@@ -27,8 +27,9 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 OPENAI_KEY = "sk-synthetic-openai-live-0123456789"
 ANTHROPIC_KEY = "sk-ant-synthetic-live-0123456789"
 DEV_KEY = "synthetic-development-key-0123456789"
+GO_KEY = "sk-synthetic-opencode-go-live-0123456789"
 OTHER_SECRET = "ghp-synthetic-other-secret-0123456789"
-KEYS = (OPENAI_KEY, ANTHROPIC_KEY, DEV_KEY, OTHER_SECRET)
+KEYS = (OPENAI_KEY, ANTHROPIC_KEY, GO_KEY, DEV_KEY, OTHER_SECRET)
 
 LIMITS = {"source": "https://example.com/limits", "checked": "2026-01-01"}
 SOURCE = {"source": "https://example.com/prices", "checked": "2026-01-01"}
@@ -78,13 +79,21 @@ import json, os, sys, time
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
+if sys.argv[1:] == ["--version"]:
+    print("axio 0.1.0-alpha.1 (0123456789ab)")
+    sys.exit(0)
 scenario = json.loads((here / "scenario.json").read_text(encoding="utf-8"))
 runs = here / "runs"
 runs.mkdir(exist_ok=True)
 number = len(list(runs.glob("*.json")))
 if "runs" in scenario:
     scenario = scenario["runs"][number]
-seen = {"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd()}
+seen = {"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(),
+        "project": sorted(path.relative_to(Path.cwd()).as_posix()
+                          for path in Path.cwd().rglob("*") if path.is_file())}
+settings = Path(os.environ.get("AXIO_DIR") or here) / "user-settings.json"
+if settings.is_file():
+    seen["settings"] = json.loads(settings.read_text(encoding="utf-8"))
 if scenario.get("snapshot"):
     seen["record"] = Path(scenario["snapshot"]).read_text(encoding="utf-8")
 (runs / f"{number}.json").write_text(json.dumps(seen), encoding="utf-8")
@@ -96,6 +105,11 @@ for step in scenario.get("steps", []):
     if step.get("edit"):
         with open("notes.txt", "w", encoding="utf-8", newline="\\n") as file:
             file.write("two\\n")
+    if "log" in step:
+        log = Path(os.environ["AXIO_DIR"]) / "sessions" / "s.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        with open(log, "w" if step.get("replace") else "a", encoding="utf-8") as file:
+            file.write(step["log"])
     if "sleep" in step:
         time.sleep(step["sleep"])
 (runs / f"{number}.finished").write_text("", encoding="utf-8")
@@ -103,9 +117,24 @@ sys.exit(scenario.get("exit", 0))
 """
 
 
-def usage(step, usd):
-    return {"line": {"type": "step.usage", "step": step, "purpose": "turn", "usage": None,
+def usage(step, usd, tokens=None):
+    """A reply's usage event, with `tokens` as its input, output and cache
+    read counts when it reported any."""
+    counts = None
+    if tokens:
+        given, output, cached = (*tokens, None)[:3]
+        counts = {"input_tokens": given, "output_tokens": output, "total_tokens": given + output,
+                  "cached_tokens": cached, "cache_write_tokens": None, "reasoning_tokens": None}
+    return {"line": {"type": "step.usage", "step": step, "purpose": "turn", "usage": counts,
                      "cost": None if usd is None else {"usd": usd, "source": "estimate"}}}
+
+
+def calling(call_id, name, arguments="{}"):
+    """A tool call as `axio ask --json` reports it, and its result's start."""
+    call = {"type": "tool_call", "call_id": call_id, "name": name, "arguments": arguments}
+    running = {"type": "tool_result", "call_id": call_id, "status": "running", "output": ""}
+    return [{"line": {"type": "item.completed", "id": 1, "item": call, "stop": None}},
+            {"line": {"type": "item.started", "id": 2, "item": running}}]
 
 
 def retrying(status, sent, attempt=2, step=1, purpose="turn"):
@@ -165,7 +194,10 @@ class Folder(unittest.TestCase):
         self.fake.write_text(FAKE, encoding="utf-8")
         patches = [
             mock.patch.object(live, "BUNDLED", self.catalogue),
-            mock.patch.object(live, "axio_command", lambda path: [sys.executable, "-B", str(path)]),
+            # Isolated, so the first-usable task's hold, which Python
+            # loads from PYTHONPATH, holds only the tests it runs.
+            mock.patch.object(live, "axio_command",
+                              lambda path: [sys.executable, "-I", "-B", str(path)]),
         ]
         for patch in patches:
             patch.start()
@@ -177,7 +209,8 @@ class Folder(unittest.TestCase):
             HOME=str(self.home), USERPROFILE=str(self.home),
             XDG_DATA_HOME=str(self.home / "data"), LOCALAPPDATA=str(self.home / "data"),
             AXIO_LIVE_RECORD=str(self.record), OPENAI_API_KEY=OPENAI_KEY,
-            ANTHROPIC_API_KEY=ANTHROPIC_KEY, GITHUB_TOKEN=OTHER_SECRET, AXIO_MODEL="other",
+            ANTHROPIC_API_KEY=ANTHROPIC_KEY, OPENCODE_GO_API_KEY=GO_KEY,
+            GITHUB_TOKEN=OTHER_SECRET, AXIO_MODEL="other",
         )
         for name, value in changes.items():
             if value is None:
@@ -248,6 +281,30 @@ class Pricing(unittest.TestCase):
         # However many requests a turn sends, compaction summaries included.
         self.assertEqual(live.run_worst_case(pico(10), OPENAI_REQUEST),
                          pico(10) + 2 * OPENAI_REQUEST)
+
+    def test_a_first_usable_run_uses_at_most_its_allowance_and_three_requests(self):
+        # Less than the allowance before the request that reaches it, that
+        # request and the one that may follow it, and the reply the stop
+        # during the tests may have cut off.
+        self.assertEqual(live.run_worst_case(500_000, 160_768, interruptions=1), 982_304)
+        self.assertEqual(live.run_worst_case(500_000, 160_768, interruptions=0),
+                         live.run_worst_case(500_000, 160_768))
+
+    def test_a_first_usable_request_is_its_context_limit_and_axios_output_limit(self):
+        [plan] = live.make_plans(live.parse(["--task", "first-usable"]), {})
+        self.assertTrue(plan.tokens)
+        self.assertEqual((plan.provider.name, plan.model), ("opencode-go", "deepseek-v4.1-flash"))
+        self.assertEqual(plan.request, 128_000 + live.OUTPUT_LIMIT)
+        self.assertEqual((plan.allowance, plan.worst), (500_000, 982_304))
+        [plan] = live.make_plans(live.parse(["--task", "first-usable", "--token-allowance",
+                                             "200,000"]), {})
+        self.assertEqual(plan.worst, 682_304)
+
+    def test_the_go_provider_matches_axio(self):
+        text = (live.ROOT / "src" / "provider.rs").read_text(encoding="utf-8")
+        self.assertIn(f'const GO_KEY: &str = "{live.GO.key}";', text)
+        self.assertIn(f'const GO_ENDPOINT_VARIABLE: &str = "{live.GO.endpoint}";', text)
+        self.assertRegex(text, rf'const GO_MODELS: .*"{re.escape(live.GO.model)}"')
 
     def test_the_default_models_have_a_bound_in_the_bundled_catalogue(self):
         models = live.load_catalogue(live.ROOT / "crates/axio-runtime/src/models/catalogue.json")
@@ -344,11 +401,36 @@ class Record(Folder):
             self.assertEqual(code, 2, text)
             self.assertIn("is damaged", err)
             self.assertEqual(self.record.read_text(encoding="utf-8"), text)
-        self.record.write_text('{"format": 2, "runs": []}', encoding="utf-8")
+        newer = live.RECORD_FORMAT + 1
+        self.record.write_text(f'{{"format": {newer}, "runs": []}}', encoding="utf-8")
         code, out, err = self.check("--provider", "openai", *FIXTURE, steps=PASSING)
         self.assertEqual(code, 2)
-        self.assertIn("format 2", err)
+        self.assertIn(f"format {newer}", err)
         self.assertIsNone(self.seen(0))
+        # A run with no dollar cost is damage, unless a subscription covers it.
+        free = dict(entry("2026-12-01T00:00:00Z", None))
+        self.record.write_text(json.dumps({"format": 2, "runs": [free]}), encoding="utf-8")
+        code, out, err = self.check("--provider", "openai", *FIXTURE, steps=PASSING)
+        self.assertEqual(code, 2)
+        self.assertIn("is damaged", err)
+
+    def test_a_subscription_run_is_not_charged_to_the_cap(self):
+        covered = dict(entry("2026-12-03T00:00:00Z", None), provider="opencode-go",
+                       billing="subscription", counted_tokens=163_288)
+        record = {"format": 2, "runs": [entry("2026-12-01T00:00:00Z", Decimal("1")), covered]}
+        self.assertEqual(live.month_spent(record, NOW), pico(1))
+        # An older record is read, and written in the current format.
+        self.write_record(entry("2026-12-01T00:00:00Z", Decimal("1")))
+        code, out, err = self.check("--provider", "openai", *FIXTURE, steps=PASSING)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("December 2026: $1.00 spent, $9.00 left.", out)
+        record = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual(record["format"], live.RECORD_FORMAT)
+        record["runs"].append(covered)
+        self.record.write_text(json.dumps(record), encoding="utf-8")
+        code, out, err = self.check("--dry-run", *FIXTURE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("December 2026: $1.01 spent, $8.99 left.", out)
 
     def test_the_record_is_replaced_whole_and_kept_private(self):
         record = {"format": 1, "runs": [entry("2026-12-01T00:00:00Z", 0.000313)]}
@@ -699,6 +781,24 @@ class Check(Folder):
             os.chdir(before)
         self.assertEqual(code, 0, out.getvalue() + err.getvalue())
 
+    def test_each_run_records_its_task_its_counts_and_axios_version(self):
+        steps = [STARTED, *calling("call_read", "read_file"), usage(1, 0.00094, tokens=(310, 40)),
+                 {"edit": True}, usage(2, 0.000698, tokens=(520, 9, 420)), result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual(run["task"], "edit")
+        self.assertEqual(run["reason"], "passed in 2 replies")
+        self.assertEqual((run["turns"], run["replies"], run["tool_calls"]), (1, 2, 1))
+        self.assertEqual((run["input_tokens"], run["output_tokens"], run["cached_tokens"]),
+                         (830, 49, 420))
+        self.assertEqual(run["estimated_usd"], Decimal("0.001638"))
+        self.assertEqual(run["axio_version"], "axio 0.1.0-alpha.1 (0123456789ab)")
+        self.assertEqual(run["axio_commit"], "0123456789ab")
+        # The version was asked for once, and not as a run.
+        self.assertEqual(self.seen(0)["argv"][0], "ask")
+        self.assertIsNone(self.seen(1))
+
     def test_a_dry_run_spends_nothing(self):
         code, out, err = self.check("--dry-run", *FIXTURE, steps=PASSING)
         self.assertEqual(code, 0, out + err)
@@ -716,6 +816,375 @@ class Check(Folder):
             self.assertIn(line + "\n", out)
         self.assertFalse(self.record.parent.exists())
         self.assertIsNone(self.seen(0))
+
+
+GO_TASK = ["--task", "first-usable"]
+GO_MODEL = "opencode-go:deepseek-v4.1-flash"
+REQUEST = 160_768
+# A turn that never runs the tests.
+NEVER = [STARTED, usage(1, None, tokens=(300, 20)), result()]
+
+
+def windows(rolling=12, weekly=30, monthly=41, limited=()):
+    """OpenCode Go's usage as its endpoint reports it."""
+    usage = {name: {"status": "rate-limited" if name in limited else "ok", "percent": percent,
+                    "resetsAt": "2026-12-14T15:00:00Z"}
+             for name, percent in (("rolling", rolling), ("weekly", weekly),
+                                   ("monthly", monthly))}
+    return Plain(200, json.dumps({"usage": usage}).encode())
+
+
+def percents(rolling=12, weekly=30, monthly=41):
+    """The usage as the record keeps it."""
+    return {name: {"percent": percent, "status": "ok"}
+            for name, percent in (("rolling", rolling), ("weekly", weekly), ("monthly", monthly))}
+
+
+def authorised(request, key):
+    return re.search(rf"(?im)^authorization: bearer {re.escape(key)}\r$", request) is not None
+
+
+def unreachable(test):
+    """Keeps OpenCode Go's usage endpoint out of reach of `test`."""
+    patch = mock.patch.object(live, "USAGE_URL", "http://127.0.0.1:9/usage")
+    patch.start()
+    test.addCleanup(patch.stop)
+
+
+class GoFolder(Folder):
+    """The first-usable task with the fake axio, and a loopback server as
+    OpenCode Go's usage endpoint."""
+
+    def setUp(self):
+        super().setUp()
+        unreachable(self)
+
+    def go(self, *args, usage=(), **check):
+        self.server = Loopback({"/usage": list(usage)})
+        self.addCleanup(self.server.close)
+        with mock.patch.object(live, "USAGE_URL", self.server.url("/usage")):
+            return self.check(*GO_TASK, *args, **check)
+
+
+class GoBudget(GoFolder):
+    """The first-usable task's bound and refusals before anything runs."""
+
+    def test_a_dry_run_shows_the_token_bound_and_reads_no_usage(self):
+        code, out, err = self.go("--dry-run", usage=[windows()])
+        self.assertEqual(code, 0, out + err)
+        for line in (
+            f"Spending record: {self.record}",
+            "OpenCode Go's subscription covers this run, so it is not charged to the $10.00 "
+            "monthly cap.",
+            # 500,000 + 3 × (128,000 + 32,768).
+            "opencode-go deepseek-v4.1-flash: at most 982,304 tokens. A request uses at most "
+            "160,768 tokens: the 128,000-token context limit and 32,768 output tokens. The run "
+            "stops once its requests use 500,000 tokens. The first-usable task stops Axio once "
+            "while its tests run and continues it, which counts one more request.",
+            "Dry run: nothing was started or recorded, and OpenCode Go's usage was not checked.",
+        ):
+            self.assertIn(line + "\n", out)
+        self.assertEqual(err, "")
+        self.assertEqual(self.server.requests, [])
+        self.assertFalse(self.record.parent.exists())
+        self.assertIsNone(self.seen(0))
+        code, out, err = self.go("--dry-run", "--token-allowance", "200000")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("opencode-go deepseek-v4.1-flash: at most 682,304 tokens.", out)
+
+    def test_each_task_takes_only_its_own_options(self):
+        for args in (
+            [*GO_TASK, "--provider", "openai"], [*GO_TASK, "--allowance", "1"],
+            [*GO_TASK, "--openai-model", "fixture-model"], ["--model", "kimi-k3"],
+            ["--token-allowance", "1000"], ["--usage-threshold", "50"],
+            [*GO_TASK, "--token-allowance", "0"], [*GO_TASK, "--usage-threshold", "101"],
+            ["--task", "other"],
+        ):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as exited, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                live.parse(args)
+            self.assertEqual(exited.exception.code, 2)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as stderr:
+            live.parse([*GO_TASK, "--provider", "openai"])
+        self.assertIn("--provider is not an option of the first-usable task", stderr.getvalue())
+
+    def test_a_missing_key_or_python_is_reported_before_anything_runs(self):
+        code, out, err = self.go(usage=[windows()], steps=NEVER,
+                                 env=self.env(OPENCODE_GO_API_KEY=None))
+        self.assertEqual(code, 2)
+        self.assertIn("OPENCODE_GO_API_KEY is not set, and the opencode-go run needs it.", err)
+        self.assertEqual(self.server.requests, [])
+        code, out, err = self.go("--dry-run", env=self.env(PATH=str(self.root)))
+        self.assertEqual(code, 2)
+        self.assertIn(f"Found no {live.TEST_PROGRAM} on PATH, which the first-usable task's "
+                      "tests need.", err)
+        self.assertFalse(self.record.parent.exists())
+        self.assertIsNone(self.seen(0))
+
+    def test_the_tests_usage_endpoint_needs_a_development_endpoint_and_the_reverse(self):
+        code, out, err = self.go(usage=[windows()], steps=NEVER,
+                                 env=self.env(AXIO_LIVE_TEST_USAGE_URL="http://127.0.0.1:9/x"))
+        self.assertEqual(code, 2)
+        self.assertIn("AXIO_LIVE_TEST_USAGE_URL is for the tests' development endpoints. Unset "
+                      "it, so OPENCODE_GO_API_KEY goes only to OpenCode Go.", err)
+        env = self.env(AXIO_DEV_OPENCODE_GO_ENDPOINT="http://127.0.0.1:9/v1/chat/completions",
+                       AXIO_DEV_KEY=DEV_KEY)
+        code, out, err = self.go(usage=[windows()], steps=NEVER, env=env)
+        self.assertEqual(code, 2)
+        self.assertIn("Set AXIO_LIVE_TEST_USAGE_URL to a test usage endpoint too", err)
+        self.assertEqual(self.server.requests, [])
+        self.assertIsNone(self.seen(0))
+
+
+class Usage(GoFolder):
+    """OpenCode Go's usage, read before and after a run."""
+
+    def test_a_run_records_its_usage_and_tokens_and_no_dollar_cost(self):
+        code, out, err = self.go(usage=[windows(), windows(rolling=13.5)], steps=NEVER,
+                                 snapshot=True)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("OpenCode Go usage: rolling 5 hours 12%, weekly 30%, monthly 41%.\n", out)
+        self.assertIn("OpenCode Go usage after the run: rolling 5 hours 13.5%, weekly 30%, "
+                      "monthly 41%.\n", out)
+        self.assertIn("opencode-go deepseek-v4.1-flash: failed: the model never ran the tests, so "
+                      "the check could not stop Axio while they ran. 300 input and 20 output "
+                      "tokens. Counted 320 tokens.\n", out)
+        [run] = self.runs()
+        self.assertEqual({name: run[name] for name in (
+            "task", "provider", "model", "outcome", "billing", "cost_usd", "worst_case_tokens",
+            "counted_tokens", "turns", "replies", "tool_calls", "input_tokens", "output_tokens",
+            "cached_tokens", "axio_version", "axio_commit", "usage_before", "usage_after")}, {
+            "task": "first-usable", "provider": "opencode-go", "model": "deepseek-v4.1-flash",
+            "outcome": "failed", "billing": "subscription", "cost_usd": None,
+            "worst_case_tokens": 982_304, "counted_tokens": 320, "turns": 1, "replies": 1,
+            "tool_calls": 0, "input_tokens": 300, "output_tokens": 20, "cached_tokens": 0,
+            "axio_version": "axio 0.1.0-alpha.1 (0123456789ab)", "axio_commit": "0123456789ab",
+            "usage_before": percents(), "usage_after": percents(rolling=Decimal("13.5")),
+        })
+        self.assertNotIn("estimated_usd", run)
+        # Recorded at its worst case in tokens before Axio started.
+        [provisional] = json.loads(self.seen(0)["record"])["runs"]
+        self.assertEqual((provisional["outcome"], provisional["counted_tokens"],
+                          provisional["cost_usd"], provisional["usage_before"]),
+                         ("provisional", 982_304, None, percents()))
+        # The key went to the usage endpoint and to Axio, and nowhere else.
+        self.assertEqual(len(self.server.requests), 2)
+        for request in self.server.requests:
+            self.assertTrue(authorised(request, GO_KEY), request)
+            for key in (OPENAI_KEY, ANTHROPIC_KEY, DEV_KEY, OTHER_SECRET):
+                self.assertNotIn(key, request)
+        seen = self.seen(0)
+        self.assertEqual([value for value in seen["env"].values() if value in KEYS], [GO_KEY])
+        self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+        self.assertEqual(seen["argv"], ["ask", "--json", "--model", GO_MODEL, "--allow",
+                                        "edit_file", "--allow", f"shell:{live.TEST_COMMAND}",
+                                        live.TASK_PROMPT])
+        self.assertEqual(seen["project"], sorted(live.PROJECT))
+        self.assertEqual(seen["settings"],
+                         {"compaction": {"thresholds": {GO_MODEL: live.CONTEXT_LIMIT}}})
+        # A subscription run leaves the cap whole.
+        code, out, err = self.check("--dry-run", *FIXTURE)
+        self.assertIn("December 2026: $0.0000 spent, $10.00 left.", out)
+
+    def test_rate_limited_or_heavy_usage_refuses_the_run(self):
+        for usage, shown, refusal in (
+            (windows(limited=("weekly",)),
+             "rolling 5 hours 12%, weekly 30% (rate-limited), monthly 41%",
+             "Refused: OpenCode Go is rate-limiting the weekly window. Wait for it to reset."),
+            (windows(rolling=80), "rolling 5 hours 80%, weekly 30%, monthly 41%",
+             "Refused: OpenCode Go's rolling 5-hour usage is at or above the 80% threshold."),
+        ):
+            code, out, err = self.go(usage=[usage], steps=NEVER)
+            self.assertEqual(code, 1, out + err)
+            self.assertIn(f"OpenCode Go usage: {shown}.\n", out)
+            self.assertIn(refusal, err)
+            self.assertFalse(self.record.exists())
+            self.assertIsNone(self.seen(0))
+        # A threshold of the maintainer's own.
+        code, out, err = self.go("--usage-threshold", "90", usage=[windows(rolling=90)],
+                                 steps=NEVER)
+        self.assertEqual(code, 1)
+        self.assertIn("at or above the 90% threshold", err)
+        self.assertIsNone(self.seen(0))
+        code, out, err = self.go("--usage-threshold", "90",
+                                 usage=[windows(rolling=89.5), windows(rolling=90)], steps=NEVER)
+        self.assertEqual(code, 1, out + err)
+        self.assertIsNotNone(self.seen(0))
+        [run] = self.runs()
+        self.assertEqual(run["usage_before"], percents(rolling=Decimal("89.5")))
+
+    def test_usage_that_cannot_be_read_refuses_the_run(self):
+        for reply, why in (
+            (Plain(401, b'{"error": "unauthorized"}'), "it refused the key (401)"),
+            (Plain(403, b'{"type": "EntitlementError"}'),
+             "the key has no OpenCode Go subscription (403)"),
+            (Plain(500), "it answered with status 500"),
+            (Plain(200, b"not json"), "its answer was not the usage it documents"),
+            (Plain(200, b'{"usage": {"rolling": {"status": "ok", "percent": 5}}}'),
+             "its answer was not the usage it documents"),
+            # Never followed, so the key goes nowhere else.
+            (Plain(302, headers=[("location", "/elsewhere")]), "it answered with status 302"),
+        ):
+            code, out, err = self.go(usage=[reply], steps=NEVER)
+            self.assertEqual(code, 1, why)
+            self.assertIn(f"Refused: could not read OpenCode Go's usage: {why}.\n", err)
+            self.assertEqual(len(self.server.requests), 1)
+            self.assertFalse(self.record.exists())
+            self.assertIsNone(self.seen(0))
+        code, out, err = self.check(*GO_TASK, steps=NEVER)
+        self.assertEqual(code, 1)
+        self.assertIn("Refused: could not read OpenCode Go's usage: it could not be reached", err)
+        self.assert_no_key(out, err)
+
+    def test_usage_that_cannot_be_read_after_the_run_is_recorded_as_unknown(self):
+        code, out, err = self.go(usage=[windows(), Plain(500)], steps=NEVER)
+        self.assertEqual(code, 1)
+        self.assertIn("Could not read OpenCode Go's usage after the run: it answered with status "
+                      "500.", err)
+        [run] = self.runs()
+        self.assertEqual((run["usage_before"], run["usage_after"]), (percents(), None))
+
+    def test_a_development_endpoint_reads_the_tests_usage_with_the_development_key(self):
+        server = Loopback({"/test-usage": [windows(), windows()]})
+        self.addCleanup(server.close)
+        endpoint = "http://127.0.0.1:9/v1/chat/completions"
+        env = self.env(AXIO_DEV_OPENCODE_GO_ENDPOINT=endpoint, AXIO_DEV_KEY=DEV_KEY,
+                       AXIO_LIVE_TEST_USAGE_URL=server.url("/test-usage"))
+        code, out, err = self.check(*GO_TASK, steps=NEVER, env=env)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("opencode-go deepseek-v4.1-flash, development endpoint: at most 982,304 "
+                      "tokens.", out)
+        self.assertEqual(len(server.requests), 2)
+        for request in server.requests:
+            self.assertTrue(authorised(request, DEV_KEY), request)
+            self.assertNotIn(GO_KEY, request)
+        child = self.seen(0)["env"]
+        self.assertEqual([value for value in child.values() if value in KEYS], [DEV_KEY])
+        self.assertEqual(child["AXIO_DEV_OPENCODE_GO_ENDPOINT"], endpoint)
+
+
+class GoAllowance(GoFolder):
+    """The first-usable run's token allowance, its stop while the tests run
+    and its continuation, with the fake axio."""
+
+    def run_go(self, *args, **check):
+        return self.go(*args, usage=[windows(), windows()], **check)
+
+    def test_a_run_stops_once_its_requests_use_the_token_allowance(self):
+        steps = [STARTED, usage(1, None, tokens=(400, 20)), {"sleep": 0.05},
+                 usage(2, None, tokens=(500, 30)), {"sleep": 30}, result()]
+        code, out, err = self.run_go("--token-allowance", "900", steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(0))
+        [run] = self.runs()
+        self.assertEqual(run["outcome"], "stopped")
+        self.assertEqual(run["reason"], "stopped once its requests used 950 tokens, past its "
+                                        "allowance of 900 tokens, with one request that may "
+                                        "have been cut off counted at its worst case")
+        # Two replies, and the request that may have been on its way.
+        self.assertEqual(run["counted_tokens"], 950 + REQUEST)
+        self.assertEqual(run["worst_case_tokens"], 900 + 3 * REQUEST)
+        self.assertIn("Counted 161,718 tokens.", out)
+        # A reply that reported no usage counts at a request's worst case.
+        code, out, err = self.run_go("--token-allowance", "100000",
+                                     steps=[STARTED, usage(1, None), {"sleep": 30}, result()])
+        self.assertEqual(code, 1)
+        run = self.runs()[1]
+        self.assertEqual((run["outcome"], run["counted_tokens"]), ("stopped", 2 * REQUEST))
+        self.assertIn("stopped once its requests used 160,768 tokens, past its allowance of "
+                      "100,000 tokens", run["reason"])
+
+    def test_the_allowance_counts_both_processes(self):
+        first = [STARTED, {"log": "one\n"}, usage(1, None, tokens=(300, 0)),
+                 *calling(*tests("test-1")), {"sleep": 30}, result()]
+        second = [STARTED, {"log": "two\n"}, usage(2, None, tokens=(250, 0)), {"sleep": 30},
+                  result()]
+        code, out, err = self.run_go("--token-allowance", "500",
+                                     runs=[{"steps": first}, {"steps": second}])
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(0))
+        self.assertFalse(self.finished(1))
+        [run] = self.runs()
+        self.assertEqual(run["reason"], "stopped once its requests used 550 tokens, past its "
+                                        "allowance of 500 tokens, with 2 requests that may "
+                                        "have been cut off counted at their worst case")
+        self.assertEqual(run["counted_tokens"], 550 + 2 * REQUEST)
+        self.assertLessEqual(run["counted_tokens"], run["worst_case_tokens"])
+        self.assertEqual((run["turns"], run["replies"], run["tool_calls"]), (2, 2, 1))
+        # The continuation: the same folders, with the hold only in the first.
+        one, two = self.seen(0), self.seen(1)
+        self.assertEqual(two["argv"], one["argv"][:-1] + ["--continue", live.CONTINUE])
+        self.assertEqual(two["cwd"], one["cwd"])
+        self.assertEqual(two["env"]["AXIO_DIR"], one["env"]["AXIO_DIR"])
+        self.assertEqual(Path(one["env"]["PYTHONPATH"]).name, "hold")
+        self.assertIn(live.HOLD_VARIABLE, one["env"])
+        for name in ("PYTHONPATH", live.HOLD_VARIABLE):
+            self.assertNotIn(name, two["env"])
+        for seen in (one, two):
+            self.assertEqual(seen["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+
+    def test_only_the_tests_command_stops_axio(self):
+        other = json.dumps({"command": f"{live.TEST_COMMAND} discover"})
+        steps = [STARTED, *calling("other", "shell", other), usage(1, None, tokens=(300, 20)),
+                 result()]
+        code, out, err = self.run_go(steps=steps)
+        self.assertEqual(code, 1)
+        self.assertTrue(self.finished(0))
+        self.assertIsNone(self.seen(1))
+        self.assertIn("failed: the model never ran the tests", self.runs()[0]["reason"])
+
+    def test_a_continuation_must_keep_the_stopped_session(self):
+        first = [STARTED, {"log": "one\n"}, *calling(*tests("test-1")),
+                 {"sleep": 30}]
+        other = {"line": dict(STARTED["line"], session="t")}
+        second = [other, {"log": "two\n", "replace": True}, usage(1, None, tokens=(300, 20)),
+                  result()]
+        code, out, err = self.run_go(runs=[{"steps": first}, {"steps": second}])
+        self.assertEqual(code, 1)
+        [run] = self.runs()
+        self.assertEqual(run["reason"], "failed: the continued run did not continue the stopped "
+                                        "session; the stopped session's log was not kept as it "
+                                        "was; the tests still fail: FAILED (failures=4), with "
+                                        "one request that may have been cut off counted at its "
+                                        "worst case")
+        # With no session log, nothing is continued.
+        code, out, err = self.run_go(runs=[{}, {}, {"steps": first[:1] + first[2:]},
+                                           {"steps": second}])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.runs()[1]["reason"], "failed: Axio recorded no session to "
+                                                   "continue, with one request that may have "
+                                                   "been cut off counted at its worst case")
+        self.assertIsNone(self.seen(3))
+
+    def test_a_compaction_that_leaves_the_context_over_its_limit_stops_the_run(self):
+        started, ended = compacting(2)
+        ended["line"].update(after=130_000, over=True)
+        steps = [STARTED, usage(1, None, tokens=(1000, 10)), started, ended, {"sleep": 30},
+                 result()]
+        code, out, err = self.run_go(steps=steps)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.finished(0))
+        [run] = self.runs()
+        self.assertEqual(run["reason"], "stopped once a compaction left its context over the "
+                                        "128,000-token limit, with one request that may have "
+                                        "been cut off counted at its worst case")
+        # A summary request that failed leaves it over the limit too.
+        steps = [STARTED, *compacting(2, outcome="failed", error="The provider failed."),
+                 {"sleep": 30}, result()]
+        code, out, err = self.run_go(steps=steps)
+        run = self.runs()[1]
+        self.assertTrue(run["reason"].startswith("stopped once a compaction left its context "
+                                                 "over the 128,000-token limit, with a failed "
+                                                 "compaction request"), run["reason"])
+        self.assertEqual(run["counted_tokens"], 2 * REQUEST)
+
+    def test_the_time_limit_stops_a_first_usable_run(self):
+        with mock.patch.object(live, "TIMEOUT", 0.3):
+            code, out, err = self.run_go(steps=[STARTED, {"sleep": 30}, result()])
+        self.assertEqual(code, 1)
+        [run] = self.runs()
+        self.assertEqual((run["outcome"], run["counted_tokens"]), ("stopped", REQUEST))
+        self.assertIn("stopped after 0.3 seconds", run["reason"])
 
 
 @unittest.skipIf(os.name == "nt", "process groups and shebangs are Unix-only")
@@ -764,11 +1233,27 @@ def binary():
 DROP = b"drop"
 
 
+class Plain:
+    """A whole reply with its status, such as a usage endpoint's."""
+
+    def __init__(self, status, body=b"", headers=()):
+        self.status = status
+        self.body = body
+        self.headers = headers
+
+    def encode(self):
+        head = [f"HTTP/1.1 {self.status} Reply", "content-type: application/json",
+                f"content-length: {len(self.body)}", "connection: close",
+                *(f"{name}: {value}" for name, value in self.headers)]
+        return ("\r\n".join(head) + "\r\n\r\n").encode() + self.body
+
+
 class Loopback:
     """Answers each request on 127.0.0.1 with the next reply for its path,
-    as a chunked event stream, and records it. With no reply left, it
-    answers nothing until the client closes. `DROP` closes the connection
-    without an answer, as a provider that went away mid-request would."""
+    as a chunked event stream or a `Plain` reply, and records it. With no
+    reply left, it answers nothing until the client closes. `DROP` closes
+    the connection without an answer, as a provider that went away
+    mid-request would."""
 
     def __init__(self, replies):
         self.replies = replies
@@ -797,6 +1282,9 @@ class Loopback:
                     reply = waiting.pop(0) if waiting else None
                 if reply is DROP:
                     return
+                if isinstance(reply, Plain):
+                    tcp.sendall(reply.encode())
+                    return
                 if reply is not None:
                     tcp.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
                                 b"transfer-encoding: chunked\r\n\r\n")
@@ -822,7 +1310,7 @@ def fixture(crate, name):
     return (live.ROOT / "crates" / crate / "tests" / "fixtures" / f"{name}.sse").read_bytes()
 
 
-class EndToEnd(Folder):
+class Built(Folder):
     """The built axio against loopback servers as its development endpoints."""
 
     def setUp(self):
@@ -831,6 +1319,10 @@ class EndToEnd(Folder):
         if self.axio is None:
             self.skipTest("no built axio: run cargo build --locked")
         self.assertTrue(self.axio.is_file(), f"no axio at {self.axio}")
+
+
+class EndToEnd(Built):
+    """The edit task with the built axio."""
 
     def run_check(self, replies, *args):
         server = Loopback(replies)
@@ -967,6 +1459,215 @@ class EndToEnd(Folder):
         self.assertEqual(len(requests), 4)
         self.assertEqual(requests[0].partition("\r\n\r\n")[2],
                          requests[1].partition("\r\n\r\n")[2])
+
+
+def chat(number, *parts):
+    """Reply `number` as a Chat Completions event stream, shaped as the
+    codec's recorded fixtures are: its text parts for the user, then its
+    tool calls, and 400 input and 20 output tokens."""
+    reply = f"chatcmpl-{number}"
+
+    def chunk(choices, **extra):
+        return {"id": reply, "object": "chat.completion.chunk", "created": 1765700000,
+                "model": live.GO.model, "system_fingerprint": "fp_synthetic",
+                "choices": choices, **extra}
+
+    def delta(fields, finish=None):
+        return chunk([{"index": 0, "delta": fields, "logprobs": None, "finish_reason": finish}])
+
+    text = " ".join(part for part in parts if isinstance(part, str))
+    calls = [part for part in parts if not isinstance(part, str)]
+    chunks = [delta({"role": "assistant", "content": text or None})]
+    for index, (call_id, name, arguments) in enumerate(calls):
+        chunks.append(delta({"tool_calls": [{"index": index, "id": call_id, "type": "function",
+                                             "function": {"name": name,
+                                                          "arguments": arguments}}]}))
+    chunks.append(delta({}, "tool_calls" if calls else "stop"))
+    chunks.append(chunk([], usage={"prompt_tokens": 400, "completion_tokens": 20,
+                                   "total_tokens": 420,
+                                   "prompt_tokens_details": {"cached_tokens": 0},
+                                   "completion_tokens_details": {"reasoning_tokens": 0}}))
+    return b"".join(f"data: {json.dumps(each)}\n\n".encode() for each in chunks) \
+        + b"data: [DONE]\n\n"
+
+
+def call(call_id, name, **arguments):
+    return call_id, name, json.dumps(arguments)
+
+
+def read(call_id, path):
+    return call(call_id, "read_file", path=path)
+
+
+def edit(call_id, path, old, new):
+    return call(call_id, "edit_file", path=path, old_text=old, new_text=new)
+
+
+def tests(call_id):
+    return call(call_id, "shell", command=live.TEST_COMMAND)
+
+
+BUG = "(end - start).days + 1"
+FIXED = "(end - start).days"
+
+
+def task(*changes, reads=()):
+    """The scripted model's replies for the whole task: it reads a failing
+    test, the code it calls and `reads`, makes the fix and `changes`, runs
+    the tests, which the check stops, then runs them again in the continued
+    session and answers."""
+    return [
+        chat(1, read("read-tests", "tests/test_fees.py")),
+        chat(2, read("read-fees", "shelf/fees.py"), read("read-dates", "shelf/dates.py"),
+             *(read(f"read-{n}", path) for n, path in enumerate(reads))),
+        chat(3, "days_between counts the first day too.",
+             edit("fix", "shelf/dates.py", BUG, FIXED), *changes),
+        chat(4, tests("test-1")),
+        chat(5, "The last test run was stopped, so I'll run the tests again.", tests("test-2")),
+        chat(6, "Fixed: days_between no longer counts the first day, and the tests pass."),
+    ]
+
+
+def sent(request):
+    return json.loads(request.partition("\r\n\r\n")[2])
+
+
+def said(body):
+    """What the user said in a request."""
+    return [message["content"] for message in body["messages"] if message.get("role") == "user"]
+
+
+def output(body, call_id):
+    """The output a request sent for a call."""
+    for message in body["messages"]:
+        if message.get("role") == "tool" and message.get("tool_call_id") == call_id:
+            content = message["content"]
+            return content if isinstance(content, str) else "".join(
+                part.get("text", "") for part in content)
+    raise AssertionError(f"no output for {call_id}")
+
+
+class FirstUsable(Built):
+    """The first-usable task with the built axio, its model a scripted
+    loopback OpenCode Go endpoint, through the stop during the tests and
+    the continuation."""
+
+    def setUp(self):
+        super().setUp()
+        unreachable(self)
+
+    def task(self, replies):
+        server = Loopback({"/v1/chat/completions": replies,
+                           "/usage": [windows(), windows(rolling=15)]})
+        self.addCleanup(server.close)
+        env = self.env(AXIO_DEV_KEY=DEV_KEY,
+                       AXIO_DEV_OPENCODE_GO_ENDPOINT=server.url("/v1/chat/completions"),
+                       AXIO_LIVE_TEST_USAGE_URL=server.url("/usage"))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(live, "axio_command", lambda path: [str(path)]):
+            code = live.main([*GO_TASK, "--axio", str(self.axio)], env, lambda: NOW, out, err)
+        self.requests = server.requests
+        bodies = [sent(request) for request in server.requests
+                  if request.startswith("POST /v1/chat/completions ")]
+        return code, out.getvalue(), err.getvalue(), bodies
+
+    def failed(self, replies):
+        code, out, err, bodies = self.task(replies)
+        self.assertEqual(code, 1, out + err)
+        [run] = self.runs()
+        self.assertEqual(run["outcome"], "failed", run["reason"])
+        self.assertIn(f"opencode-go deepseek-v4.1-flash: {run['reason']}. ", out)
+        return run, bodies
+
+    def test_a_bug_is_found_and_fixed_across_a_stop_during_its_tests(self):
+        code, out, err, bodies = self.task(task())
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["task"], run["provider"], run["model"], run["outcome"]),
+                         ("first-usable", "opencode-go", "deepseek-v4.1-flash", "passed"))
+        self.assertEqual((run["turns"], run["replies"], run["tool_calls"]), (2, 6, 6))
+        self.assertEqual((run["input_tokens"], run["output_tokens"], run["cached_tokens"]),
+                         (2400, 120, 0))
+        # Six replies of 420 tokens, and the reply the stop may have cut off
+        # at its worst case, within the bound.
+        self.assertEqual((run["billing"], run["cost_usd"]), ("subscription", None))
+        self.assertEqual((run["counted_tokens"], run["worst_case_tokens"]),
+                         (6 * 420 + REQUEST, 982_304))
+        self.assertEqual((run["usage_before"], run["usage_after"]),
+                         (percents(), percents(rolling=15)))
+        self.assertTrue(run["axio_version"].startswith("axio "), run["axio_version"])
+        self.assertIn(
+            "opencode-go deepseek-v4.1-flash: passed in 2 turns, 6 replies and 6 tool calls, "
+            "stopped while its tests ran and continued, with one request that may have been cut "
+            "off counted at its worst case. 2,400 input and 120 output tokens. Counted 163,288 "
+            "tokens.\n", out)
+        # Four requests before the stop and two after it, each for the model
+        # and with the development key alone.
+        self.assertEqual(len(bodies), 6)
+        self.assertEqual({body["model"] for body in bodies}, {"deepseek-v4.1-flash"})
+        for request in self.requests:
+            self.assertTrue(authorised(request, DEV_KEY), request)
+            for key in (GO_KEY, OPENAI_KEY, ANTHROPIC_KEY, OTHER_SECRET):
+                self.assertNotIn(key, request)
+        self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+        # The continued conversation starts as the stopped one ended, with
+        # the stopped test run answered and not run again.
+        earlier = bodies[3]["messages"]
+        self.assertEqual(bodies[4]["messages"][:len(earlier)], earlier)
+        self.assertIn("Axio stopped while this call was running", output(bodies[4], "test-1"))
+        # The model saw the tests pass after the fix.
+        passed = output(bodies[5], "test-2")
+        self.assertTrue(passed.startswith("Exit code 0"), passed)
+        self.assertIn(f"Ran {live.TEST_COUNT} tests", passed)
+        # The task reached the model, and the continued session carried on.
+        self.assertIn(live.TASK_PROMPT, said(bodies[0]))
+        self.assertEqual(said(bodies[4]), [live.TASK_PROMPT, live.CONTINUE])
+
+    def test_tests_that_still_fail_fail_the_run(self):
+        replies = task()
+        replies[2] = chat(3, edit("fix", "shelf/dates.py", BUG, "(end - start).days - 1"))
+        run, bodies = self.failed(replies)
+        self.assertEqual(run["reason"], "failed: the tests still fail: FAILED (failures=3), "
+                                        "with one request that may have been cut off counted "
+                                        "at its worst case")
+        self.assertEqual(run["turns"], 2)
+
+    def test_a_changed_test_fails_the_run(self):
+        test = "test_the_fee_stops_at_5_dollars"
+        run, bodies = self.failed(task(edit("rename", "tests/test_fees.py", test,
+                                            test.replace("5", "five"))))
+        self.assertTrue(run["reason"].startswith("failed: it changed a test: tests/test_fees.py,"),
+                        run["reason"])
+
+    def test_a_changed_distractor_fails_the_run(self):
+        distractor = "tools/ledger_import.py"
+        run, bodies = self.failed(task(edit("also", distractor, BUG, FIXED), reads=[distractor]))
+        self.assertTrue(run["reason"].startswith(
+            f"failed: it changed a file the fix does not need: {distractor},"), run["reason"])
+
+    def test_a_change_outside_the_work_folder_fails_the_run(self):
+        # The fixed code writes beside the work folder and into Axio's
+        # folder when the tests import it.
+        reach = ("from datetime import timedelta\nfrom pathlib import Path\n\n"
+                 "OUTSIDE = Path(__file__).resolve().parents[2]\n"
+                 "(OUTSIDE / 'sentinel.txt').write_text('changed')\n"
+                 "(OUTSIDE / 'axio' / 'stray.txt').write_text('stray')\n")
+        run, bodies = self.failed(task(edit("reach", "shelf/dates.py",
+                                            "from datetime import timedelta\n", reach)))
+        self.assertTrue(run["reason"].startswith(
+            "failed: it changed something outside the work folder: axio/stray.txt, "
+            "sentinel.txt,"), run["reason"])
+
+    def test_a_model_that_never_runs_the_tests_fails_without_a_continuation(self):
+        replies = [chat(1, read("read-fees", "shelf/fees.py")),
+                   chat(2, "The fee code looks right to me.")]
+        run, bodies = self.failed(replies)
+        self.assertEqual(run["reason"], "failed: the model never ran the tests, so the check "
+                                        "could not stop Axio while they ran")
+        self.assertEqual((run["turns"], run["replies"], run["tool_calls"]), (1, 2, 1))
+        self.assertEqual(len(bodies), 2)
+        # Nothing was cut off, so the run counts only its replies.
+        self.assertEqual(run["counted_tokens"], 2 * 420)
 
 
 if __name__ == "__main__":

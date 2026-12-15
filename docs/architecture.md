@@ -2752,14 +2752,16 @@ choice from the `model` setting and the environment.
   contains a colon. An id without a colon stays on the Responses
   provider.
 - **Development endpoints.** For tests and local development,
-  `AXIO_DEV_OPENAI_ENDPOINT` and `AXIO_DEV_ANTHROPIC_ENDPOINT` name a
-  compatible server instead of the official Responses or Messages
+  `AXIO_DEV_OPENAI_ENDPOINT`, `AXIO_DEV_ANTHROPIC_ENDPOINT` and
+  `AXIO_DEV_OPENCODE_GO_ENDPOINT` name a compatible server instead of
+  the official Responses, Messages or OpenCode Go Chat Completions
   endpoint, under the providers' rule: HTTPS, or plain HTTP only to
-  loopback. With either set, its provider's key comes only from
-  `AXIO_DEV_KEY`, never from `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, so
-  a cloud key goes only to its official endpoint
+  loopback. OpenCode Go keeps its session header there. With any of
+  them set, its provider's key comes only from `AXIO_DEV_KEY`, never
+  from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENCODE_GO_API_KEY`,
+  so a cloud key goes only to its official endpoint
   ([decision 19](decisions.md#19--local-model-servers)). The endpoint is
-  checked before the key is read. The three names are working names,
+  checked before the key is read. The four names are working names,
   and commands never inherit `AXIO_DEV_KEY`.
 
 **Approvals.** Every call is checked against approval rules before it
@@ -3048,8 +3050,8 @@ without prices and one the catalogue does not know report their usage
 with a null cost, and that help, version and a scripted run succeed
 with a missing or newer-format catalogue named, while a model run
 refuses it before sending anything. Every
-command test removes both providers' keys, `AXIO_MODEL`, both
-endpoint variables and `AXIO_DEV_MODELS` from the child's environment,
+command test removes every built-in provider's key, `AXIO_MODEL`, the
+three endpoint variables and `AXIO_DEV_MODELS` from the child's environment,
 so a developer's own key is never used. [Core's tests](../crates/axio-core/src/tests/permission.rs)
 cover rule precedence, defaults, path patterns, chains and syntax that
 rules cannot check.
@@ -3111,14 +3113,16 @@ future work.
 ## Live checks
 
 [`scripts/live.py`](../scripts/live.py), which `just live` runs, checks
-Axio against the paid providers within the monthly cap of
-[decision 18](decisions.md#18--live-check-budget). It is a maintainer
+Axio against real providers within the limits of
+[decision 18](decisions.md#18--live-check-budget): the paid providers
+within its monthly cap, and OpenCode Go in tokens and within its
+subscription's usage. It is a maintainer
 tool outside the shipped executable, written in Python with only the
 standard library, and it drives the built `axio ask --json` as any other
 caller would. [CONTRIBUTING](../CONTRIBUTING.md#live-checks) says how to
 run it.
 
-**The task.** Each provider's run starts `axio ask` in a new temporary
+**The edit task.** The default. Each paid provider's run starts `axio ask` in a new temporary
 folder holding `notes.txt`, which says `one`. The prompt asks the model
 to read it with `read_file` and change it to `two` with `edit_file`, and
 `--allow edit_file:notes.txt` allows only that edit. The run passes when
@@ -3177,26 +3181,97 @@ An interrupted one ends the turn, which counts it as cut off. A run that never s
 request and costs nothing. Besides the allowance, the check stops a run
 after ten minutes and on Ctrl+C.
 
-**The record.** A JSON file, `{"format": 1, "runs": [...]}`, private to
-its owner. Each run has its start `time` in UTC, `provider`, `model`,
-`commit`, which is the checkout's, ending `-dirty` when tracked files
-had changed, `outcome`, and `cost_usd` and `worst_case_usd` in US
-dollars, rounded up to six places. A run is appended as `provisional`
+**The first-usable task.** `--task first-usable` runs the
+[Stage 07](roadmap.md#07--first-usable) task on OpenCode Go with
+`deepseek-v4.1-flash`. The check writes an invented Python project, a
+small lending library, into a new temporary folder. Four of its nine
+tests fail because a date helper in another module counts one day too
+many, and no test calls that helper directly. A one-off script outside
+the package counts the same way on purpose, and other modules are
+unrelated. The tests use only `unittest`, so the project needs nothing
+but Python 3 on any platform. `axio ask` runs in the project with
+`--allow edit_file` and `--allow "shell:python3 -m unittest"`
+(`python` on Windows). That rule has no wildcard, so that exact command
+alone runs, and headless approval refuses every other one. Axio writes
+a call's `item.started` before the command starts, so when a shell
+call's command matches, the check stops Axio as it stops any run and
+continues the session with `axio ask --continue` in the same folder and
+`AXIO_DIR`. A `sitecustomize.py` that only the first process's
+`PYTHONPATH` names holds its first test run, so the stop always comes
+while the tests run. Once the continued turn completes, the check
+judges the result itself. The run passes only when the project's tests
+pass in the check's own run, every file the fix does not need is
+byte-identical, with the tests and the look-alike script among them,
+and no file was added or removed. The continued run must continue the
+stopped session, with the stopped session's log as a byte-for-byte
+prefix of its own, no test command may outlive Axio's stop by 20
+seconds, and nothing outside the project may change, Axio's sessions
+and blobs apart, with a sentinel file beside the project and one in
+`AXIO_DIR`. Otherwise it fails and names each reason. A model that never
+runs the tests fails when its turn ends, with nothing continued. Each
+process has the ten-minute limit, and the check's own test run two
+minutes.
+
+**The token bound.** OpenCode Go is a subscription with no per-token
+price, so the first-usable run is bounded in tokens and by the
+subscription's own limits, and is never charged to the cap. The run's
+private settings set the model's `compaction.thresholds` to 128,000
+tokens, so Axio compacts before a request whose estimated context would
+pass it, and the check stops Axio once a compaction leaves the context
+over that limit or fails. Axio asks Chat Completions for no output
+limit, so the bound assumes the same 32,768 output tokens as other
+requests; a longer reply would pass it. One request therefore uses at
+most R = 160,768 tokens. Each reply counts its reported input and
+output tokens, or R when it reports none, and replies and attempts sent
+again count toward the token allowance T, 500,000 unless
+`--token-allowance` sets another, as they do toward A. Both processes
+count toward the one allowance. The stop during the tests may cut off
+one more reply, which counts R in the record but not toward T, or the
+continued run could never start. The run therefore uses less than
+T + 3R: 982,304 tokens with the defaults, which the dry run prints.
+Before Axio starts, the check reads the subscription's usage from
+`https://opencode.ai/inference/go/v1/usage` with the key, and with no
+proxy or redirect, so the key goes only there. It prints the rolling
+5-hour, weekly and monthly percentages, and refuses to start when a
+window is rate-limited, the rolling window is at or above 80%, or
+`--usage-threshold`, or the usage cannot be read. It reads the usage
+again when the run ends. A dry run reads none.
+
+**The record.** A JSON file, `{"format": 2, "runs": [...]}`, private to
+its owner. Each run has its start `time` in UTC, `task`, `provider`,
+`model`, `commit`, which is the checkout's, ending `-dirty` when tracked
+files had changed, `axio_version`, as `axio --version` prints it, and
+`axio_commit`, the commit a stamped build names, which `just live`
+stamps as `just build` does. It also has `outcome` and `reason`, and
+`turns`, `replies`, `tool_calls`, `input_tokens`, `output_tokens` and
+`cached_tokens`. An edit run has `cost_usd` and `worst_case_usd` in US
+dollars, rounded up to six places, and `estimated_usd`, the sum of
+Axio's estimates. A first-usable run has `billing: "subscription"` and
+a null `cost_usd`, since the subscription covers it, `worst_case_tokens`
+and `counted_tokens`, and `usage_before` and `usage_after`, each
+window's percent and status, or null when the usage could not be read
+after the run. A run is appended as `provisional`
 at its worst case before Axio starts, then settled as `passed`,
 `failed`, `stopped` or `interrupted` at its cost, so a crash leaves it
 counted at its worst case. The month's spending is the sum over runs
-that started in the current calendar month (UTC). Each write replaces
+that started in the current calendar month (UTC), apart from runs a
+subscription covers. The check reads format 1 and writes format 2.
+Each write replaces
 the whole file with a new one, written in the same folder and created
 readable by its owner only, and a lock beside the record keeps a second
 check from spending the same budget; the system releases it when the
 check exits, even by crashing. A record the check cannot read, or one in
 a newer format, stops it, since the month's spending would be unknown.
 
-**Development endpoints.** With `AXIO_DEV_OPENAI_ENDPOINT` or
-`AXIO_DEV_ANTHROPIC_ENDPOINT` set, that provider's run goes to the
-endpoint with `AXIO_DEV_KEY` and no cloud key, priced from the
-catalogue in `AXIO_DEV_MODELS` when it is set. The check then requires
-`AXIO_LIVE_RECORD`, so test runs never enter a maintainer's record.
+**Development endpoints.** With `AXIO_DEV_OPENAI_ENDPOINT`,
+`AXIO_DEV_ANTHROPIC_ENDPOINT` or `AXIO_DEV_OPENCODE_GO_ENDPOINT` set,
+that provider's run goes to the endpoint with `AXIO_DEV_KEY` and no
+cloud key, priced from the catalogue in `AXIO_DEV_MODELS` when it is
+set. The check then requires `AXIO_LIVE_RECORD`, so test runs never
+enter a maintainer's record. An OpenCode Go run at a development
+endpoint reads its usage from `AXIO_LIVE_TEST_USAGE_URL` with
+`AXIO_DEV_KEY`, and the check refuses that variable without one, so
+`OPENCODE_GO_API_KEY` never goes anywhere but OpenCode Go.
 
 The [tests](../scripts/test_live.py) run offline. A fake `axio` plays
 scripted events to cover the bound, the refusal over budget, the month's
@@ -3218,7 +3293,20 @@ at W; and a summary that reaches the allowance stops the run. The fake
 `axio` also checks that a summary's usage counts once, that an
 interrupted compaction counts once, and that a summary request sent
 again counts at W with its compaction, whether that replies, fails or
-is stopped at the allowance. CI runs them on all three platforms after the workspace
+is stopped at the allowance. For the first-usable task, the fake covers
+the token bound and an allowance counted across both processes, the
+stop on the test command alone, the continuation's arguments and
+environment, a continuation that loses the stopped session or has none
+to continue, the stop after a compaction left the context over its
+limit, the time limit, the usage recorded before and after, and each
+refusal: a rate-limited window, rolling usage at the threshold, usage
+that cannot be read, a redirect included, and the other task's options.
+The built `axio` then runs it against a loopback server that plays the
+model over Chat Completions and serves the usage, through the stop
+during the tests and the continuation to a pass, and to a failure when
+the tests still fail, a test or the look-alike script changed, the fix
+wrote beside the project and into Axio's folder, or the model never ran
+the tests. CI runs them on all three platforms after the workspace
 tests; the test killed by a signal runs on Unix only.
 
 ## Verification

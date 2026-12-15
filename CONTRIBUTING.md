@@ -83,7 +83,7 @@ Check commit subjects and trailers for personal details before sharing.
 | `just build` | A locked release build for [local evaluation](README.md#try-it-on-real-work), stamped with the commit and a `-modified` suffix if tracked files differ from HEAD | Cargo's |
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
-| `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap; `--dry-run` spends nothing | 0 when every run passed |
+| `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap, or of the Stage 07 task on OpenCode Go with `--task first-usable`; `--dry-run` starts nothing | 0 when every run passed |
 
 Run the CLI with `cargo run` or from `target/`. Do not run
 `cargo install --path .`, which would replace an `axio` or `ax` installed
@@ -223,13 +223,15 @@ checks that the test run leaves its temporary directory empty.
 
 ## Live checks
 
-A live check runs Axio against the paid providers, OpenAI and
-Anthropic, on a small synthetic task. Every check shares one cap of
-US$10 a calendar month (UTC) across all providers
-([decision 18](docs/decisions.md#18--live-check-budget)). Only a
+A live check runs Axio against real providers on a small synthetic
+task ([decision 18](docs/decisions.md#18--live-check-budget)). Only a
 maintainer starts one, by hand, from their own terminal, with keys from
 their own environment. No workflow runs it, GitHub holds no provider
-key, and routine CI never calls a paid provider.
+key, and routine CI never calls a provider.
+
+The edit task, the default, changes one word in one file with each paid
+provider, OpenAI and Anthropic. These runs share one cap of US$10 a
+calendar month (UTC) across all providers.
 
 ```sh
 just live --dry-run   # the worst case and the month's budget; spends nothing
@@ -238,7 +240,8 @@ just live --provider openai --openai-model gpt-5.4-mini
 ```
 
 `just live` builds `axio` from the checkout with `cargo build --locked`,
-then runs [`scripts/live.py`](scripts/live.py), which needs only
+stamped with the commit as `just build` stamps its build, then runs
+[`scripts/live.py`](scripts/live.py), which needs only
 Python 3. Each run takes its key from its own provider's variable,
 `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, and receives no other key. The
 default models are the cheapest suitable ones in the catalogue,
@@ -255,12 +258,41 @@ been billed, and a summary request that failed, count at a request's
 worst case.
 [Live checks](docs/architecture.md#live-checks) explains the bound.
 
+The first-usable task is the [Stage 07](docs/roadmap.md#07--first-usable)
+task on OpenCode Go with `deepseek-v4.1-flash`. Axio finds and fixes a
+planted bug in an invented Python project, is stopped while its tests
+run, and continues the session. The check then judges the result
+itself: the tests pass in its own run, only the source file the fix
+needs has changed, and nothing outside the project has. It needs
+`OPENCODE_GO_API_KEY`, which no other run receives, and `python3` on
+`PATH`, or `python` on Windows.
+
+```sh
+just live --task first-usable --dry-run   # the token bound; starts nothing
+just live --task first-usable
+```
+
+OpenCode Go is a subscription, so these runs are not charged to the cap.
+They are bounded in tokens instead. Axio compacts each request's context
+below 128,000 tokens, and the run stops once its requests use 500,000
+tokens, unless `--token-allowance` sets another figure. The dry run
+prints the worst case: 982,304 tokens with the defaults. Before
+starting, the check reads the subscription's usage from OpenCode Go,
+sending the key only there, and prints the rolling 5-hour, weekly and
+monthly percentages. It refuses to start when a window is rate-limited
+or the rolling window is at or above 80%, or `--usage-threshold`. It
+reads the usage again afterwards and records both.
+
 The spending record is `live-spending.json` in Axio's data folder:
 `$XDG_DATA_HOME/axio`, or `~/.local/share/axio`, on Linux and macOS, and
 `%LOCALAPPDATA%\axio` on Windows. `AXIO_LIVE_RECORD` names another
 file. Totals are per machine. Each run is recorded at its worst case
 before it starts and settled at its estimated cost when it ends, so a
-check that crashes leaves its run counted at the worst case. When a
+check that crashes leaves its run counted at the worst case. Each run
+also records its task, outcome and reason, its turns, replies, tool
+calls and tokens, and the commit `axio --version` reports. A
+first-usable run is marked as covered by the subscription, with no
+dollar cost, and records its usage before and after. When a
 stage completes, summarise its live runs in the docs. The check refuses
 a record in `~/.axio` or `~/.config/axio`, which an earlier, separate
 Axio install uses, and points Axio's own folders at a temporary folder

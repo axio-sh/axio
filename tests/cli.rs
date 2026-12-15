@@ -217,6 +217,9 @@ const KEY_VARIABLE: &str = "OPENAI_API_KEY";
 /// The Messages provider's development endpoint.
 const ANTHROPIC_ENDPOINT: &str = "AXIO_DEV_ANTHROPIC_ENDPOINT";
 const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
+/// The OpenCode Go provider's development endpoint.
+const GO_ENDPOINT: &str = "AXIO_DEV_OPENCODE_GO_ENDPOINT";
+const GO_KEY_VARIABLE: &str = "OPENCODE_GO_API_KEY";
 /// The key a development endpoint receives.
 const DEV_KEY: &str = "AXIO_DEV_KEY";
 /// Development only: a model catalogue that replaces the bundled one.
@@ -252,7 +255,8 @@ fn axio_as(binary: &Path, workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
-        .env_remove("OPENCODE_GO_API_KEY")
+        .env_remove(GO_ENDPOINT)
+        .env_remove(GO_KEY_VARIABLE)
         // The file fixture is available only in debug builds.
         .env("AXIO_DEV_AUTH_FIXTURE", "1")
         .env_remove(DEV_KEY)

@@ -301,6 +301,8 @@ Recorded 14 December 2026.
 
 **Changes.** This sets the amount that [decision 2](#2--first-provider-and-live-testing) left to the owner, and replaces the manually dispatched workflow it allowed with local runs. Live runs, including the Stage 07 live run, can start once a check can estimate and record its cost. The owner settled where the record lives and that only local runs may spend on 14 December 2026. [`just live`](../CONTRIBUTING.md#live-checks) is that check: it keeps the record in `live-spending.json` in Axio's data folder, or at `AXIO_LIVE_RECORD`, and [bounds each run](architecture.md#live-checks) before it starts.
 
+**Amended 16 December 2026.** The owner chose OpenCode Go, with `deepseek-v4.1-flash`, for the Stage 07 live run. Live checks against a flat-rate subscription have no per-token price, so they are bounded in tokens and by the subscription's own usage limits, and are never charged to the cap. Before such a check starts, it reads the subscription's usage, sending the key only to that service, and refuses to start when a window is rate-limited or the rolling window is at or above a threshold, 80% by default. It records the usage before and after each run. [`just live --task first-usable`](../CONTRIBUTING.md#live-checks) is that check.
+
 ## 19 · Local model servers
 
 Recorded 14 December 2026.

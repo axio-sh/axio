@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use super::server::{Reply, Server};
 use super::settings::decide;
 use super::{
-    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, KEY, KEY_VARIABLE, MODEL, TEXT,
-    Workspace, ask_command, events, request_parts, result, start, text,
+    ANTHROPIC_ENDPOINT, ANTHROPIC_KEY_VARIABLE, DEV_KEY, ENDPOINT, GO_ENDPOINT, GO_KEY_VARIABLE,
+    KEY, KEY_VARIABLE, MODEL, TEXT, Workspace, ask_command, events, request_parts, result, start,
+    text,
 };
 
 const CHAT_READ: &[u8] =
@@ -27,6 +28,7 @@ const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/f
 /// Synthetic cloud keys. No test server may ever receive them.
 const OPENAI_CLOUD: &str = "sk-synthetic-cloud-openai-0123456789";
 const ANTHROPIC_CLOUD: &str = "sk-ant-synthetic-cloud-0123456789";
+const GO_CLOUD: &str = "sk-synthetic-cloud-opencode-go-0123456789";
 /// A local server's own synthetic key, and the variable that holds it.
 const LOCAL_KEY: &str = "synthetic-local-server-key-0123456789";
 const LOCAL_VARIABLE: &str = "AXIO_TEST_LOCAL_SERVER_KEY";
@@ -59,7 +61,7 @@ fn run(command: &mut Command) -> Output {
 
 fn assert_no_cloud_key(seen: &str) {
     let seen = seen.to_ascii_lowercase();
-    for key in [OPENAI_CLOUD, ANTHROPIC_CLOUD] {
+    for key in [OPENAI_CLOUD, ANTHROPIC_CLOUD, GO_CLOUD] {
         assert!(!seen.contains(&key.to_ascii_lowercase()), "{seen}");
     }
 }
@@ -416,6 +418,68 @@ fn a_development_endpoint_gets_the_development_key_and_never_a_cloud_key() {
         let error = refused(&output, server);
         assert!(error.contains(DEV_KEY), "{error}");
     }
+}
+
+/// OpenCode Go's development endpoint follows the same rules. The first
+/// run sets no Go key, so a build that ignored the endpoint would stop for
+/// the missing key rather than reach the service.
+#[test]
+fn a_go_development_endpoint_gets_the_development_key_and_never_the_go_key() {
+    let workspace = Workspace::new();
+    let model = "opencode-go:deepseek-v4.1-flash";
+    let path = "/v1/chat/completions";
+    for go_key in [None, Some(GO_CLOUD)] {
+        let server = Server::start(vec![Reply::stream(CHAT_TEXT)]);
+        let url = server.url().replace("/v1/responses", path);
+        let mut command = command(&workspace, &["--json", "--model", model, "Say hello"]);
+        command.env(GO_ENDPOINT, &url).env(DEV_KEY, KEY);
+        if let Some(go_key) = go_key {
+            command.env(GO_KEY_VARIABLE, go_key);
+        }
+        let output = run(&mut command);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let events = events(&output);
+        let result = result(&events);
+        assert_eq!(result["provider"], "opencode-go");
+        assert_eq!(result["model"], "deepseek-v4.1-flash");
+        let request = server.request();
+        server.closed();
+        assert_no_cloud_key(&request);
+        let (head, body) = request_parts(&request);
+        assert!(head.starts_with(&format!("post {path} http/1.1")), "{head}");
+        assert!(
+            head.contains(&format!(
+                "\r\nauthorization: bearer {}",
+                KEY.to_ascii_lowercase()
+            )),
+            "{head}"
+        );
+        assert_eq!(head.matches(&KEY.to_ascii_lowercase()).count(), 1);
+        // The service's own session header goes with it.
+        assert!(head.contains("\r\nx-opencode-session: "), "{head}");
+        assert_eq!(body["model"], "deepseek-v4.1-flash");
+        assert!(server.finish().is_empty());
+    }
+
+    // Without the development key it stops before sending anything,
+    // although the Go key is set.
+    let server = Server::start(Vec::new());
+    let url = server.url().replace("/v1/responses", path);
+    let output = run(command(&workspace, &["--model", model, "Say hello"])
+        .env(GO_ENDPOINT, &url)
+        .env(GO_KEY_VARIABLE, GO_CLOUD)
+        .env_remove(DEV_KEY));
+    let error = refused(&output, server);
+    assert!(error.contains(DEV_KEY), "{error}");
+
+    // Plain HTTP goes only to loopback.
+    let server = Server::start(Vec::new());
+    let output = run(command(&workspace, &["--model", model, "Say hello"])
+        .env(GO_ENDPOINT, "http://192.0.2.1/v1/chat/completions")
+        .env(GO_KEY_VARIABLE, GO_CLOUD)
+        .env(DEV_KEY, KEY));
+    let error = refused(&output, server);
+    assert!(error.contains(GO_ENDPOINT), "{error}");
 }
 
 #[test]

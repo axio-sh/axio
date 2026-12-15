@@ -21,7 +21,8 @@ use axio_openai::chat::{Decoder, Options, encode};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    Failure, Key, Outcome, Policy, Retry, decoded, functions, open, post, retry, settle, transcript,
+    Failure, Key, Outcome, Policy, Retry, checked_endpoint, decoded, functions, open, post, retry,
+    settle, transcript,
 };
 use crate::reasoning::Level;
 use crate::{Bytes, Request, Runtime};
@@ -168,6 +169,14 @@ impl Chat {
             retry: Policy::DEFAULT,
             attempts: 0,
         })
+    }
+
+    /// Sends requests to a compatible server at `url` instead, keeping the
+    /// service and its headers, under the providers' rule: HTTPS, or plain
+    /// HTTP only to loopback.
+    pub fn endpoint(mut self, url: &str) -> Result<Chat, Failure> {
+        (self.url, self.local) = checked_endpoint(url)?;
+        Ok(self)
     }
 
     /// The conversation `id` belongs to, such as an Axio session id. Every

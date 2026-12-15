@@ -17,6 +17,17 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Maintainers can run the Stage 07 task against OpenCode Go with
+  `just live --task first-usable`, which uses
+  `opencode-go:deepseek-v4.1-flash`. Axio fixes a planted bug in an
+  invented project, is stopped while its tests run and continues the
+  session, and the check judges the result itself. These runs are
+  bounded in tokens and by the subscription's usage, which the check
+  reads before and after, and are never charged to the spending cap.
+  `AXIO_DEV_OPENCODE_GO_ENDPOINT` names a compatible endpoint for
+  development. The spending record moves to format 2, which older
+  checkouts refuse ([#98](https://github.com/umbral-au/axio/pull/98)).
+
 - Use `axio ask --strict` or `axio -p --strict` to exit 1 if a tool
   failed, was refused or did not finish, or command cleanup was
   incomplete. Completed edits stay in place. The JSON result includes
