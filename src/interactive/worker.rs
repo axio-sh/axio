@@ -41,9 +41,14 @@ use crate::compaction::{self, Automatic, Hooks, Progress, Trigger, Uncompacted};
 use crate::provider::Provider;
 use crate::{ask, context, reasoning, session};
 
+#[cfg(test)]
+mod tests;
+
 /// What the model is told when the user declines a call.
 const DECLINED: &str = "Declined: the user said no to this call, so nothing ran. Do not try \
                         the same call again unless the user asks for it.";
+/// A command's result when Esc or the turn stopped it before it started.
+const NOT_STARTED: &str = "The command was cancelled before it started.";
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
 
@@ -214,10 +219,37 @@ pub(super) struct Running {
 impl Running {
     /// Stops the running command, if there is one.
     pub(super) fn stop(&self) {
-        let cancel = self.slot().take();
-        if let Some(cancel) = cancel {
+        let mut slot = self.slot();
+        if let Some(cancel) = slot.take() {
+            // Under the lock, so an `end` that finds the slot empty sees
+            // the stop.
             self.stopped.store(true, Ordering::Release);
+            drop(slot);
             cancel.cancel();
+        }
+    }
+
+    /// Announces a command, prepares it and launches it with `cancel`.
+    /// Returns what preparation made, the launch's result if it launched,
+    /// and whether the user stopped it.
+    fn launch<P>(
+        &self,
+        cancel: &Cancel,
+        announce: impl FnOnce(),
+        prepare: impl FnOnce(&Cancel) -> P,
+        launch: impl FnOnce() -> Result<String, String>,
+    ) -> Launched<P> {
+        // Esc acts on the row as soon as it shows, so the command must be
+        // stoppable before then, and a stop during preparation must keep
+        // it from starting.
+        self.begin(cancel.clone());
+        announce();
+        let prepared = prepare(cancel);
+        let result = (!cancel.is_cancelled()).then(launch);
+        Launched {
+            prepared,
+            result,
+            by_user: self.end(),
         }
     }
 
@@ -235,6 +267,14 @@ impl Running {
     fn slot(&self) -> std::sync::MutexGuard<'_, Option<Cancel>> {
         self.cancel.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A command [`Running::launch`] prepared, and launched unless stopped.
+struct Launched<P> {
+    prepared: P,
+    /// `None` when Esc or the turn stopped the command before it started.
+    result: Option<Result<String, String>>,
+    by_user: bool,
 }
 
 /// Everything a turn needs, owned by the worker thread.
@@ -1069,12 +1109,6 @@ impl Tools {
         problem: &RefCell<Option<String>>,
     ) -> Result<(), Stop> {
         let started = Instant::now();
-        self.send(Update::Started {
-            key,
-            title: wording::running(call),
-        });
-        let ledger_paths = self.files.seen_paths();
-        let before = Snapshot::capture(self.files.root(), rules, &ledger_paths, &Cancel::new());
         let cancel = Cancel::new();
         let registration = batch.stop_token().register({
             let cancel = cancel.clone();
@@ -1083,25 +1117,61 @@ impl Tools {
         let registration = match registration {
             Ok(registration) => registration,
             Err(stop) => {
+                self.send(Update::Started {
+                    key,
+                    title: wording::running(call),
+                });
                 let title = wording::ran(call, started.elapsed(), false, true);
                 self.finish(key, title, false, String::new(), String::new());
                 return Err(stop);
             }
         };
-        self.running.begin(cancel.clone());
+        let ledger_paths = self.files.seen_paths();
         let mut show = |lines: &str| {
             self.send(Update::Progress {
                 key,
                 lines: lines.to_owned(),
             });
         };
-        let result = self
-            .shell
-            .run_watched(runtime, &call.arguments, &cancel, &mut show);
-        let by_user = self.running.end();
+        let Launched {
+            prepared: before,
+            result,
+            by_user,
+        } = self.running.launch(
+            &cancel,
+            || {
+                self.send(Update::Started {
+                    key,
+                    title: wording::running(call),
+                });
+            },
+            |cancel| Snapshot::capture(self.files.root(), rules, &ledger_paths, cancel),
+            || {
+                self.shell
+                    .run_watched(runtime, &call.arguments, &cancel, &mut show)
+            },
+        );
         drop(registration);
         let elapsed = started.elapsed();
         let turn_stopping = batch.check().is_err();
+        let Some(result) = result else {
+            let text = NOT_STARTED.to_owned();
+            let title = wording::ran(call, elapsed, false, true);
+            let details = wording::details(call, &text, None);
+            self.finish(
+                key,
+                title,
+                false,
+                wording::tail(&text, RESULT_TAIL),
+                details,
+            );
+            let text = if by_user {
+                format!("Stopped by the user. {text}")
+            } else {
+                text
+            };
+            return batch.report(index, Err(text));
+        };
         let after = if turn_stopping {
             Snapshot::capture_ledger_only(&ledger_paths)
         } else {
@@ -1149,16 +1219,16 @@ impl Tools {
         key: u64,
         call: &Call,
     ) -> Result<(), Stop> {
-        self.send(Update::Started {
-            key,
-            title: wording::running(call),
-        });
         let cancel = Cancel::new();
         let registration = batch.stop_token().register({
             let cancel = cancel.clone();
             move || cancel.cancel()
         })?;
         self.running.begin(cancel.clone());
+        self.send(Update::Started {
+            key,
+            title: wording::running(call),
+        });
         let result = self.shell.processes().call(&call.arguments, &cancel);
         self.running.end();
         drop(registration);
@@ -1232,11 +1302,11 @@ impl Tools {
                 let cancel = cancel.clone();
                 move || cancel.cancel()
             })?);
+            self.running.begin(cancel.clone());
             self.send(Update::Started {
                 key,
                 title: wording::running(call),
             });
-            self.running.begin(cancel.clone());
         }
         let result = self
             .files
