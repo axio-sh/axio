@@ -262,7 +262,10 @@ fn a_cleared_draft_can_be_restored_once() {
 #[test]
 fn the_view_wraps_words_and_places_the_cursor() {
     let mut editor = Editor::new();
-    assert_eq!(rows(&editor.view(40, 5)), ["› |Ask Axio · / for commands"]);
+    assert_eq!(
+        rows(&editor.view(40, 5)),
+        ["› |Ask Axio · @ files · / commands"]
+    );
 
     let mut editor = typed("the quick brown fox\n\tind");
     assert_eq!(

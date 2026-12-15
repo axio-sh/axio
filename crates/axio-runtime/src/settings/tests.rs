@@ -505,8 +505,8 @@ fn rules_and_models_are_checked_the_same_way_everywhere() {
     assert!(rule(Decision::Allow, "shell:cargo test *").is_ok());
     assert_eq!(
         rule(Decision::Deny, "browser").unwrap_err(),
-        "the tool must be read_file, edit_file, write_file, find_files, search_files, shell or \
-         read_output"
+        "the tool must be read_file, edit_file, write_file, find_files, search_files, shell, \
+         process or read_output"
     );
     assert!(rule(Decision::Ask, "shell:").is_err());
     for (id, valid) in [
@@ -1550,6 +1550,21 @@ fn saved_regression_output_rules_do_not_accept_unused_patterns() {
                 rule(decision, spec)
                     .unwrap_err()
                     .contains("does not take a pattern")
+            );
+        }
+    }
+}
+
+#[test]
+fn process_rules_do_not_accept_patterns_they_could_never_match() {
+    // A pattern would never match a process call, so a rule such as
+    // `deny process:write` would look like a restriction and be none.
+    for decision in [Decision::Allow, Decision::Ask, Decision::Deny] {
+        assert!(rule(decision, "process").is_ok());
+        for spec in ["process:*", "process:write", "process:bg-1"] {
+            assert_eq!(
+                rule(decision, spec).unwrap_err(),
+                "process does not take a pattern, use process alone"
             );
         }
     }

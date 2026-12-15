@@ -55,6 +55,34 @@ fn each_tool_has_running_done_and_approval_wording() {
     assert_eq!(proposal(&saved, None), "Read saved output out-3");
     assert_eq!(failed(&saved), "Could not read saved output out-3");
 
+    let poll = call(
+        "process",
+        r#"{"handle": "bg-2", "action": "poll", "wait": 5}"#,
+    );
+    assert_eq!(running(&poll), "Polling bg-2");
+    assert_eq!(done(&poll, None), "Polled bg-2");
+    assert_eq!(proposal(&poll, None), "Poll bg-2");
+    let write = call(
+        "process",
+        r#"{"handle": "bg-2", "action": "write", "input": "y\n"}"#,
+    );
+    assert_eq!(running(&write), "Sending input to bg-2");
+    assert_eq!(done(&write, None), "Sent input to bg-2");
+    assert_eq!(proposal(&write, None), "Send input to bg-2");
+    assert_eq!(write.input_lines(), ["y"]);
+    let stop = call("process", r#"{"handle": "bg-2", "action": "stop"}"#);
+    assert_eq!(running(&stop), "Stopping bg-2");
+    assert_eq!(done(&stop, None), "Stopped bg-2");
+    assert_eq!(failed(&stop), "Could not stop bg-2");
+
+    let server = call("shell", r#"{"command": "npm run dev", "background": true}"#);
+    assert_eq!(running(&server), "Starting npm run dev in the background");
+    assert_eq!(
+        ran(&server, Duration::from_millis(40), true, false),
+        "Started npm run dev in the background"
+    );
+    assert_eq!(proposal(&server, None), "Run npm run dev in the background");
+
     let shell = call("shell", r#"{"command": "cargo test\necho done"}"#);
     assert_eq!(running(&shell), "Running cargo test");
     assert_eq!(proposal(&shell, None), "Run cargo test");
@@ -210,6 +238,59 @@ fn diff_rows_number_each_line_and_keep_its_sign() {
         diff_rows(created),
         [("   1 + first".to_owned(), Shade::Added)]
     );
+}
+
+/// A hunk of `changed` replaced lines from `start`, with three lines of
+/// context on each side.
+fn hunk(start: usize, changed: usize) -> String {
+    let old = (start - 3..start).chain(start + changed..start + changed + 3);
+    let mut text = format!(
+        "@@ -{},{} +{},{} @@\n",
+        start - 3,
+        changed + 6,
+        start - 3,
+        changed + 6
+    );
+    for (index, line) in old.enumerate() {
+        if index == 3 {
+            for n in start..start + changed {
+                text.push_str(&format!("-line {n}\n"));
+            }
+            for n in start..start + changed {
+                text.push_str(&format!("+LINE {n}\n"));
+            }
+        }
+        text.push_str(&format!(" line {line}\n"));
+    }
+    text
+}
+
+#[test]
+fn applied_diffs_over_twenty_lines_fold_after_their_first_hunk() {
+    let head = "--- a/big.txt\n+++ b/big.txt\n";
+    // Short diffs show whole, however many hunks they have.
+    let short = format!("{head}{}{}", hunk(4, 1), hunk(40, 1));
+    let shown = applied(&short);
+    assert_eq!(shown.lines().count(), 16, "{shown}");
+    assert!(!shown.contains("more lines"), "{shown}");
+
+    // A longer one shows its first hunk, then how much the details hold.
+    let long = format!("{head}{}{}", hunk(4, 1), hunk(40, 8));
+    let shown = applied(&long);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 9, "{shown}");
+    assert_eq!(lines[0], "   1   line 1");
+    assert_eq!(lines[3], "   4 - line 4");
+    assert_eq!(lines[7], "   7   line 7");
+    assert_eq!(lines[8], "… 22 more lines · Ctrl+O shows the whole diff");
+    assert!(!shown.contains("LINE 40"), "{shown}");
+
+    // A first hunk that is long on its own still stops at 20 rows.
+    let huge = format!("{head}{}", hunk(4, 20));
+    let shown = applied(&huge);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 21, "{shown}");
+    assert_eq!(lines[20], "… 26 more lines · Ctrl+O shows the whole diff");
 }
 
 #[test]

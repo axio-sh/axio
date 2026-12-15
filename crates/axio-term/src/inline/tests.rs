@@ -3,6 +3,7 @@ use std::num::NonZeroU16;
 
 use super::*;
 use crate::style::{Capabilities, Colours};
+use crate::text::width;
 use crate::transcript::{Notice, Outcome, Transcript};
 
 fn size(cols: u16, rows: u16) -> Size {
@@ -666,4 +667,210 @@ fn replaced_output_shows_its_last_lines_live_and_folds_when_cleared() {
     out.extend(draw(&mut inline, &mut transcript));
     assert!(transcript.is_empty());
     assert_eq!(emulate(&out, inline.size()), ["• Ran make · done in 1.0 s"]);
+}
+
+/// Streams `source` as assistant text in pieces of `piece` bytes, drawing
+/// after each, and returns every byte written.
+fn stream_text(inline: &mut Inline, source: &str, piece: usize) -> Vec<u8> {
+    let mut transcript = Transcript::new();
+    let text = transcript.text();
+    let mut out = Vec::new();
+    let mut rest = source;
+    while !rest.is_empty() {
+        let mut end = piece.min(rest.len());
+        while !rest.is_char_boundary(end) {
+            end += 1;
+        }
+        transcript.append(text, &rest[..end]);
+        rest = &rest[end..];
+        out.extend(draw(inline, &mut transcript));
+    }
+    transcript.finish(text, Outcome::Done);
+    while !transcript.is_empty() {
+        out.extend(draw(inline, &mut transcript));
+    }
+    out
+}
+
+const MARKDOWN: &str = "# Build notes\n\
+Some **bold**, *italic* and `code` text with a [link](https://example.org/a).\n\
+- first item that is long enough to wrap onto a second row\n  \
+1. nested\n\
+- [x] done\n\
+> quoted text\n\
+---\n\
+| Name | Size |\n\
+| :--- | ---: |\n\
+| a.txt | 12 |\n\
+| long-name.rs | 1,024 |\n\
+```rust\n\
+fn main() {}\n\
+```\n\
+After";
+
+#[test]
+fn markdown_renders_as_it_streams_and_commits_once_in_order() {
+    let rule = "─".repeat(40);
+    let expected = [
+        "Build notes",
+        "Some bold, italic and `code` text with a",
+        "link (https://example.org/a).",
+        "• first item that is long enough to wrap",
+        "  onto a second row",
+        "  1. nested",
+        "• [✓] done",
+        "│ quoted text",
+        rule.as_str(),
+        "Name         │  Size",
+        "─────────────┼──────",
+        "a.txt        │    12",
+        "long-name.rs │ 1,024",
+        "```rust",
+        "fn main() {}",
+        "```",
+        "After",
+    ];
+    for piece in [1, 7, 30, MARKDOWN.len()] {
+        let mut inline = Inline::new(size(40, 10), Capabilities::default());
+        let out = stream_text(&mut inline, MARKDOWN, piece);
+        assert_eq!(emulate(&out, inline.size()), expected, "pieces of {piece}");
+        assert_styles_closed(&out);
+    }
+}
+
+#[test]
+fn markdown_styles_its_text_and_keeps_marks_without_colour() {
+    let mut inline = Inline::new(size(80, 10), Capabilities::default());
+    let out = stream_text(&mut inline, MARKDOWN, MARKDOWN.len());
+    assert!(count(&out, b"\x1b[0;1;4mBuild notes") == 1, "a title");
+    assert!(count(&out, b"\x1b[0;1mbold") == 1, "strong text");
+    assert!(count(&out, b"\x1b[0;3mitalic") == 1, "emphasis");
+    assert!(count(&out, b"\x1b[0;36mcode") == 1, "code in its colour");
+    assert!(
+        count(&out, b"\x1b[0;4mhttps://example.org/a") == 1,
+        "a link"
+    );
+
+    let caps = Capabilities {
+        colours: Colours::None,
+        ..Capabilities::default()
+    };
+    let mut inline = Inline::new(size(80, 10), caps);
+    let out = stream_text(&mut inline, MARKDOWN, MARKDOWN.len());
+    for colour in [b";31", b";32", b";33", b";34", b";35", b";36"] {
+        assert_eq!(count(&out, colour), 0, "no colour parameter");
+    }
+    assert!(count(&out, b"\x1b[0;3mitalic") == 1, "attributes stay");
+    assert_eq!(count(&out, b"`"), 8, "code keeps its marks");
+}
+
+#[test]
+fn two_thousand_markdown_lines_in_30_byte_chunks_commit_once_in_order() {
+    // Interaction scenario 3: a long answer that mixes every block.
+    let mut source = String::new();
+    let mut expected = Vec::new();
+    for n in 1..=400 {
+        source.push_str(&format!("## Step {n}\n"));
+        expected.push(format!("Step {n}"));
+        source.push_str(&format!("- item **{n}** uses `crate_{n}`\n"));
+        expected.push(format!("• item {n} uses `crate_{n}`"));
+        source.push_str("```\n");
+        expected.push("```".to_owned());
+        source.push_str(&format!("let step = {n};\n"));
+        expected.push(format!("let step = {n};"));
+        source.push_str("```\n");
+        expected.push("```".to_owned());
+    }
+    assert_eq!(source.lines().count(), 2_000);
+    let mut inline = Inline::new(size(80, 24), Capabilities::default());
+    let out = stream_text(&mut inline, &source, 30);
+    assert_eq!(emulate(&out, inline.size()), expected);
+}
+
+#[test]
+fn a_table_wider_than_the_window_wraps_within_it() {
+    let source = "| Path | What it holds | Lines |\n\
+                  | --- | --- | ---: |\n\
+                  | crates/axio-term/src/markdown.rs | Rendering of Markdown in replies | 1,024 |\n\
+                  | src/main.rs | The command line | 12 |\n";
+    for cols in [24, 40, 80] {
+        let mut inline = Inline::new(size(cols, 10), Capabilities::default());
+        let out = stream_text(&mut inline, source, 30);
+        let rows = emulate(&out, inline.size());
+        for row in &rows {
+            assert!(width(row) <= usize::from(cols), "{row:?} at {cols}");
+        }
+        assert_eq!(rows.iter().filter(|row| row.contains('┼')).count(), 1);
+        // Each column, read down, holds its cells in order.
+        let column = |index: usize| -> String {
+            rows.iter()
+                .filter(|row| !row.contains('┼'))
+                .filter_map(|row| row.split('│').nth(index))
+                .collect::<String>()
+                .replace(' ', "")
+        };
+        assert_eq!(
+            column(0),
+            "Pathcrates/axio-term/src/markdown.rssrc/main.rs",
+            "{rows:#?}"
+        );
+        assert_eq!(
+            column(1),
+            "WhatitholdsRenderingofMarkdowninrepliesThecommandline",
+            "{rows:#?}"
+        );
+        assert_eq!(column(2), "Lines1,02412", "{rows:#?}");
+    }
+}
+
+#[test]
+fn escapes_in_markdown_never_reach_the_terminal() {
+    let source = "[click](https://example.org/\x1b]8;;https://evil.test\x07a) and \
+                  `code\x1b[2J` and **bold\x1b]52;c;c2VjcmV0\x07**\n\
+                  ```\n\x1b]0;title\x07fn main() {}\n```\n";
+    for piece in [1, 30] {
+        let mut inline = Inline::new(size(80, 10), Capabilities::default());
+        let out = stream_text(&mut inline, source, piece);
+        assert_eq!(count(&out, b"\x1b]"), 0, "no OSC");
+        assert_eq!(count(&out, b"\x1b[2J"), 0, "no erase");
+        assert_eq!(
+            emulate(&out, inline.size()),
+            [
+                "click (https://example.org/a) and `code` and bold",
+                "```",
+                "fn main() {}",
+                "```",
+            ]
+        );
+    }
+}
+
+#[test]
+fn plain_mode_renders_markdown_without_wrapping_or_escapes() {
+    let caps = Capabilities {
+        plain: true,
+        ..Capabilities::default()
+    };
+    let mut inline = Inline::new(size(40, 10), caps);
+    let out = stream_text(&mut inline, MARKDOWN, 7);
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains('\x1b'), "{text}");
+    assert_eq!(
+        text,
+        "Build notes\n\
+         Some bold, italic and `code` text with a link (https://example.org/a).\n\
+         • first item that is long enough to wrap onto a second row\n  \
+         1. nested\n\
+         • [✓] done\n\
+         │ quoted text\n\
+         ───\n\
+         Name         │  Size\n\
+         ─────────────┼──────\n\
+         a.txt        │    12\n\
+         long-name.rs │ 1,024\n\
+         ```rust\n\
+         fn main() {}\n\
+         ```\n\
+         After\n"
+    );
 }

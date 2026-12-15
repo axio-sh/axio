@@ -725,7 +725,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
     let mut files = vec!["AGENTS.md", repo.code, "runs.log", repo.tests];
     files.sort();
     assert_eq!(names(&workspace.work()), files);
-    assert_eq!(names(&workspace.data()), ["sessions"]);
+    assert_eq!(names(&workspace.data()), ["blobs", "sessions"]);
     assert_eq!(
         names(&workspace.data().join("sessions")),
         [format!("{id}.jsonl"), format!("{id}.lock")]

@@ -43,6 +43,29 @@ names, such as `AXIO_DIR`, may change before the first release.
   as one prompt, including line breaks
   ([#75](https://github.com/axio-sh/axio/pull/75)).
 
+- `/undo` reverts the latest turn's `edit_file` and `write_file` changes
+  using byte-exact prior data stored privately beside `sessions/`,
+  preserving line endings, byte-order marks and file permissions, and
+  removing files created in that turn. Every file is hash-checked before
+  an atomic restore; if any file changed outside Axio, nothing is
+  restored until you choose `r` to restore only the unchanged files, `d`
+  to inspect the difference, or `Esc` to cancel. Files changed by shell
+  commands are detected separately, listed as untracked and never
+  restored automatically. Resuming a session (`--continue`, `--session`
+  or `/resume`) summarises files changed in the session, files edited or
+  removed outside Axio and untracked command changes, and `axio ask
+  --continue` reports externally changed files on stderr and emits a
+  `resume.files` JSON event
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
+
+- `@` in the interactive prompt opens a file picker over the files in
+  the working directory. It skips what `.gitignore` ignores and what a
+  `read_file` deny rule covers, and it starts no process. ↑ and ↓
+  choose, Tab completes and Enter inserts the path. Sending `@path` or
+  `@path:10-40` reads that file or line range, so an edit of a file
+  that changed since is refused as stale. A name that was not selected
+  is not read
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 - `edit_file` can apply several replacements to one file in a single
   approval and write. Set `replace_all` on a replacement to change every
   occurrence. The model receives counts and the first changed line,
@@ -94,6 +117,19 @@ names, such as `AXIO_DIR`, may change before the first release.
   capped at 128 MiB per command and 1 GiB per session; a cancelled
   command keeps what it printed
   ([#73](https://github.com/axio-sh/axio/pull/73)).
+- `shell` can start a command in the background, such as a server or a
+  watcher, and returns a handle such as `bg-1` at once. The new
+  `process` tool polls it for the output since the last poll, waiting
+  up to 60 seconds for more if asked, writes to its input and stops it
+  with everything it started. A command that ends between calls is
+  announced after the next result. Starting one follows the same rules
+  as any command; polling and stopping run without approval, writing
+  input needs approval by default, and `process` rules, which take no
+  pattern, can allow, ask for or deny them. At most 16 are open at once,
+  and every background command stops when the session ends or Axio
+  exits. A continued session numbers its handles after those of its
+  earlier runs and branches, so an old handle never names a new command
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),
@@ -246,6 +282,15 @@ names, such as `AXIO_DIR`, may change before the first release.
   `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
   of a failed command's output below it. JSON events are unchanged
   ([#74](https://github.com/axio-sh/axio/pull/74)).
+- The interactive session renders answers as Markdown as they stream:
+  headings, emphasis, inline code, lists and task lists, quotes, rules,
+  fenced code and tables. Prose wraps between words, list and quote
+  marks stay beside every row, tables fit the window, and a link shows
+  its target after its label. Code lines stay whole in scrollback, so
+  they copy intact. Session logs, `axio ask` and JSON keep the model's
+  text as written. An applied diff over 20 lines shows its first hunk,
+  at most 20 rows, and says that Ctrl+O shows the whole diff
+  ([#76](https://github.com/axio-sh/axio/pull/76)).
 
 ### Removed
 

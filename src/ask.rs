@@ -12,11 +12,12 @@ use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdi
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
-use axio_runtime::files::{self, Files};
+use axio_runtime::background::{self, Processes};
+use axio_runtime::files::{self, Files, Snapshot};
 use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
 use axio_runtime::provider::Retry;
-use axio_runtime::session::{Store, Writer};
+use axio_runtime::session::{CommandChanges, Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
@@ -248,7 +249,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
-    let (mut session, branch, spent, environment, outputs) = match found {
+    let (store, mut session, branch, spent, environment, resumed) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
@@ -256,10 +257,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
                 spent,
                 environment,
                 ..
-            }) => {
-                let outputs = store.outputs(&writer);
-                (writer, branch, spent, environment, outputs)
-            }
+            }) => (store, writer, branch, spent, environment, true),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -277,16 +275,14 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
                 shell.interpreter(),
             );
             match store.create_with_environment(id.as_deref(), &workspace, &environment) {
-                Ok(session) => {
-                    let outputs = store.outputs(&session);
-                    (
-                        session,
-                        Default::default(),
-                        Totals::default(),
-                        Some(environment),
-                        outputs,
-                    )
-                }
+                Ok(session) => (
+                    store,
+                    session,
+                    Default::default(),
+                    Totals::default(),
+                    Some(environment),
+                    false,
+                ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -294,12 +290,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         }
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
+    let outputs = store.outputs(&session);
     files.restore(&branch.seen);
+    shell.processes().follow(branch.background);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \
              run again."
         ));
+    }
+    let resume_summary = resumed.then(|| files::summarize_resume(&branch.changes));
+    if let Some(summary) = &resume_summary
+        && let Some(outside) = session::resume_lines(files.root(), summary).outside
+    {
+        stdio::diagnostic(&outside);
     }
     let limits = applied.limits();
     let found = context::load(files.root(), &places, limits);
@@ -308,6 +312,11 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     }
     // Written after `turn.started`.
     let mut listed = Vec::new();
+    if let Some(summary) = &resume_summary
+        && !summary.is_empty()
+    {
+        listed.push(json::resume_files(files.root(), summary));
+    }
     if !notices.is_empty() || loaded.found.waiting().next().is_some() {
         listed.push(json::settings(&notices, trusted, loaded.found.waiting()));
     }
@@ -333,6 +342,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
+        store,
         tools: Tools {
             shell: shell.outputs(outputs.clone()),
             outputs,
@@ -353,6 +363,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
 
 struct Run {
     rules: Rules,
+    store: Store,
     files: Files,
     tools: Tools,
     runtime: Runtime,
@@ -403,6 +414,7 @@ struct Host<'t> {
     /// `turn.started`.
     listed: Vec<Value>,
     out: Out<'t>,
+    store: Store,
     session: Writer,
     session_error: Option<String>,
     ended: bool,
@@ -440,6 +452,7 @@ impl Run {
                 terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
                 safe: String::new(),
             },
+            store: self.store,
             session,
             session_error: None,
             ended: false,
@@ -452,7 +465,7 @@ impl Run {
         });
         let tools = [
             Files::tools(),
-            vec![self.tools.shell.tool(), Outputs::tool()],
+            vec![self.tools.shell.tool(), Processes::tool(), Outputs::tool()],
         ]
         .concat();
         let scope = Cancel::new();
@@ -661,18 +674,49 @@ fn answer(
             host.borrow_mut().activity(&wording::running(&words), "");
         }
         if name == shell::NAME {
+            let ledger_paths = files.seen_paths();
+            let before = Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new());
             let started = Instant::now();
-            tools
-                .shell
-                .answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
-                    let stopped = result.is_err() && stopped;
-                    let title = wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
-                    let body = match result {
-                        Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
-                        _ => String::new(),
-                    };
-                    host.borrow_mut().activity(&title, &body);
-                })?;
+            let ran =
+                tools
+                    .shell
+                    .answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
+                        let stopped = result.is_err() && stopped;
+                        let title =
+                            wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
+                        let body = match result {
+                            Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
+                            _ => String::new(),
+                        };
+                        host.borrow_mut().activity(&title, &body);
+                    });
+            let after = if batch.check().is_err() {
+                Snapshot::capture_ledger_only(&ledger_paths)
+            } else {
+                Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new())
+            };
+            let diff = before.diff(&after, files.root(), rules);
+            if !diff.paths.is_empty() || diff.incomplete {
+                let mut host = host.borrow_mut();
+                if let Err(error) = host.session.command_changes(&CommandChanges {
+                    call_id,
+                    paths: diff.paths,
+                    incomplete: diff.incomplete,
+                }) {
+                    host.session_error.get_or_insert_with(|| error.to_string());
+                }
+            }
+            ran?;
+        } else if name == background::NAME {
+            // Interrupting the turn ends a wait, not the command.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = tools.shell.processes().call(call.arguments, &cancel);
+            drop(registration);
+            batch.report(index, result)?;
         } else {
             // Worked out only to word the row, as the interactive session
             // shows an applied change with its counts.
@@ -695,14 +739,23 @@ fn answer(
                     result
                 }
                 Some(Ok(done)) => {
+                    let mut host = host.borrow_mut();
                     if let Some(seen) = &done.seen {
-                        host.borrow_mut().session.seen(&call_id, seen);
+                        host.session.seen(&call_id, seen);
+                    }
+                    if let Some(applied) = &done.change {
+                        let Host { store, session, .. } = &mut *host;
+                        if let Err(error) =
+                            session::record_file_change(store, session, &call_id, applied)
+                        {
+                            host.session_error.get_or_insert_with(|| error.to_string());
+                        }
                     }
                     let title = match &done.found {
                         Some(found) => wording::searched(&words, found, false),
                         None => wording::done(&words, preview.as_ref()),
                     };
-                    host.borrow_mut().activity(&title, "");
+                    host.activity(&title, "");
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
@@ -713,7 +766,7 @@ fn answer(
                 host.borrow_mut()
                     .activity(&wording::failed(&words), failure);
             }
-            batch.report(index, result)?;
+            batch.report(index, tools.shell.processes().noted(result))?;
         }
     }
     Ok(())
@@ -782,6 +835,9 @@ pub(crate) fn gate(
             )
         }
         outputs::NAME => rules.check(name, Action::SavedOutput),
+        // Input can make a command do anything, so it needs approval.
+        background::NAME if text("action") == Some("write") => rules.check(name, Action::Other),
+        background::NAME => rules.check(name, Action::OwnProcess),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)

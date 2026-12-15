@@ -219,7 +219,7 @@ fn list(store: &Store, workspace: &str, flags: Flags) -> u8 {
 fn prompts_contain(store: &Store, id: &str, phrase: &str) -> bool {
     store.read(id).is_ok_and(|log| {
         log.records.iter().any(|record| match &record.body {
-            Body::Prompt { text } => text.to_lowercase().contains(phrase),
+            Body::Prompt { text, .. } => text.to_lowercase().contains(phrase),
             _ => false,
         })
     })
@@ -361,7 +361,7 @@ fn markdown(log: &Log, full: bool, redactor: &Redactor) -> String {
     };
     for record in &chain {
         match &record.body {
-            Body::Prompt { text } => {
+            Body::Prompt { text, .. } => {
                 out.push_str(&format!("\n## You\n\n{}\n", clean(text).trim_end()));
                 answered = false;
             }

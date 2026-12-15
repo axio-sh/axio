@@ -5,4 +5,5 @@
 /reasoning [LEVEL]  Show or change the reasoning level
 /resume             Continue another session from this folder
 /branch             Go back to before an earlier prompt
+/undo               Revert the latest turn's file changes
 /permissions        List the approval rules that apply

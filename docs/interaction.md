@@ -120,8 +120,12 @@ newline never sends and control sequences are removed. A paste over
 
 **Files and images.** `@` opens a fuzzy picker over an ignore-aware
 index built in the background without starting processes. Changed and
-recent files come first. `@path` or `@path:10-40` attaches a file or
-range on send. An image paste or path becomes a placeholder such as
+recent files come first. ↑ and ↓ choose, Tab completes the path, Enter
+inserts it, and Enter sends when the draft already names that file.
+Esc hides the list. `@path` or `@path:10-40` attaches that file, or
+exactly those lines, as a read when the prompt is sent, so a later edit
+of a file that changed since is refused. A name that was not selected
+is left as text and is not read. An image paste or path becomes a placeholder such as
 `[Image 1 · 1280×720 PNG]`, refused before sending if the model cannot
 take images. Over SSH, image paste needs a terminal clipboard protocol.
 
@@ -172,7 +176,8 @@ time, once per second, is the only motion.
 **Streaming.** Text is revealed in word steps, but nothing is held back
 more than 100 ms after it arrives. A burst taller than the live region
 appears at once. Markdown renders as it streams, with code highlighted
-in the terminal's own palette and tables wrapped to the width.
+in the terminal's own palette and tables wrapped to the width. Prose
+wraps between words, and a link shows its target after its label.
 
 **Untrusted text.** Model output, tool output and file contents lose
 control characters, escape sequences and bidirectional overrides before
@@ -346,8 +351,9 @@ adds no wait. Theme colours reach a contrast ratio of at least 4.5:1 for
 text and 3:1 for other marks against the real background. The
 background selects light or dark, and colour-scheme notifications
 (mode 2031) are followed live. Unreadable colours, or a non-empty
-`NO_COLOR`, leave only bold, dim, underline and reverse. Colour never
-carries meaning alone. Child processes receive `COLORFGBG`.
+`NO_COLOR`, leave only bold, dim, italic, underline, reverse and
+crossed out. Colour never carries meaning alone. Child processes
+receive `COLORFGBG`.
 
 **Unicode width.** Widths follow the Unicode tables for East Asian
 width, emoji presentation, combining marks, variation selectors and ZWJ

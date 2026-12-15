@@ -3,6 +3,7 @@
 //! exec, so starting children alongside the session store's tests could
 //! briefly share a session's lock with them.
 
+mod background;
 mod common;
 mod door;
 mod shell;

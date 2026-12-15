@@ -46,8 +46,9 @@ spaces.
 The emulator measures each code point on its own and truncates rows
 when the window narrows, where most terminals reflow them. Fixtures
 therefore keep lines narrower than any later width, and ZWJ sequences
-appear only in committed lines, which the terminal wraps itself. The
-renderer's own widths for them are covered by unit tests.
+appear only in committed rows with room to spare, since the emulator
+counts them wider than the renderer does. The renderer's own widths
+for them are covered by unit tests.
 
 ## Updating a golden file
 

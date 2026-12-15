@@ -311,10 +311,13 @@ version.
 - **Own renderer.** A cell-grid differential renderer on the UI thread,
   with synchronized output and a stable-prefix cache for finished
   blocks. Autowrap is disabled only while the live region is drawn.
-  Finished prose is committed as logical lines with autowrap on, so the
-  terminal can reflow it. Code blocks and tables are laid out at the
-  width of the moment. After a resize settles, Axio redraws only the live
-  region and never clears scrollback.
+  Finished assistant prose is committed with autowrap on as rows
+  wrapped between words at the width of the moment, so no word is
+  split and list and quote marks stay beside every row; the terminal
+  no longer reflows those rows. Tables are laid out at the width of the
+  moment too. Code lines, prompts and tool output are committed as
+  logical lines the terminal can reflow. After a resize settles, Axio
+  redraws only the live region and never clears scrollback.
 - **Own input decoding** on top of the existing interruptible stdio
   layer: kitty keyboard protocol, modifyOtherKeys, bracketed paste, focus
   and colour reports. Writes that the terminal has not accepted queue

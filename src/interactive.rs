@@ -36,7 +36,11 @@
 //! One registry ([`commands`]) drives the menu that opens on a draft of
 //! `/` and the start of a name, `/help` and what a sent draft means. A
 //! command never reaches the model, and neither does an unknown one: it
-//! stays in the editor with the closest known command named. `/model`
+//! stays in the editor with the closest known command named. `@` opens a
+//! picker ([`mentions`]) over an index of the workspace's files. Enter
+//! inserts the highlighted path, and sending `@path` or `@path:10-40`
+//! reads that file or line range so a later edit of a changed file is
+//! refused as stale. A path that was not selected is not read. `/model`
 //! opens a picker of the models the registry and the user's endpoints
 //! list ([`models`]); the choice applies from the next request, for this
 //! session only, unless Ctrl+S also saves it as the default in the user's
@@ -45,7 +49,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -53,7 +57,8 @@ use std::time::{Duration, Instant};
 
 use axio_core::permission::{Rule, Rules};
 use axio_core::{Entry, Item, Stop};
-use axio_runtime::files::Files;
+use axio_runtime::files::mention::{self, Index};
+use axio_runtime::files::{self, Files};
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
@@ -73,9 +78,11 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod commands;
+mod mentions;
 pub(crate) mod models;
 mod permissions;
 pub(crate) mod sessions;
+mod undo;
 pub(crate) mod wording;
 mod worker;
 
@@ -83,7 +90,7 @@ use commands::{Name, Parsed, Spec};
 use permissions::Approved;
 use sessions::Sessions;
 use wording::Shade;
-use worker::{Answer, Approval, Job, Retrying, Running, Tools, Update, Worker};
+use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
 /// Names what [`provider::choose`] reads: the model from the variable or
 /// the settings, and the key variable its prefix selects.
@@ -123,6 +130,12 @@ enum Message {
     Worker(Update),
     /// This folder's sessions, for the `/resume` picker.
     Sessions(Result<Listing, String>),
+    /// The workspace file index, or why it could not be built. `generation`
+    /// drops a result from an index that was cancelled.
+    Index {
+        generation: u64,
+        result: Result<Index, String>,
+    },
 }
 
 /// The provider and tools before the first prompt starts the worker.
@@ -239,6 +252,8 @@ enum Picker {
     Details(usize),
     Sessions(Sessions),
     Models(models::Picker),
+    /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
+    Undo(undo::Conflict),
 }
 
 /// Who waits for the answer to a question.
@@ -339,6 +354,12 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         approved: Arc::default(),
         unapplied,
         menu: Menu::default(),
+        mentions: mentions::List::default(),
+        index: Index::default(),
+        indexing: false,
+        index_generation: 0,
+        index_cancel: None,
+        pending_prompt: None,
         running_model: None,
     };
     let result = session.run();
@@ -413,7 +434,7 @@ fn setup(
         }
         Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
             Ok(opened) => {
-                resumed(transcript, &opened.id, &opened.branch);
+                resumed(transcript, &opened.id, &opened.branch, files.root());
                 if let Err(reason) = &opened.writer {
                     transcript.notice(Notice::Failure, reason);
                 }
@@ -473,15 +494,18 @@ fn prompt_texts(branch: &Branch) -> Vec<String> {
         .entries()
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Prompt(text) => Some(text.clone()),
+            Entry::Prompt(text) => Some(text),
             _ => None,
         })
+        .zip(&branch.prompts)
+        .map(|(text, point)| text[..point.draft_bytes].to_owned())
         .collect()
 }
 
 /// What a resumed session shows instead of its transcript: the last
-/// prompt, the folded answer and how the session ended.
-fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
+/// prompt, the folded answer, how the session ended and a summary of
+/// changed files.
+fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) {
     let turns = branch.prompts.len();
     let plural = if turns == 1 { "" } else { "s" };
     transcript.notice(
@@ -497,7 +521,8 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
     if let Some(index) = last
         && let Entry::Prompt(prompt) = &entries[index]
     {
-        transcript.prompt(prompt);
+        let point = branch.prompts.last().expect("a prompt has a branch point");
+        transcript.prompt(&prompt[..point.draft_bytes]);
         // Compaction keeps the final answer, so it is still here.
         let answer = entries[index + 1..]
             .iter()
@@ -547,6 +572,17 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch) {
             Notice::Info,
             &format!("{count} {records} from a newer version of Axio {are} not shown."),
         );
+    }
+    let summary = files::summarize_resume(&branch.changes);
+    let lines = session::resume_lines(root, &summary);
+    if let Some(intact) = lines.intact {
+        transcript.notice(Notice::Info, &intact);
+    }
+    if let Some(outside) = lines.outside {
+        transcript.notice(Notice::Failure, &outside);
+    }
+    if let Some(commands) = lines.commands {
+        transcript.notice(Notice::Info, &commands);
     }
 }
 
@@ -600,6 +636,18 @@ struct Session {
     /// What `/permissions` says about the project rules that do not apply.
     unapplied: Vec<String>,
     menu: Menu,
+    /// The `@` picker beside a mention being typed.
+    mentions: mentions::List,
+    /// Workspace files for that picker, filled in the background.
+    index: Index,
+    /// A build is still walking the workspace.
+    indexing: bool,
+    /// The build whose result is still wanted. A newer one cancels the last.
+    index_generation: u64,
+    index_cancel: Option<axio_runtime::Cancel>,
+    /// A prompt shown in the transcript that the session has not recorded
+    /// yet. It is kept once the turn starts, or put back if the send is refused.
+    pending_prompt: Option<String>,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
 }
@@ -639,6 +687,7 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
+        self.reindex();
         if self.trust.is_some() {
             self.ask_trust();
         } else {
@@ -675,6 +724,7 @@ impl Session {
                             *sessions = Sessions::listed(listed);
                         }
                     }
+                    Message::Index { generation, result } => self.indexed(generation, result),
                 }
                 next = self.messages.try_recv().ok();
             }
@@ -776,7 +826,12 @@ impl Session {
                 out.flush()?;
                 self.terminal.suspend()?;
             }
-            Command::ClosePicker => self.picker = None,
+            Command::ClosePicker => {
+                if matches!(self.picker.take(), Some(Picker::Undo(_))) {
+                    self.transcript
+                        .notice(Notice::Info, "Undo cancelled. Nothing was restored.");
+                }
+            }
             Command::PickerKey(key) => self.pick(key),
             Command::MenuKey(key) => self.menu_key(key.code),
             Command::Details => self.open_details(),
@@ -948,6 +1003,7 @@ impl Session {
             );
             self.start.trusted = true;
             self.apply(&loaded.settings(true));
+            self.reindex();
         } else if let (Ok(()), Some(trust)) = (saved, &loaded.trust) {
             self.transcript.notice(
                 Notice::Info,
@@ -1058,6 +1114,7 @@ impl Session {
             Name::Reasoning => self.reason(text, rest),
             Name::Resume => self.open_sessions(),
             Name::Branch => self.open_branches(),
+            Name::Undo => self.undo_command(),
             Name::Permissions => self.show_permissions(),
         }
     }
@@ -1073,6 +1130,17 @@ impl Session {
             );
             return;
         }
+        let reads = if note.is_none() {
+            match self.mention_reads(&text) {
+                Ok(reads) => reads,
+                Err(message) => {
+                    self.refuse(&text, Notice::Info, &message);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let (turn, cancel) = axio_core::turn();
         let job = match &note {
             Some(note) => Job::Compact {
@@ -1081,6 +1149,7 @@ impl Session {
             },
             None => Job::Prompt {
                 prompt: text.clone(),
+                reads,
                 turn,
             },
         };
@@ -1092,7 +1161,7 @@ impl Session {
             self.compacting = Some(self.transcript.output("Compacting the conversation"));
         } else {
             self.transcript.prompt(&text);
-            self.prompts.push(text);
+            self.pending_prompt = Some(text);
         }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
@@ -1116,7 +1185,8 @@ impl Session {
     }
 
     /// Opens or closes the menu for the draft as it is now, and starts the
-    /// highlight over when the draft changed.
+    /// highlight over when the draft changed. A command menu wins over a
+    /// file mention.
     fn refresh_menu(&mut self) {
         let draft = self.control.editor().text();
         if !draft.starts_with('/') {
@@ -1126,13 +1196,36 @@ impl Session {
             self.menu.draft = draft.to_owned();
             self.menu.picked = 0;
         }
-        let open = self.menu().is_some();
-        self.control.set_menu(open);
+        if self.picker.is_some() || self.approval.is_some() {
+            self.control.set_menu(false);
+            return;
+        }
+        let query = self
+            .mention_token()
+            .map(|token| token.query.to_owned())
+            .unwrap_or_default();
+        self.mentions.sync(&query);
+        let files =
+            self.menu().is_none() && !self.mentions.hidden && self.mention_token().is_some();
+        self.control.set_menu(self.menu().is_some() || files);
+    }
+
+    /// The `@` token the cursor is in, when no picker or question is open.
+    fn mention_token(&self) -> Option<mention::Token<'_>> {
+        if self.picker.is_some() || self.approval.is_some() {
+            return None;
+        }
+        let editor = self.control.editor();
+        mention::token_at(editor.text(), editor.cursor())
     }
 
     /// Moves through the menu, completes the highlighted command with
     /// Tab, runs it with Enter, or hides the menu with Esc.
     fn menu_key(&mut self, code: KeyCode) {
+        if self.menu().is_none() {
+            self.mention_key(code);
+            return;
+        }
         let Some(specs) = self.menu() else {
             return;
         };
@@ -1159,6 +1252,101 @@ impl Session {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Moves through the file picker, inserts the highlighted path, or
+    /// sends the draft when it already names that path.
+    fn mention_key(&mut self, code: KeyCode) {
+        let draft = self.control.editor().text().to_owned();
+        let cursor = self.control.editor().cursor();
+        let Some(token) = mention::token_at(&draft, cursor) else {
+            return;
+        };
+        let hits: Vec<String> = self
+            .index
+            .query(token.query, mention::HITS)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+        let action = self.mentions.key(code, &token, &hits, &draft);
+        match action {
+            mentions::Action::Stay | mentions::Action::Hide => {}
+            mentions::Action::Insert { draft, cursor } => {
+                self.control.editor_mut().set_text_at(&draft, cursor);
+            }
+            mentions::Action::Send => {
+                let text = self.control.editor_mut().take();
+                if self.control.work() == Work::Idle {
+                    self.submit(text);
+                } else {
+                    self.busy(text);
+                }
+            }
+        }
+    }
+
+    /// The mentions a prompt will attach, or why it cannot be sent yet.
+    fn mention_reads(&self, text: &str) -> Result<Vec<mention::Spec>, String> {
+        if !mention::has_token(text) {
+            return Ok(Vec::new());
+        }
+        if self.indexing && self.index.is_empty() {
+            return Err("Still indexing this folder's files. Send again in a moment.".into());
+        }
+        Ok(mention::specs(text, &self.index))
+    }
+
+    /// The approval rules the index should withhold paths for.
+    fn index_rules(&self) -> axio_core::permission::Rules {
+        match &self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => model.rules.clone(),
+            _ => axio_core::permission::Rules::new(self.settings.rules()),
+        }
+    }
+
+    /// Walks the workspace again. An earlier walk is cancelled.
+    fn reindex(&mut self) {
+        if let Some(cancel) = &self.index_cancel {
+            cancel.cancel();
+        }
+        self.index_generation = self.index_generation.saturating_add(1);
+        let generation = self.index_generation;
+        self.indexing = true;
+        let cancel = axio_runtime::Cancel::new();
+        self.index_cancel = Some(cancel.clone());
+        let root = self.start.workspace.clone();
+        let rules = self.index_rules();
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("axio-index".into())
+            .spawn(move || {
+                let result = mention::Index::build(&root, &rules, &cancel)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(Message::Index { generation, result });
+            });
+        if spawned.is_err() {
+            self.indexing = false;
+            self.transcript.notice(
+                Notice::Failure,
+                "Could not index this folder's files, so @ will not list them.",
+            );
+        }
+    }
+
+    /// Keeps a finished index when it is the one still wanted.
+    fn indexed(&mut self, generation: u64, result: Result<Index, String>) {
+        if generation != self.index_generation {
+            return;
+        }
+        self.indexing = false;
+        match result {
+            Ok(index) => self.index = index,
+            Err(error) => {
+                self.transcript
+                    .notice(Notice::Failure, &format!("Could not index files: {error}"));
+            }
         }
     }
 
@@ -1585,6 +1773,34 @@ impl Session {
         self.control.open_picker();
     }
 
+    /// Reverts the latest turn's file changes after hash verification.
+    fn undo_command(&mut self) {
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, "Nothing to undo.");
+                return;
+            }
+            Backend::Broken(problem) => {
+                let problem = problem.clone();
+                self.transcript.notice(Notice::Failure, &problem);
+                return;
+            }
+            Backend::Ready(model) => match &model.log {
+                Log::New(_) => {
+                    self.transcript.notice(Notice::Info, "Nothing to undo.");
+                    return;
+                }
+                Log::Continue { branch, .. } if branch.changes.is_empty() => {
+                    self.transcript.notice(Notice::Info, "Nothing to undo.");
+                    return;
+                }
+                _ => {}
+            },
+            Backend::Started { .. } | Backend::Closing { .. } => {}
+        }
+        self.send(Job::Undo);
+    }
+
     /// Lists the rules that apply and where each comes from, in the
     /// transcript. Nothing is sent to the model.
     fn show_permissions(&mut self) {
@@ -1677,6 +1893,23 @@ impl Session {
                 }
                 return;
             }
+            Some(Picker::Undo(conflict)) => {
+                let action = conflict.key(key);
+                match action {
+                    undo::Action::Stay => return,
+                    undo::Action::ShowDiff => {
+                        let plan = Box::new(conflict.plan().clone());
+                        self.send(Job::UndoChoice { plan, action });
+                    }
+                    undo::Action::RestoreClean => {
+                        let plan = Box::new(conflict.plan().clone());
+                        self.picker = None;
+                        self.control.close();
+                        self.send(Job::UndoChoice { plan, action });
+                    }
+                }
+                return;
+            }
             None => return,
         };
         let count = self.prompts.len();
@@ -1746,7 +1979,7 @@ impl Session {
                 return;
             }
         };
-        resumed(&mut self.transcript, &id, &branch);
+        resumed(&mut self.transcript, &id, &branch, files.root());
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -1833,6 +2066,7 @@ impl Session {
             }
         };
         files.restore(&branch.seen);
+        shell.processes().follow(branch.background);
         let outputs = store.outputs(&session);
         let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());
@@ -1968,6 +2202,8 @@ impl Session {
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
             }
+            Update::Undo(update) => self.undo_update(update),
+            Update::Refused { prompt, message } => self.refused(prompt, message),
             Update::Ended {
                 outcome,
                 failure,
@@ -2011,6 +2247,57 @@ impl Session {
         }
     }
 
+    /// Handles an `/undo` result or conflict prompt from the worker.
+    fn undo_update(&mut self, update: UndoUpdate) {
+        match update {
+            UndoUpdate::Nothing => {
+                self.transcript.notice(Notice::Info, "Nothing to undo.");
+            }
+            UndoUpdate::UntrackedOnly { paths, incomplete } => {
+                let text = undo::untracked_only(&self.start.workspace, &paths, incomplete);
+                self.transcript.notice(Notice::Info, &text);
+            }
+            UndoUpdate::Conflict(plan) => {
+                self.picker = Some(Picker::Undo(undo::Conflict::new(
+                    *plan,
+                    self.start.workspace.clone(),
+                )));
+                self.control.open_picker();
+            }
+            UndoUpdate::Diff(diff) => {
+                let id = self.transcript.output("Changes since Axio edited");
+                if !diff.is_empty() {
+                    self.transcript.append(id, &diff);
+                }
+                self.transcript.finish(id, Outcome::Done);
+            }
+            UndoUpdate::Applied {
+                outcome,
+                command_paths,
+                command_incomplete,
+            } => {
+                let (title, body, failed) = undo::summary(
+                    &self.start.workspace,
+                    &outcome,
+                    &command_paths,
+                    command_incomplete,
+                );
+                let id = self.transcript.output(&title);
+                if !body.is_empty() {
+                    self.transcript.append(id, &body);
+                }
+                self.transcript.finish(
+                    id,
+                    if failed {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Done
+                    },
+                );
+            }
+        }
+    }
+
     fn open(
         &mut self,
         title: String,
@@ -2046,9 +2333,41 @@ impl Session {
         self.control.open_prompt(Instant::now());
     }
 
+    /// Puts a prompt back when its files could not be attached, or when the
+    /// user stopped before it was sent. It was not recorded.
+    fn refused(&mut self, prompt: String, message: Option<String>) {
+        self.pending_prompt = None;
+        self.turn = None;
+        self.control.set_work(Work::Idle);
+        if self.approval.take().is_some() {
+            self.control.close();
+        }
+        self.restore_drafts(prompt);
+        match message {
+            Some(message) => self.transcript.notice(Notice::Failure, &message),
+            None => self.transcript.notice(Notice::Info, "Stopped."),
+        };
+    }
+
+    fn restore_drafts(&mut self, mut text: String) {
+        for queued in self.queued.drain(..) {
+            text.push('\n');
+            text.push_str(&queued);
+        }
+        let draft = self.control.editor().text();
+        if !draft.is_empty() {
+            text.push('\n');
+            text.push_str(draft);
+        }
+        self.control.editor_mut().set_text(&text);
+    }
+
     /// Ends the turn's rows and shows what its replies used and cost, and
     /// how it stopped.
     fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
+        if let Some(text) = self.pending_prompt.take() {
+            self.prompts.push(text);
+        }
         if let Some(id) = self.text.take() {
             self.transcript.finish(id, Outcome::Done);
         }
@@ -2081,12 +2400,7 @@ impl Session {
             self.submit(queued.join("\n\n"));
         } else {
             // A stopped turn sends nothing more: the drafts come back.
-            let mut text = queued.join("\n");
-            let draft = self.control.editor().text();
-            if !draft.is_empty() {
-                text = format!("{text}\n{draft}");
-            }
-            self.control.editor_mut().set_text(&text);
+            self.restore_drafts(queued.join("\n"));
         }
     }
 
@@ -2099,6 +2413,9 @@ impl Session {
     /// session, and leaves the transcript in scrollback.
     fn close(&mut self) -> io::Result<()> {
         self.closing = true;
+        if let Some(cancel) = &self.index_cancel {
+            cancel.cancel();
+        }
         if let Some(turn) = self.turn.take() {
             turn.request();
         }
@@ -2156,6 +2473,9 @@ impl Session {
         if let Some(Picker::Models(picker)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
             above.extend(picker.lines(space));
+        } else if let Some(Picker::Undo(conflict)) = &self.picker {
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(conflict.rows(space));
         } else if let Some(Picker::Sessions(sessions)) = &self.picker {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
@@ -2298,6 +2618,25 @@ impl Session {
                 ]);
             }
             above.push(vec![(MENU_HINT.into(), DIM)]);
+        } else if self.mention_token().is_some() && !self.mentions.hidden {
+            let draft = self.control.editor().text();
+            let cursor = self.control.editor().cursor();
+            if let Some(token) = mention::token_at(draft, cursor) {
+                let hits = self.index.query(token.query, mention::HITS);
+                let picked = self.mentions.picked.min(hits.len().saturating_sub(1));
+                let exact = hits
+                    .get(picked)
+                    .is_some_and(|path| mentions::sends(&token, path));
+                let room = half.saturating_sub(above.len() + 1).max(1);
+                above.extend(mentions::rows(
+                    self.mentions.picked,
+                    &hits,
+                    room,
+                    self.indexing,
+                    exact,
+                    self.index.stopped().is_some(),
+                ));
+            }
         }
         if self.warned.is_some_and(|warned| warned.elapsed() < WARNING) {
             above.push(vec![("Press Ctrl+C again to exit".into(), DIM)]);
