@@ -455,6 +455,8 @@ mod commands;
 mod environment;
 #[path = "interactive/find.rs"]
 mod find;
+#[path = "interactive/mentions.rs"]
+mod mentions;
 #[path = "interactive/permissions.rs"]
 mod permissions;
 #[path = "interactive/resume.rs"]

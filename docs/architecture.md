@@ -778,8 +778,8 @@ one that finds a file and reads it by the path it was given.
 ### File walker
 
 [`walk`](../crates/axio-runtime/src/files/walk.rs) lists the files
-below one folder of the working directory, for `find_files` and
-`search_files` now and for file mentions later. `Walk::new` resolves and checks
+below one folder of the working directory, for `find_files`,
+`search_files` and the `@` file index. `Walk::new` resolves and checks
 the folder and loads the ignore rules above it once. `run` calls a
 visitor with each file and lets the caller skip a folder before it is
 read, which is how a search prunes folders its pattern cannot reach;

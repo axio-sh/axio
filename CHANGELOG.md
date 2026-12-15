@@ -25,6 +25,14 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- `@` in the interactive prompt opens a file picker over the files in
+  the working directory. It skips what `.gitignore` ignores and what a
+  `read_file` deny rule covers, and it starts no process. ↑ and ↓
+  choose, Tab completes and Enter inserts the path. Sending `@path` or
+  `@path:10-40` reads that file or line range, so an edit of a file
+  that changed since is refused as stale. A name that was not selected
+  is not read
+  ([#75](https://github.com/axio-sh/axio/pull/75)).
 - `axio` with no arguments opens an interactive session: an inline
   transcript, a multi-line prompt editor, approvals that show an edit's
   diff, Esc to stop a running command, Ctrl+C to stop the turn, and

@@ -33,7 +33,7 @@ const UNDO_BYTES: usize = 1 << 20;
 /// Cells a tab takes in the editor.
 const TAB_WIDTH: usize = 4;
 /// What the empty editor shows.
-const HINT: &str = "Ask Axio · / for commands";
+const HINT: &str = "Ask Axio · @ files · / commands";
 const MARK: &str = "› ";
 const INDENT: &str = "  ";
 /// Cells before the text on every row.
@@ -335,10 +335,20 @@ impl Editor {
     /// Replaces the draft, as when a queued message returns to the editor.
     /// The cursor goes to the end.
     pub fn set_text(&mut self, text: &str) {
+        self.set_text_at(text, usize::MAX);
+    }
+
+    /// Replaces the draft and leaves the cursor at `cursor`, a byte offset.
+    /// A cursor past the end, or not on a character boundary, goes to the end.
+    pub fn set_text_at(&mut self, text: &str, cursor: usize) {
         self.checkpoint(false);
         let text = sanitize(text);
         self.replace(0..self.text.len(), &Fragment::text(&text));
-        self.cursor = self.text.len();
+        if cursor <= self.text.len() && self.text.is_char_boundary(cursor) {
+            self.cursor = cursor;
+        } else {
+            self.cursor = self.text.len();
+        }
     }
 
     /// Clears the draft and keeps it for [`restore`](Self::restore).

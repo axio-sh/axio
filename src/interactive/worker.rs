@@ -13,10 +13,12 @@ use std::time::Instant;
 
 use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
-    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
+    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Tool,
+    Turn,
 };
+use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
-use axio_runtime::files::{self, Files, Preview};
+use axio_runtime::files::{self, Files, Preview, Seen};
 use axio_runtime::provider::Retry;
 use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
@@ -37,11 +39,62 @@ const DECLINED: &str = "Declined: the user said no to this call, so nothing ran.
 /// Lines of a failed or stopped command's result shown below its row.
 const RESULT_TAIL: usize = 5;
 
+/// Why a mention was not attached.
+enum AttachError {
+    /// The user stopped while a read was waiting for approval.
+    Stopped,
+    /// Tell the user this, and send nothing.
+    Failed(String),
+}
+
+/// A mention read, kept so the session log can record what the model saw.
+struct Attached {
+    spec: Spec,
+    output: String,
+    seen: Seen,
+}
+
+/// Records each attached read on the session, as a `read_file` result, so
+/// a later resume still refuses an edit of a file that changed since.
+fn record_mentions(
+    session: &mut Writer,
+    branch: &mut Branch,
+    reads: &[Attached],
+) -> Result<(), axio_runtime::session::Error> {
+    if reads.is_empty() {
+        return Ok(());
+    }
+    for read in reads {
+        let id = format!("mention-{}", session.next_seq());
+        session.seen(&id, &read.seen);
+        let call = Item::ToolCall {
+            call_id: id.clone(),
+            name: files::READ.to_owned(),
+            arguments: read.spec.arguments(),
+        };
+        let result = Item::ToolResult {
+            call_id: id,
+            status: Status::Done,
+            output: read.output.clone(),
+        };
+        let call_seq = session.item(&call)?;
+        let result_seq = session.item(&result)?;
+        branch.history.push(call_seq, Entry::Item(call));
+        branch.history.push(result_seq, Entry::Item(result));
+    }
+    session.commit()
+}
+
 /// Work for the worker. A prompt and a compaction come with the turn
 /// that can stop them.
 pub(super) enum Job {
-    /// A prompt to run as one turn after the earlier ones.
-    Prompt { prompt: String, turn: Turn },
+    /// A prompt to run as one turn after the earlier ones. `reads` are the
+    /// `@path` mentions to attach as real reads before the model is asked.
+    Prompt {
+        prompt: String,
+        reads: Vec<Spec>,
+        turn: Turn,
+    },
     /// Compact the conversation, with the user's note on what to keep.
     Compact { note: String, turn: Turn },
     /// Go back to just before the prompt at this position of the active
@@ -92,6 +145,12 @@ pub(super) enum Update {
         outcome: Result<(), Stop>,
         failure: Option<String>,
         usage: Option<String>,
+    },
+    /// A prompt was not sent. `message` is why, or `None` when the user
+    /// stopped it. The draft is `prompt`.
+    Refused {
+        prompt: String,
+        message: Option<String>,
     },
     /// Something failed outside a turn.
     Failure(String),
@@ -211,7 +270,29 @@ impl Worker {
         let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
         for job in jobs {
             let (outcome, failure, usage) = match job {
-                Job::Prompt { prompt, turn } => self.turn(prompt, turn, &declared),
+                Job::Prompt {
+                    prompt,
+                    reads,
+                    turn,
+                } => match self.attach(&turn, &prompt, &reads) {
+                    Ok((model_prompt, attached)) => {
+                        self.turn(model_prompt, attached, turn, &declared)
+                    }
+                    Err(AttachError::Stopped) => {
+                        let _ = turn.reject();
+                        self.tools.send(Update::Refused {
+                            prompt,
+                            message: None,
+                        });
+                        continue;
+                    }
+                    Err(AttachError::Failed(message)) => {
+                        let stop = turn.reject();
+                        let message = (stop != Stop::Cancelled).then_some(message);
+                        self.tools.send(Update::Refused { prompt, message });
+                        continue;
+                    }
+                },
                 Job::Compact { note, turn } => {
                     let (outcome, failure) = self.compact(&note, turn);
                     (outcome, failure, None)
@@ -258,11 +339,74 @@ impl Worker {
         });
     }
 
+    /// Reads each selected mention through the file tools. A deny rule or a
+    /// failed read returns [`AttachError::Failed`] and reads nothing
+    /// further. Asking is declined the same way. Stopping returns
+    /// [`AttachError::Stopped`].
+    fn attach(
+        &mut self,
+        turn: &Turn,
+        prompt: &str,
+        specs: &[Spec],
+    ) -> Result<(String, Vec<Attached>), AttachError> {
+        if specs.is_empty() {
+            return Ok((prompt.to_owned(), Vec::new()));
+        }
+        let rules = self.tools.approved.with(&self.tools.rules);
+        let mut attached = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let arguments = spec.arguments();
+            let verdict = ask::gate(&rules, &self.tools.files, files::READ, &arguments)
+                .map_err(|failure| AttachError::Failed(format!("{failure} Nothing was sent.")))?;
+            if verdict.decision == Decision::Deny {
+                return Err(AttachError::Failed(format!(
+                    "{} Nothing was sent.",
+                    verdict.reason
+                )));
+            }
+            if verdict.decision == Decision::Ask {
+                let call = Call::new("mention", files::READ, &arguments);
+                match self.tools.ask(&turn.stop_token(), &call, None, None) {
+                    Ok(Answer::Yes) => {}
+                    Ok(Answer::No) => {
+                        return Err(AttachError::Failed(format!(
+                            "Declined reading {}. Nothing was sent.",
+                            spec.path
+                        )));
+                    }
+                    Ok(Answer::Stopped) | Err(_) => return Err(AttachError::Stopped),
+                }
+            }
+            let read = mention::read(&mut self.tools.files, spec)
+                .map_err(|failure| AttachError::Failed(format!("{failure} Nothing was sent.")))?;
+            attached.push(Attached {
+                spec: spec.clone(),
+                output: read.output,
+                seen: read.seen,
+            });
+        }
+        let pairs: Vec<_> = attached
+            .iter()
+            .map(|read| (&read.spec, read.output.as_str()))
+            .collect();
+        let model = mention::with_reads(prompt, &pairs);
+        if model.len() > crate::MAX_PROMPT {
+            return Err(AttachError::Failed(
+                "The attached file makes the prompt longer than 65,536 bytes. Mention a shorter \
+                 range, then send it again. Nothing was sent."
+                    .into(),
+            ));
+        }
+        Ok((model, attached))
+    }
+
     /// Runs one prompt and returns how it ended, why it failed and what
-    /// its replies used and cost.
+    /// its replies used and cost. `attached` was read before the model was
+    /// asked; it is recorded on the session once the prompt is.
     fn turn(
         &mut self,
         prompt: String,
+        attached: Vec<Attached>,
         turn: Turn,
         declared: &[Tool],
     ) -> (Result<(), Stop>, Option<String>, Option<String>) {
@@ -396,6 +540,9 @@ impl Worker {
             branch.history.push(*seq, Entry::Item(item));
         }
         branch.prompts.push(Point { seq, parent });
+        if let Err(error) = record_mentions(session, branch, &attached) {
+            problem.get_or_insert(format!("Could not record the attached read: {error}."));
+        }
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,

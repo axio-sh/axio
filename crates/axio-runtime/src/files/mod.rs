@@ -28,6 +28,7 @@ mod find;
 mod glob;
 mod ignore;
 mod ledger;
+pub mod mention;
 mod search;
 mod text;
 pub mod walk;

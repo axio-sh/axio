@@ -64,7 +64,8 @@ and press Enter. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
 stops the turn, and Ctrl+D or Ctrl+C twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
-them. `/model` picks the model for the session from a searchable list
+them. Type `@` to pick a file in this folder. Sending `@path` or
+`@path:10-40` attaches that file, or those lines, as a read. `/model` picks the model for the session from a searchable list
 with context windows, prices and reasoning levels, and Ctrl+S there
 also saves it as your default; `axio --model ID` chooses one at
 launch. `/new` starts a new session and keeps the current one to
