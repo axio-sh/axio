@@ -265,7 +265,13 @@ fn the_model_flag_chooses_the_interactive_model() {
         (ENDPOINT, url.as_str()),
         (MODELS, models.to_str().unwrap()),
     ];
-    let mut session = Session::launch(&workspace, None, &["--model", "small-window-model"], &vars);
+    let mut session = Session::launch_as(
+        "/example/bin/axio-alpha",
+        &workspace,
+        None,
+        &["--model", "small-window-model"],
+        &vars,
+    );
     session.type_until(b"Say hello\r", "Hello, world.");
     session.idle();
     let (_, body) = request_parts(&server.request());
@@ -273,6 +279,16 @@ fn the_model_flag_chooses_the_interactive_model() {
     server.closed();
     session.send(b"\x04");
     assert!(session.exit().success());
+    let ids = logs(&workspace);
+    assert_eq!(ids.len(), 1);
+    let screen = session.contents().replace('\n', "");
+    assert!(
+        screen.contains(&format!(
+            "axio-alpha --session {} --model small-window-model",
+            ids[0]
+        )),
+        "{screen}"
+    );
     assert!(server.finish().is_empty());
 }
 

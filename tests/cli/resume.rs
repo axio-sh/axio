@@ -554,3 +554,67 @@ fn ask_records_file_and_command_changes_and_continue_summarises_external_edits()
     assert_eq!(resume_event["changed_outside"], json!(["b.txt"]));
     assert_eq!(resume_event["command_paths"], json!(["cmd.txt"]));
 }
+
+/// A finished one-turn session recorded in `folder`, ending in a torn
+/// record that opening it to write would remove.
+pub(super) fn bound_log(workspace: &Workspace, id: &str, folder: &std::path::Path) -> String {
+    let header = json!({"format": 1, "id": id, "created": 0, "workspace": folder});
+    let log = [
+        line(0, "session", &header.to_string()),
+        line(1, "prompt", r#"{"text":"Edit notes.txt"}"#),
+        line(2, "item", r#"{"type":"message","text":"Done."}"#),
+        line(3, "commit", "{}"),
+        r#"{"seq":4,"parent":3,"kind":"prompt","bo"#.to_string(),
+    ]
+    .concat();
+    workspace.put(&format!("data/sessions/{id}.jsonl"), &log);
+    log
+}
+
+#[test]
+fn a_session_from_another_folder_is_refused_without_changing_anything() {
+    let workspace = Workspace::new();
+    // Two projects with the same file names; the session belongs to `one`.
+    workspace.put("one/notes.txt", "one's notes");
+    workspace.put("work/notes.txt", "this folder's notes");
+    let one = fs::canonicalize(workspace.0.join("one")).unwrap();
+    let here = fs::canonicalize(workspace.work()).unwrap();
+    let log = bound_log(&workspace, "bound-1", &one);
+    workspace.put(
+        "edit.json",
+        &json!({"replies": [[{"tool_call": {"id": "w", "name": "edit_file",
+            "arguments": {"path": "notes.txt", "old_text": "notes", "new_text": "edits"}}}], [{"text": "Done."}]]})
+        .to_string(),
+    );
+    let script = workspace.0.join("edit.json");
+    let path = workspace.data().join("sessions").join("bound-1.jsonl");
+    for name in ["bound-1", "bound", path.to_str().unwrap()] {
+        let output = ask(
+            &workspace,
+            Some(&script),
+            &["--json", "--allow", "edit_file", "--session", name, "Edit"],
+        );
+        refused(&output, 2, "bound-1");
+        let error = text(&output.stderr);
+        assert!(error.contains(one.to_str().unwrap()), "{error}");
+        assert!(error.contains(here.to_str().unwrap()), "{error}");
+        assert_eq!(workspace.get("data/sessions/bound-1.jsonl"), log);
+        assert!(!workspace.data().join("sessions/bound-1.lock").exists());
+    }
+    assert_eq!(workspace.get("one/notes.txt"), "one's notes");
+    assert_eq!(workspace.get("work/notes.txt"), "this folder's notes");
+
+    // The folder it was recorded in has moved away.
+    fs::rename(workspace.0.join("one"), workspace.0.join("moved")).unwrap();
+    let mut command = super::ask_command(
+        &workspace,
+        Some(&script),
+        &["--json", "--session", "bound-1", "Edit"],
+    );
+    let output = start(command.current_dir(workspace.0.join("moved")))
+        .wait_with_output()
+        .unwrap();
+    refused(&output, 2, "no longer exists");
+    assert_eq!(workspace.get("data/sessions/bound-1.jsonl"), log);
+    assert_eq!(workspace.get("moved/notes.txt"), "one's notes");
+}

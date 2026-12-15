@@ -38,3 +38,20 @@ fn a_first_prompt_is_one_line_with_controls_escaped() {
     assert_eq!(cut, format!("{} …", "x".repeat(200)));
     assert_eq!(one_line(""), "");
 }
+
+#[test]
+fn a_confirmed_branch_keeps_both_pastes_and_separates_typeahead() {
+    let mut editor = axio_term::Editor::default();
+    let original = "a".repeat(2000);
+    editor.paste(&original);
+    let mut prompts = vec!["earlier".to_owned(), editor.take(), "later".to_owned()];
+    let incoming = "b".repeat(2100);
+    editor.paste(&incoming);
+    editor.paste("x");
+    let prompt = super::restore_branch(&mut prompts, 1, &mut editor);
+    assert_eq!(editor.text().matches("[Pasted text").count(), 2);
+    assert!(editor.text().contains("]\n[Pasted text"));
+    assert_eq!(editor.take(), format!("{original}\n{incoming}x"));
+    assert_eq!(prompt, original);
+    assert_eq!(prompts, ["earlier"]);
+}

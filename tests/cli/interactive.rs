@@ -202,11 +202,22 @@ impl Session {
         args: &[&str],
         vars: &[(&str, &str)],
     ) -> Session {
+        Self::launch_as("axio", workspace, script, args, vars)
+    }
+
+    fn launch_as(
+        name: &str,
+        workspace: &Workspace,
+        script: Option<&Path>,
+        args: &[&str],
+        vars: &[(&str, &str)],
+    ) -> Session {
         let (master, slave) = open();
         let before = settings(&slave);
         let io = || Stdio::from(slave.try_clone().unwrap());
         let mut command = Command::new(env!("CARGO_BIN_EXE_axio"));
         command
+            .arg0(name)
             .args(args)
             .current_dir(workspace.work())
             .env("AXIO_DIR", workspace.data())
@@ -257,7 +268,9 @@ impl Session {
             status: None,
         };
         session.until("the editor or initial trust review", |screen| {
-            screen.contains("Ask Axio") || screen.contains("Trust the settings in this folder?")
+            screen.contains("Ask Axio")
+                || screen.contains("Trust the settings in this folder?")
+                || screen.contains("in this folder?")
         });
         assert_ne!(settings(&session.slave), session.before, "raw mode");
         assert_eq!(session.model.mode(2004), Some(true), "bracketed paste");

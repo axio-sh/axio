@@ -129,7 +129,9 @@ inserts it, and Enter sends when the draft already names that file.
 Esc hides the list. `@path` or `@path:10-40` attaches that file, or
 exactly those lines, as a read when the prompt is sent, so a later edit
 of a file that changed since is refused. A name that was not selected
-is left as text and is not read. An image paste or path becomes a placeholder such as
+is left as text and is not read. A path with spaces is written quoted,
+as `@"my notes/plan.md":10-40`; inside the quotes `\"` is a quote and
+`\\` a backslash. An image paste or path becomes a placeholder such as
 `[Image 1 · 1280×720 PNG]`, refused before sending if the model cannot
 take images. Over SSH, image paste needs a terminal clipboard protocol.
 
@@ -168,6 +170,8 @@ if you close the picker without selecting a model.
 Enter on a ready model applies it to the next request in this session.
 Ctrl+S also saves the default. Neither sends a request. `/model ID`
 takes an exact id, `provider:id`, or an unambiguous part of an id.
+Before a colon the provider name must match exactly. For example,
+`openai:ft:example` selects the OpenAI id `ft:example`.
 
 ## Showing work
 
@@ -329,8 +333,15 @@ unreviewed changes; files changed outside Axio, found by comparing
 hashes in the change ledger; new commits; checks and whether files
 changed after them; and pending approvals, withdrawn if stale.
 
+**Resume hints.** Use the same workspace and data directory. The exit
+and `/new` hints retain a recognised channel launcher and a temporary
+model when the id can be copied safely into a shell command. A wrapper
+needs to preserve the executable name for Axio to recognise it.
+
 **Branching.** `/branch` lists your earlier messages. Choosing one
-starts a branch just before it, with the message ready to revise. The
+asks Axio to start a branch just before it. Once the branch is saved,
+the message appears ready to revise. If saving fails, your current
+history and draft stay in place and you can retry. The
 old branch stays resumable. Files change only if you also choose to
 restore them, under the undo rules.
 

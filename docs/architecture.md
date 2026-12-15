@@ -1124,6 +1124,11 @@ session says how many it cannot show. Each request of a later turn
 carries that conversation before its prompt, so the model sees the
 whole branch, as compaction left it, and nothing from other branches.
 
+- **The recorded folder.** A session named by `--session` is opened
+  only in the folder its header records. Elsewhere the header is the
+  only thing read: `axio ask` exits 2, and the interactive session asks
+  before it opens, repairs or settles the log. Continuing it in another
+  folder leaves the header as it was.
 - **Calls that may have partly run.** A tool call is durable before it
   runs, so a process killed while a tool ran leaves the call without a
   result. The rebuilt conversation answers such a call as
@@ -2212,8 +2217,8 @@ they carry; the model's own levels still bound it. A project chooses
 `NAME:ID` only among the endpoints the user defined and the models each
 lists. It can never define an endpoint or
 name a key variable, so it cannot send a key anywhere the user has not
-already sent it. An id whose prefix names no user endpoint stays a
-Responses model id.
+already sent it. An id whose prefix names neither a built-in provider
+nor a user endpoint is refused before any key is read or request sent.
 
 **Trust.** A project's files apply only once the user trusts its folder.
 Until then they are listed and not applied. Decisions are kept in
@@ -2703,8 +2708,13 @@ choice from the `model` setting and the environment.
   the [Chat Completions provider](#chat-completions-provider) at that
   endpoint, with the key from its `key_variable` or none. `ID` must be
   one of the endpoint's models. The result names the endpoint as the
-  provider. `openai:` and `anthropic:` are checked first, and an id
-  whose prefix names no endpoint stays on the Responses provider.
+  provider. `openai:`, `anthropic:` and `opencode-go:` are checked
+  first. Any other `NAME:ID` is refused before a key is read or a
+  request sent, with the same message from the flag, `AXIO_MODEL`, the
+  settings, `/model`, `axio models` and `axio doctor`. It names the
+  source and shows `openai:NAME:ID`, which keeps an OpenAI id that
+  contains a colon. An id without a colon stays on the Responses
+  provider.
 - **Development endpoints.** For tests and local development,
   `AXIO_DEV_OPENAI_ENDPOINT` and `AXIO_DEV_ANTHROPIC_ENDPOINT` name a
   compatible server instead of the official Responses or Messages

@@ -21,7 +21,9 @@ examples and options, such as `axio sessions export --help`.
 ## Choose a model
 
 Set a model with `--model ID`, the `AXIO_MODEL` variable or a settings
-file.
+file. A colon separates the provider from its model id. Axio refuses
+an unknown provider. For an OpenAI id such as `ft:example`, write
+`openai:ft:example`.
 
 | Provider | Model id | Key variable |
 | --- | --- | --- |
@@ -98,7 +100,9 @@ finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
-`@path:10-40` attaches that file, or those lines, as a read. `/provider` opens
+`@path:10-40` attaches that file, or those lines, as a read.
+Quote paths with spaces, as in `@"my notes/plan.md":10-40`.
+`/provider` opens
 the provider list. Select a provider to see its models. Enter adds a
 missing built-in key at a hidden prompt. Switch columns with Tab or
 the left and right arrows. Type to filter, then press Enter on a model
@@ -191,7 +195,10 @@ Every run is recorded as a session in Axio's data folder. `--continue`
 continues the latest session in the current folder, `--session ID`
 continues a session by its id, a unique start of it or its log path,
 and `--new-session ID` starts one with an unused id. Each works with
-`axio` and `axio ask`.
+`axio` and `axio ask`. For a session from another folder, `axio ask`
+exits 2. Run it in the original folder or use `axio --session ID` to
+review both paths and confirm. Continuing here leaves the recorded
+folder unchanged, so Axio asks again next time.
 
 `axio sessions` lists the current folder's sessions, newest first, with
 their ids, when each was last written, their turns and first prompts.

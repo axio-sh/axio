@@ -179,7 +179,7 @@ fn refusal(summary: &Summary) -> Option<&'static str> {
     } else if summary.locked {
         Some("That session is open in another Axio. Close it there, or choose another.")
     } else if summary.damaged {
-        Some("That session's log is damaged. axio --session with its id opens it read-only.")
+        Some("That session's log is damaged. Start with --session and its id to open it read-only.")
     } else {
         None
     }
@@ -242,4 +242,15 @@ pub(crate) fn one_line(text: &str) -> String {
         out.push_str(" …");
     }
     out
+}
+
+/// Apply a confirmed branch without discarding input typed while it opened.
+pub(super) fn restore_branch(
+    prompts: &mut Vec<String>,
+    index: usize,
+    editor: &mut axio_term::Editor,
+) -> String {
+    let text = prompts.split_off(index).swap_remove(0);
+    editor.put_back(&[&text]);
+    text
 }

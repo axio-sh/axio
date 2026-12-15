@@ -25,9 +25,11 @@ Options:
   --json           Write events as JSON Lines (experimental)
   --model ID       Answer with this model instead of AXIO_MODEL.
                    Use openai:ID, anthropic:ID, opencode-go:ID or
-                   NAME:ID for a configured endpoint. Built-in providers
-                   use OPENAI_API_KEY, ANTHROPIC_API_KEY or
-                   OPENCODE_GO_API_KEY before a saved key
+                   NAME:ID for a configured endpoint. Any other NAME is
+                   refused; write openai:ID for an ID with a colon.
+                   Built-in providers use OPENAI_API_KEY,
+                   ANTHROPIC_API_KEY or OPENCODE_GO_API_KEY before a
+                   saved key
   --reasoning LEVEL
                    Reason at LEVEL: off, minimal, low, medium, high,
                    xhigh or max, or default for the model's own. A level

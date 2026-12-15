@@ -101,7 +101,8 @@ const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\
     opencode-go:ID uses OPENCODE_GO_API_KEY.\n\
     Or save a key with axio auth set openai, anthropic or opencode-go.\n\
-    Use NAME:ID on the endpoint NAME in your user settings.";
+    Use NAME:ID on the endpoint NAME in your user settings.\n\
+    For an OpenAI id containing a colon, use openai:ID.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 /// How often the loop wakes without input, to notice a resize, a resume
@@ -265,6 +266,8 @@ enum Reply {
     Call(Sender<Answer>),
     /// This thread, for the trust of the folder's settings.
     Trust,
+    /// This thread, for continuing a session recorded in another folder.
+    Elsewhere,
 }
 
 /// Runs a session that records as `choice` says, with `model`, from
@@ -308,6 +311,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
+    let mut elsewhere = None;
     let settings = loaded.settings(loaded.trusted());
     let backend = match setup(
         &start,
@@ -315,6 +319,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         &mut transcript,
         &mut prompts,
         &mut session_id,
+        &mut elsewhere,
     ) {
         Ok(backend) => backend,
         Err((code, message)) => return report(code, &message),
@@ -350,6 +355,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         prompts,
         picker: None,
         session_id,
+        elsewhere,
         start,
         settings,
         reasoning: None,
@@ -362,6 +368,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         indexing: false,
         index_generation: 0,
         index_cancel: None,
+        branching: false,
         pending_prompt: None,
         running_model: None,
         status: status::Status::default(),
@@ -371,6 +378,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let Session {
         terminal,
         closed,
+        settings,
         session_id,
         ..
     } = session;
@@ -395,10 +403,38 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     if let Some(id) = session_id {
         let _ = writeln!(
             io::stdout().lock(),
-            "Resume this session with: axio --session {id}"
+            "Resume this session with: {}",
+            resume_command(&id, &settings)
         );
     }
     code
+}
+
+/// Only suggest known launchers and arguments safe to copy into a shell.
+/// A model chosen with a flag or the picker might not be the next default.
+fn resume_command(id: &str, settings: &Settings) -> String {
+    let program = std::env::args_os().next();
+    let name = program
+        .as_deref()
+        .and_then(|arg| Path::new(arg).file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("axio");
+    let launcher = match name.strip_suffix(".exe").unwrap_or(name) {
+        channel @ ("axio-alpha" | "axio-beta" | "axio-dev") => channel,
+        _ => "axio",
+    };
+    let mut command = format!("{launcher} --session {id}");
+    if let Some(entry) = settings.model()
+        && entry.layer == Layer::Flag
+        && let Some(model) = entry.value.as_str()
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/".contains(&b))
+    {
+        command.push_str(" --model ");
+        command.push_str(model);
+    }
+    command
 }
 
 /// Chooses the provider and finds the session to record into, as `axio
@@ -410,6 +446,7 @@ fn setup(
     transcript: &mut Transcript,
     prompts: &mut Vec<String>,
     session_id: &mut Option<String>,
+    waiting: &mut Option<Box<Waiting>>,
 ) -> Result<Backend, (u8, String)> {
     let provider = match provider::choose(settings) {
         Ok(provider) => provider,
@@ -437,34 +474,74 @@ fn setup(
             );
             Ok(Log::New(None))
         }
-        Ok(Found::Existing { store, id }) => match session::open(&store, &id) {
-            Ok(opened) => {
-                resumed(transcript, &opened.id, &opened.branch, files.root());
-                if let Err(reason) = &opened.writer {
-                    transcript.notice(Notice::Failure, reason);
-                }
-                *prompts = prompt_texts(&opened.branch);
-                // A session that opens read-only takes no prompts.
-                opened.writer.map(|writer| {
-                    *session_id = Some(opened.id);
-                    Log::Continue {
-                        store,
-                        writer: Box::new(writer),
-                        branch: Box::new(opened.branch),
-                        spent: Box::new(opened.spent),
-                        environment: opened.environment,
-                    }
-                })
-            }
-            Err(message) => return Err((1, message)),
-        },
+        Ok(Found::Existing { store, id }) => {
+            let opened =
+                session::open(&store, &id, Some(&workspace)).map_err(|message| (1, message))?;
+            continued(transcript, prompts, session_id, store, opened, files.root())
+        }
+        // Nothing is opened until the user answers.
+        Ok(Found::Elsewhere(elsewhere)) => {
+            *waiting = Some(Box::new(Waiting { elsewhere, store }));
+            return Ok(Backend::Broken(WAITING.to_owned()));
+        }
         Err(message) => return Err((2, message)),
     };
-    Ok(match log {
+    Ok(ready(start, settings, provider, store, files, log))
+}
+
+/// What prompts get while the question about another folder is open.
+const WAITING: &str = "Answer whether to continue the session in this folder first.";
+
+/// A session from another folder waiting for the user's answer, and the
+/// store new sessions go to.
+struct Waiting {
+    elsewhere: session::Elsewhere,
+    store: Store,
+}
+
+/// The backend for `log`, or a broken one for a session that opened
+/// read-only.
+fn ready(
+    start: &Start,
+    settings: &Settings,
+    provider: Provider,
+    store: Store,
+    files: Files,
+    log: Result<Log, String>,
+) -> Backend {
+    match log {
         Ok(log) => Backend::Ready(Box::new(model(
             start, settings, provider, store, files, log,
         ))),
         Err(read_only) => Backend::Broken(read_only),
+    }
+}
+
+/// The log of an opened session that continues, which `store` holds, or
+/// why it opened read-only. Shows what it resumes.
+fn continued(
+    transcript: &mut Transcript,
+    prompts: &mut Vec<String>,
+    session_id: &mut Option<String>,
+    store: Store,
+    opened: Opened,
+    root: &Path,
+) -> Result<Log, String> {
+    resumed(transcript, &opened.id, &opened.branch, root);
+    if let Err(reason) = &opened.writer {
+        transcript.notice(Notice::Failure, reason);
+    }
+    *prompts = prompt_texts(&opened.branch);
+    // A session that opens read-only takes no prompts.
+    opened.writer.map(|writer| {
+        *session_id = Some(opened.id);
+        Log::Continue {
+            store,
+            writer: Box::new(writer),
+            branch: Box::new(opened.branch),
+            spent: Box::new(opened.spent),
+            environment: opened.environment,
+        }
     })
 }
 
@@ -629,6 +706,9 @@ struct Session {
     picker: Option<Picker>,
     /// The session the exit line resumes.
     session_id: Option<String>,
+    /// A session named from another folder, until the user answers
+    /// whether to continue it here.
+    elsewhere: Option<Box<Waiting>>,
     start: Start,
     /// The settings that apply, to set up a session chosen with `/resume`.
     settings: Settings,
@@ -653,6 +733,7 @@ struct Session {
     /// A prompt shown in the transcript that the session has not recorded
     /// yet. It is kept once the turn starts, or put back if the send is refused.
     pending_prompt: Option<String>,
+    branching: bool,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
     status: status::Status,
@@ -770,6 +851,12 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                // Allow typing while the log is read, but never submit to an
+                // uncertain branch. Enter must follow the acknowledgement.
+                if self.branching && matches!(&event, Event::Key(key) if key.code == KeyCode::Enter)
+                {
+                    continue;
+                }
                 if matches!(&event, Event::Key(_) | Event::Paste(_))
                     && let Some(Picker::Models(picker)) = &mut self.picker
                     && picker.hidden()
@@ -915,13 +1002,87 @@ impl Session {
                 }
             }
             Some(Reply::Trust) => self.decide(answer),
+            Some(Reply::Elsewhere) => self.relocate(answer),
             None => {}
         }
+    }
+
+    /// Asks whether to continue here a session recorded in another
+    /// folder, showing both. `No` is highlighted.
+    fn ask_elsewhere(&mut self) {
+        let Some(waiting) = &self.elsewhere else {
+            return;
+        };
+        let elsewhere = &waiting.elsewhere;
+        let mut rows = vec![
+            ("It was recorded in".to_owned(), Shade::Note),
+            (elsewhere.recorded.clone(), Shade::Path),
+        ];
+        if elsewhere.gone() {
+            rows.push(("That folder no longer exists.".into(), Shade::Note));
+        }
+        rows.push(("This folder is".into(), Shade::Note));
+        rows.push((elsewhere.here.clone(), Shade::Path));
+        rows.push((
+            "Its tools would read, edit and run commands in this folder.".into(),
+            Shade::Note,
+        ));
+        let title = format!("Continue session {} in this folder?", elsewhere.id);
+        self.open(title, rows, None, Reply::Elsewhere);
+    }
+
+    /// Opens the session waiting for an answer when it is yes. Otherwise
+    /// nothing is opened or changed, and the session takes no prompts.
+    fn relocate(&mut self, answer: Option<Answer>) {
+        let Some(waiting) = self.elsewhere.take() else {
+            return;
+        };
+        let Waiting { elsewhere, store } = *waiting;
+        if answer != Some(Answer::Yes) {
+            let mut closed = format!("Session {} stays closed and unchanged.", elsewhere.id);
+            if !elsewhere.gone() {
+                closed.push_str(&format!(
+                    " To continue it, run axio --session {} in {}.",
+                    elsewhere.id, elsewhere.recorded
+                ));
+            }
+            self.transcript.notice(Notice::Info, &closed);
+            self.backend = Backend::Broken(closed);
+            return;
+        }
+        let opened = provider::choose(&self.settings).and_then(|provider| {
+            let files = Files::new(&self.start.workspace)
+                .map_err(|_| "Could not open the working directory.".to_owned())?;
+            let opened = session::open(&elsewhere.store, &elsewhere.id, None)?;
+            Ok((provider, files, opened))
+        });
+        self.backend = match opened {
+            Ok((provider, files, opened)) => {
+                let log = continued(
+                    &mut self.transcript,
+                    &mut self.prompts,
+                    &mut self.session_id,
+                    elsewhere.store,
+                    opened,
+                    files.root(),
+                );
+                ready(&self.start, &self.settings, provider, store, files, log)
+            }
+            Err(problem) => {
+                self.transcript.notice(Notice::Failure, &problem);
+                Backend::Broken(problem)
+            }
+        };
+        self.welcome();
     }
 
     /// The notices of a session that is set up: no model, or the
     /// instruction files that loaded and any cut or left out.
     fn welcome(&mut self) {
+        if self.elsewhere.is_some() {
+            self.ask_elsewhere();
+            return;
+        }
         match &self.backend {
             Backend::None => {
                 self.transcript.notice(Notice::Info, NO_MODEL);
@@ -1087,6 +1248,7 @@ impl Session {
                 &mut self.transcript,
                 &mut self.prompts,
                 &mut self.session_id,
+                &mut self.elsewhere,
             ) {
                 Ok(backend) => backend,
                 Err((_, problem)) => {
@@ -1254,7 +1416,7 @@ impl Session {
         }
         let query = self
             .mention_token()
-            .map(|token| token.query.to_owned())
+            .map(|token| token.query.into_owned())
             .unwrap_or_default();
         self.mentions.sync(&query);
         let files =
@@ -1317,7 +1479,7 @@ impl Session {
         };
         let hits: Vec<String> = self
             .index
-            .query(token.query, mention::HITS)
+            .query(&token.query, mention::HITS)
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -1325,8 +1487,10 @@ impl Session {
         let action = self.mentions.key(code, &token, &hits, &draft);
         match action {
             mentions::Action::Stay | mentions::Action::Hide => {}
-            mentions::Action::Insert { draft, cursor } => {
-                self.control.editor_mut().set_text_at(&draft, cursor);
+            mentions::Action::Insert { span, text } => {
+                // Only the token changes, so a large paste elsewhere in the
+                // draft keeps its placeholder and its content.
+                self.control.editor_mut().replace_range(span, &text);
             }
             mentions::Action::Send => {
                 let text = self.control.editor_mut().take();
@@ -1568,6 +1732,7 @@ impl Session {
                 &mut self.transcript,
                 &mut self.prompts,
                 &mut self.session_id,
+                &mut self.elsewhere,
             ) {
                 Ok(backend) => {
                     self.backend = backend;
@@ -1725,13 +1890,14 @@ impl Session {
         };
         let said = match self.session_id.take() {
             Some(id) => format!(
-                "Started a new session. Continue the previous one with /resume or axio \
-                 --session {id}."
+                "Started a new session. Continue the previous one with /resume or {}.",
+                resume_command(&id, &self.settings)
             ),
             None => "Started a new session.".to_owned(),
         };
         self.status = status::Status::default();
         self.prompts.clear();
+        self.details.clear();
         self.approved = Arc::default();
         self.transcript.notice(Notice::Info, &said);
     }
@@ -1893,7 +2059,7 @@ impl Session {
 
     /// Opens the list of finished activity rows, newest first.
     fn open_details(&mut self) {
-        if self.picker.is_some() || self.approval.is_some() {
+        if self.branching || self.picker.is_some() || self.approval.is_some() {
             return;
         }
         if self.details.is_empty() {
@@ -1987,19 +2153,7 @@ impl Session {
                 self.picker = None;
                 self.control.close();
                 let index = count - 1 - row;
-                if self.send(Job::Branch(index)) {
-                    self.status.context = None;
-                    let text = self.prompts.split_off(index).swap_remove(0);
-                    let first = text.lines().next().unwrap_or("");
-                    self.transcript.notice(
-                        Notice::Info,
-                        &format!(
-                            "Branched before “{first}”. Revise it and press Enter; the earlier \
-                             branch stays in the session log."
-                        ),
-                    );
-                    self.control.editor_mut().set_text(&text);
-                }
+                self.branching = self.send(Job::Branch(index));
             }
             _ => {}
         }
@@ -2020,7 +2174,8 @@ impl Session {
                 }
                 let files = Files::new(&self.start.workspace)
                     .map_err(|_| "Could not open the working directory.".to_owned())?;
-                let opened = session::open(&store, id)?;
+                let here = files.root().to_string_lossy().into_owned();
+                let opened = session::open(&store, id, Some(&here))?;
                 Ok((store, provider, files, opened))
             });
         let (store, provider, files, opened) = match opened {
@@ -2050,6 +2205,7 @@ impl Session {
             context: None,
             cost: spent.cost(),
         };
+        self.details.clear();
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -2271,6 +2427,30 @@ impl Session {
                 };
                 self.transcript.finish(id, outcome);
             }
+            Update::Branch(result) => {
+                self.branching = false;
+                match result {
+                    Ok(index) => {
+                        self.status.context = None;
+                        let text = sessions::restore_branch(
+                            &mut self.prompts,
+                            index,
+                            self.control.editor_mut(),
+                        );
+                        let first = text.lines().next().unwrap_or("");
+                        self.transcript.notice(
+                            Notice::Info,
+                            &format!(
+                                "Branched before “{first}”. Revise it and press Enter; the earlier \
+                                 branch stays in the session log."
+                            ),
+                        );
+                    }
+                    Err(message) => {
+                        self.transcript.notice(Notice::Failure, &message);
+                    }
+                }
+            }
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
             }
@@ -2396,7 +2576,7 @@ impl Session {
             rows,
             picked: match reply {
                 Reply::Call(_) => Pick::Yes,
-                Reply::Trust => Pick::No,
+                Reply::Trust | Reply::Elsewhere => Pick::No,
             },
             session,
             reply,
@@ -2414,24 +2594,19 @@ impl Session {
         if self.approval.take().is_some() {
             self.control.close();
         }
-        self.restore_drafts(prompt);
+        self.restore_drafts(Some(prompt));
         match message {
             Some(message) => self.transcript.notice(Notice::Failure, &message),
             None => self.transcript.notice(Notice::Info, "Stopped."),
         };
     }
 
-    fn restore_drafts(&mut self, mut text: String) {
-        for queued in self.queued.drain(..) {
-            text.push('\n');
-            text.push_str(&queued);
-        }
-        let draft = self.control.editor().text();
-        if !draft.is_empty() {
-            text.push('\n');
-            text.push_str(draft);
-        }
-        self.control.editor_mut().set_text(&text);
+    /// Puts `prompt` and the queued drafts back ahead of the draft being
+    /// typed, one per line, each with its large pastes as placeholders.
+    fn restore_drafts(&mut self, prompt: Option<String>) {
+        let drafts: Vec<String> = prompt.into_iter().chain(self.queued.drain(..)).collect();
+        let drafts: Vec<&str> = drafts.iter().map(String::as_str).collect();
+        self.control.editor_mut().put_back(&drafts);
     }
 
     /// Ends the turn's rows and shows what its replies used and cost, and
@@ -2467,12 +2642,12 @@ impl Session {
         if self.queued.is_empty() || self.closing {
             return;
         }
-        let queued = std::mem::take(&mut self.queued);
         if outcome.is_ok() {
+            let queued = std::mem::take(&mut self.queued);
             self.submit(queued.join("\n\n"));
         } else {
             // A stopped turn sends nothing more: the drafts come back.
-            self.restore_drafts(queued.join("\n"));
+            self.restore_drafts(None);
         }
     }
 
@@ -2542,7 +2717,9 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
-        if let Some(Picker::Models(picker)) = &self.picker {
+        if self.branching {
+            above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
+        } else if let Some(Picker::Models(picker)) = &self.picker {
             let space =
                 half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
             above.extend(picker.lines_within(space, cols));
@@ -2623,6 +2800,10 @@ impl Session {
                     "Yes, trust",
                     "y trusts · n keeps them off · Esc asks next time",
                 ),
+                (Reply::Elsewhere, _) => (
+                    "Yes, continue here",
+                    "y continues here · n or Esc keeps it closed",
+                ),
             };
             let mut choices = Vec::new();
             for pick in pending.picks() {
@@ -2651,6 +2832,7 @@ impl Session {
             let hint = if self.control.prompt_opening(Instant::now()) && !guarded {
                 match pending.reply {
                     Reply::Trust => "Review first · Esc asks next time",
+                    Reply::Elsewhere => "Review first · Esc keeps it closed",
                     Reply::Call(_) => "Review first · Esc declines",
                 }
             } else {
@@ -2712,7 +2894,7 @@ impl Session {
             let draft = self.control.editor().text();
             let cursor = self.control.editor().cursor();
             if let Some(token) = mention::token_at(draft, cursor) {
-                let hits = self.index.query(token.query, mention::HITS);
+                let hits = self.index.query(&token.query, mention::HITS);
                 let picked = self.mentions.picked.min(hits.len().saturating_sub(1));
                 let exact = hits
                     .get(picked)

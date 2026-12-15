@@ -149,7 +149,8 @@ fn an_attached_file_is_stale_after_it_changes() {
     );
     let script = workspace.0.join("edit.json");
     let mut session = Session::start(&workspace, Some(&script));
-    session.type_until(b"@notes/a.txt\r", "Noted.");
+    session.type_until(b"@notes/a.txt", "Enter sends this file");
+    session.type_until(b"\r", "Noted.");
     session.idle();
     fs::write(workspace.work().join("notes/a.txt"), "rewritten\n").unwrap();
     session.type_until(b"Change the second line\r", "Tried.");
@@ -168,7 +169,9 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     workspace.put("work/a.txt", "original-body\n");
     let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
     let mut first = Session::responses(&workspace, &server, &[]);
-    first.type_until(b"look at @a.txt\r", "Hello, world.");
+    // The editor can accept input before the workspace index is ready.
+    first.type_until(b"look at @a.txt", "Enter sends this file");
+    first.type_until(b"\r", "Hello, world.");
     first.idle();
     first.send(b"\x04");
     assert!(first.exit().success());
@@ -182,6 +185,7 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     let restored = session.contents();
     session.type_until(b"/branch\r", "Branch before which prompt?");
     session.type_until(b"\r", "Branched before");
+    session.shows("Enter sends this file");
     session.send(b"\r");
     session.until("the new answer", |contents| {
         contents.matches("Hello, world.").count() == 2
@@ -193,6 +197,40 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     assert_eq!(sent.matches("replacement-body").count(), 1, "{sent}");
     assert!(!restored.contains("original-body"), "{restored}");
     server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn a_spaced_unicode_path_is_quoted_and_a_large_paste_survives_completion() {
+    let workspace = Workspace::new();
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    workspace.put("work/my notes/café plan.md", &lines());
+    workspace.put("work/other/café plan.md", "other-body\n");
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    let paste: String = (1..=40).map(|n| format!("pasted row {n}\n")).collect();
+    session.send(format!("\x1b[200~{paste}\x1b[201~").as_bytes());
+    session.shows("[Pasted text 1 · 40 lines]");
+    session.send(b" @my");
+    session.until("the spaced file", |contents| {
+        contents.contains("my notes/café plan.md") && contents.contains("Tab completes")
+    });
+    session.send(b"\t");
+    session.shows(r#"@"my notes/café plan.md""#);
+    session.send(b":2-3\r");
+    session.shows("Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    let sent = body.to_string();
+    assert!(sent.contains("pasted row 1\\n"), "{sent}");
+    assert!(sent.contains("pasted row 40\\n"), "{sent}");
+    assert!(!sent.contains("[Pasted text"), "{sent}");
+    assert!(sent.contains(r#"@\"my notes/café plan.md\":2-3"#), "{sent}");
+    assert!(sent.contains("line 02"), "{sent}");
+    assert!(sent.contains("line 03"), "{sent}");
+    assert!(!sent.contains("line 04"), "{sent}");
+    assert!(!sent.contains("other-body"), "{sent}");
     session.send(b"\x04");
     assert!(session.exit().success());
 }

@@ -494,7 +494,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   statement 3 holds for it. The interactive session acts on its
   commands: Esc stops a running command's process tree and the turn goes
   on, a second Esc within 1 s stops the turn, and Ctrl+C stops the turn
-  and its command. Statement 2 holds with that 1 s window. For
+  and its command. Esc reaches a command from the moment its row shows,
+  so Esc or a stopped turn during its preparation keeps it from
+  starting. Statement 2 holds with that 1 s window. For
   statement 1, Ctrl+C during a streamed Messages reply stops the turn,
   closes the connection and leaves a ready editor whose next prompt
   runs, but the 100 ms budget is not measured and there are no delegated
@@ -503,6 +505,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   (`ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on`,
   `escape_stops_a_running_command_and_the_turn_goes_on`,
   `an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),
+  `src/interactive/worker/tests.rs`
+  (`escape_while_a_command_is_prepared_stops_it_before_it_starts`,
+  `a_command_stopped_by_the_turn_before_launch_never_starts`,
+  `escape_while_a_command_runs_stops_it_and_says_the_user_did`),
   `crates/axio-term/src/control/tests.rs`
   (`ctrl_c_stops_work_clears_the_draft_and_exits_on_a_second_press`,
   `escape_backs_out_one_layer`, `ctrl_d_exits_only_with_an_empty_draft`,
@@ -628,10 +634,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   for `axio-term`. Pastes also go to the draft while a prompt is open,
   which the interactive session's approvals rely on. A paste whose end
   never arrives keeps at most 1 MiB and gives way to Ctrl+C next to a
-  500 ms pause. Evidence:
+  500 ms pause. Completing a file mention replaces only its token, so a
+  placeholder elsewhere in the draft keeps its paste. A draft that comes
+  back after a refusal, a declined read or a stop gets its placeholders
+  back, ahead of the draft being typed, which keeps its own. Evidence:
   `crates/axio-term/src/editor/tests.rs`
   (`a_pasted_newline_is_a_line_break`,
-  `a_large_paste_is_one_placeholder_that_expands_on_take`),
+  `a_large_paste_is_one_placeholder_that_expands_on_take`,
+  `replacing_a_range_keeps_large_pastes_around_it`,
+  `a_sent_draft_comes_back_with_its_pastes_as_placeholders`),
   `crates/axio-term/src/input/tests.rs` (`bracketed_paste_is_literal_text`,
   `an_unterminated_paste_gives_way_to_ctrl_c_next_to_a_pause`,
   `a_paste_keeps_at_most_its_limit_and_still_finds_its_end`),
@@ -731,7 +742,18 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   the draft already names that path. On send, `@path` or `@path:10-40`
   is read through `read_file`, so an edit of a file that changed since
   is refused as stale. A prefix or a highlighted row that was not
-  inserted is not read. Statement 2 holds
+  inserted is not read. A path with whitespace, a leading quote or an
+  ending that reads as a line range is inserted quoted, as
+  `@"my notes/a.txt":2-3`, and a quoted path is only that exact file;
+  unquoted mentions keep their earlier meaning. Queries match accented
+  and non-Latin names
+  (`a_quoted_mention_names_a_path_with_spaces_quotes_or_a_colon`,
+  `the_cursor_token_can_be_quoted_and_unicode_queries_match`;
+  `src/interactive/mentions/tests.rs`
+  `a_path_that_needs_quotes_is_inserted_quoted_and_then_sends`;
+  `tests/cli/interactive/mentions.rs`
+  `a_spaced_unicode_path_is_quoted_and_a_large_paste_survives_completion`,
+  which checks the request bytes). Statement 2 holds
   (`crates/axio-runtime/src/files/mention/tests.rs`
   `the_index_lists_the_walk_and_withholds_ignored_and_denied_paths`).
   Statement 3 holds
@@ -1006,7 +1028,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   Ctrl+O lists the session's latest 32 finished call rows, newest
   first, and Enter writes the chosen row's details to the transcript:
   the call, any diff it applied and the result exactly as the model
-  received it, cut at 64 KiB. Statement 3 holds for those rows, not
+  received it, cut at 64 KiB. Starting or switching sessions clears
+  the detail list (`tests/cli/interactive/resume.rs`,
+  `activity_details_do_not_follow_the_user_into_a_new_session`).
+  Statement 3 holds for those rows, not
   for compactions, resumed history or model requests. The full-screen
   view that pages the session from disk (statement 1) is not built, so
   statement 2 does not apply yet; Esc closes the list and keeps the

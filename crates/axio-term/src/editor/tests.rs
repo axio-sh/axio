@@ -304,3 +304,53 @@ fn placeholders_and_the_hint_are_dim() {
     assert_eq!(view.rows()[0][1].text, "[Pasted text 1 · 30 lines]");
     assert_eq!(view.rows()[0][1].style, theme::PLACEHOLDER);
 }
+
+#[test]
+fn replacing_a_range_keeps_large_pastes_around_it() {
+    let paste: String = (1..=40).map(|n| format!("row {n}\n")).collect();
+    let mut editor = typed("see ");
+    editor.paste(&paste);
+    for c in " @no".chars() {
+        editor.key(Key::char(c));
+    }
+    let label = "[Pasted text 1 · 40 lines]";
+    let start = editor.text().find("@no").unwrap();
+    assert!(editor.replace_range(start..editor.text().len(), "@notes/a.txt"));
+    assert_eq!(shown(&editor), format!("see {label} @notes/a.txt|"));
+    // A range that would cut the placeholder changes nothing.
+    assert!(!editor.replace_range(5..9, "x"));
+    press(&mut editor, &[Key::ctrl('_')]);
+    assert_eq!(shown(&editor), format!("see {label} @no|"));
+    editor.replace_range(start..editor.text().len(), "@notes/a.txt");
+    assert_eq!(editor.take(), format!("see {paste} @notes/a.txt"));
+}
+
+#[test]
+fn a_sent_draft_comes_back_with_its_pastes_as_placeholders() {
+    let paste: String = (1..=40).map(|n| format!("row {n}\n")).collect();
+    let mut editor = typed("see ");
+    editor.paste(&paste);
+    let label = "[Pasted text 1 · 40 lines]";
+    let sent = editor.take();
+    assert_eq!(sent, format!("see {paste}"));
+    editor.set_text(&sent);
+    assert_eq!(shown(&editor), format!("see {label}|"));
+    assert_eq!(editor.take(), sent);
+    // A draft typed while a turn ran keeps its own paste when earlier
+    // drafts come back ahead of it.
+    let other: String = (1..=30).map(|n| format!("col {n}\n")).collect();
+    editor.key(Key::char('q'));
+    editor.paste(&other);
+    let first = editor.take();
+    editor.key(Key::char('z'));
+    editor.paste(&paste);
+    editor.put_back(&[&sent, &first]);
+    assert_eq!(
+        editor.text(),
+        format!("see {label}\nq[Pasted text 1 · 30 lines]\nz[Pasted text 1 · 40 lines]")
+    );
+    assert_eq!(editor.take(), format!("{sent}\n{first}\nz{paste}"));
+    // Text that was never taken from this editor is plain text.
+    editor.set_text("[Pasted text 1 · 40 lines]");
+    assert_eq!(editor.take(), "[Pasted text 1 · 40 lines]");
+}
