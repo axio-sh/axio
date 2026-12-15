@@ -4,7 +4,7 @@ version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.98"
 description = "A coding agent for the terminal"
-repository = "https://github.com/axio-sh/axio"
+repository = "https://github.com/umbral-au/axio"
 license = "Apache-2.0"
 publish = false
 

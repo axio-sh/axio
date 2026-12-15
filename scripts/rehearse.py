@@ -207,7 +207,7 @@ def verify(out, target, sha):
 def index(out, sha):
     check_revision(sha)
     assets = [verify(out, target, sha) for target in TARGETS]
-    manifest = dict(schema=1, repository="axio-sh/axio", tag=f"v{VERSION}", commit=sha,
+    manifest = dict(schema=1, repository="umbral-au/axio", tag=f"v{VERSION}", commit=sha,
                     status="unsigned-rehearsal", prerelease=True, assets=assets)
     (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (out / "SHA256SUMS").write_text("".join(f"{a['sha256']}  {a['name']}\n" for a in assets),

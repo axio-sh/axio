@@ -30,6 +30,7 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(binary.name, "axio.exe" if target.startswith("x86_64-pc") else "axio")
         rehearse.index(self.out, self.sha)
         result = json.loads((self.out / "release.json").read_text())
+        self.assertEqual(result["repository"], "umbral-au/axio")
         self.assertEqual(result["tag"], "v0.1.0-alpha.1")
         self.assertEqual(result["commit"], self.sha)
         self.assertEqual(result["status"], "unsigned-rehearsal")

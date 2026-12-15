@@ -40,6 +40,11 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
+  Existing clones can update their remote with
+  `git remote set-url origin https://github.com/umbral-au/axio.git`
+  ([#96](https://github.com/umbral-au/axio/pull/96)).
+
 - The optional terminal rehearsal breaks down the p95 launch into
   process creation, time to terminal setup and time to the first editable
   frame. It excludes test environment preparation

@@ -9,7 +9,7 @@ their respective design projects. No consumer is a build dependency.
 
 ## Snapshot format 1
 
-Read `docs/public.json` from a full reviewed commit of `axio-sh/axio`.
+Read `docs/public.json` from a full reviewed commit of `umbral-au/axio`.
 The UTF-8 JSON object has integer `format` and a `sources` object mapping
 stable, untranslated ids to exact repository-relative paths. A source
 snapshot can exist before a release and confers no distribution status.
