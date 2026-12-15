@@ -22,7 +22,7 @@ extend beyond the first prerelease.
 
 | Stage | Evidence |
 | --- | --- |
-| 01 · Foundations | A standalone, private Rust workspace with hosted checks on three platforms. |
+| 01 · Foundations | A standalone Rust workspace with hosted checks on three platforms. The repository was private at this stage and is now public. |
 | 02 · Runtime | [One offline turn](architecture.md) streams a fragment, stops on interruption and releases its resources. |
 | 02.1 · Measurements | [Hosted baselines](performance.md) cover launch, first output, interruption, idle CPU, memory, size and cleanup on three platforms. |
 | 03.1 · Interruption | The [offline CLI](architecture.md#interruption) handles interrupted input and blocked output. |
@@ -49,12 +49,13 @@ own page holds its acceptance criteria and status.
                                                       └─ 12 Distribution ──────────┘
 ```
 
-**Critical path.** Approval of the foundation dependencies, then Core
+**Original critical path.** Approval of the foundation dependencies, then Core
 items and events, tools, the headless loop, the terminal host and
 session recording, then Stage 07. Transport and the first live provider
 run beside it and must land before Stage 07.
 
-**Parallel tracks.** These can run at the same time with separate owners:
+**Original parallel tracks.** The start conditions below describe the
+initial plan. See [Current position](#current-position) for work still open.
 
 | Track | Owns | Can start |
 | --- | --- | --- |

@@ -13,6 +13,11 @@ The source build and unsigned package rehearsal are available. Use the
 [performance ledger](performance.md#ledger) for measurements tied to a
 specific revision. A previous run cannot validate a later candidate.
 
+On 15 December 2026 UTC, [rehearsal 49602696187, attempt 1](https://github.com/axio-sh/axio/actions/runs/49602696187/attempts/1)
+passed on all three targets at `f6f2a77`. Each job tested the extracted
+unsigned executable and recorded its digest. The runners discarded the
+archives. Repeat the rehearsal on the commit selected for release.
+
 | Area | Evidence still needed for publication |
 | --- | --- |
 | Candidate | All three jobs pass together on the chosen commit. Review release notes, migration steps and public guides at that revision. |

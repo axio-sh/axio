@@ -66,10 +66,9 @@ You need Git. The [GitHub CLI](https://cli.github.com), signed in with
 [rust-toolchain.toml](rust-toolchain.toml), including rustfmt and clippy.
 
 [just](https://just.systems) is optional. The [Justfile](Justfile) holds
-shortcuts, tested with just 1.59. Each recipe prints the `git`, `gh` or
-[script](scripts) command it runs, so you can run that directly. Only
-`check` and `live` build, and only `live` calls paid providers; the
-others only read.
+shortcuts, tested with just 1.59. Each recipe prints the command it
+runs, so you can run it directly. The `check`, `build` and `live`
+recipes build Axio. Only `live` calls paid providers.
 `doctor` hides account details. `review` masks standard Git email fields.
 Check commit subjects and trailers for personal details before sharing.
 
@@ -81,6 +80,7 @@ Check commit subjects and trailers for personal details before sharing.
 | `just review [base]` | Commits, names, trailers and files changed since the branch split from the base (default `main`) | Git's |
 | `just worktrees` | Every worktree of the repository | Git's |
 | `just check` | The commit, then formatting, lint and tests for the whole workspace, stopping at the first failure | The failing command's, or 1 for a build folder outside the checkout or a moved `HEAD` |
+| `just build` | A locked release build for [local evaluation](README.md#try-it-on-real-work), stamped with the commit and a `-modified` suffix if tracked files differ from HEAD | Cargo's |
 | `just pr` | `gh pr view` and `gh pr checks` for the branch, in the terminal | gh's |
 | `just docs [term]` | The Markdown files, or lines that mention a term | 1 without a match |
 | `just live [options]` | A [live check](#live-checks) of the paid providers within the monthly spending cap; `--dry-run` spends nothing | 0 when every run passed |

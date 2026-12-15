@@ -1,4 +1,4 @@
-# One offline turn
+# Axio architecture
 
 The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
@@ -13,13 +13,15 @@ the HTTPS transport, the Responses, Messages and Chat Completions
 providers, the built-in
 file tools, the session store, the instruction file loader, the
 settings files and trust record, the process door and the shell tool.
-The
-[axio-term](../crates/axio-term/src/lib.rs) package owns the inline
-terminal renderer. All six packages are private and share one
-lockfile. Core depends only on `serde_json`, to check tool arguments.
-The CLI depends on Core and the runtime, and reaches the codecs only
-through the runtime's providers. It does not use the renderer
-yet. This page records what is built. The [target architecture](target-architecture.md)
+
+The [interactive CLI](../src/interactive.rs) uses
+[axio-term](../crates/axio-term/src/lib.rs) for inline rendering and
+terminal input. The CLI depends on Core and the runtime, and reaches
+the codecs through the runtime's providers. Core depends only on
+`serde_json` to check tool arguments. All six packages share one
+lockfile and set `publish = false`.
+
+This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 
 ## Data flow

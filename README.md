@@ -113,6 +113,10 @@ Press Ctrl+G while idle to choose a provider without losing a draft.
 Use ↑ and ↓ beyond the draft's lines to recall prompts on this branch.
 Ctrl+R searches them. Enter fills the editor and Esc cancels the search.
 
+Use `/permissions` to inspect the approval rules that apply. Use
+`/undo list` to choose a change set and review the files before
+restoring them. Undo leaves changes made by shell commands alone.
+
 `/provider` opens
 the provider list. Select a provider to see its models. Enter adds a
 missing built-in key at a hidden prompt. Switch columns with Tab or
@@ -273,10 +277,13 @@ and [performance plan](docs/performance.md). The [vision](docs/vision.md),
 [interaction design](docs/interaction.md) describe where Axio is going.
 The owner's [decisions](docs/decisions.md) settle the choices they left
 open.
-The standalone Rust workspace has the [CLI](src/main.rs), a
-[dependency-free engine](crates/axio-core/src/lib.rs), the runtime with
-its providers, tools and session store, one package per wire format and
-the inline terminal renderer.
+
+The [CLI](src/main.rs) uses the [turn engine](crates/axio-core/src/lib.rs),
+the [runtime](crates/axio-runtime/src/lib.rs) and the
+[terminal renderer](crates/axio-term/src/lib.rs). The runtime owns
+providers, tools and session storage. Two codec packages handle
+OpenAI Responses and Chat Completions, and Anthropic Messages.
+
 GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
 Code changes require Linux and Windows to pass. The macOS check is

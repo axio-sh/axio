@@ -1,9 +1,10 @@
 # Axio
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before editing. This standalone
-Rust workspace contains the root `axio` CLI and the dependency-free
-`crates/axio-core` engine. See [architecture](docs/architecture.md)
-for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
+Rust workspace contains the root `axio` CLI and the engine, runtime,
+terminal renderer and provider codecs under `crates/`. See
+[architecture](docs/architecture.md) for ownership and interruption
+limits. CLI tests are in `tests/cli.rs`.
 
 - Keep changes focused. Check Git status first and preserve unrelated work.
 - For fast feedback, run `just check` (`scripts/check.sh`). It runs CI's

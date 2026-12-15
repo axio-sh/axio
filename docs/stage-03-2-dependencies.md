@@ -1,5 +1,9 @@
 # Stage 03.2 · Provider costs and architecture review
 
+> Historical evaluation. The [current transport](architecture.md#https-transport)
+> and [dependency decisions](decisions.md#1--foundation-dependencies-and-size-budget)
+> record the implementation that followed.
+
 13 December 2026 · Private hosted evaluation · No provider approved
 
 **Recommendation.** Review one offline wire-codec PR next. Keep the
