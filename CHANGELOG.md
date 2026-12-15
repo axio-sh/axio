@@ -83,7 +83,7 @@ adds its entry under Unreleased.
   summary request carries the model's newest reasoning whole, including
   reasoning a Chat Completions model never sees again, and asks for the
   files read with the code facts found, the planned edits and the next
-  step ([#104](https://github.com/umbral-au/axio/pull/104)).
+  step ([#105](https://github.com/umbral-au/axio/pull/105)).
 
 - Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
   Existing clones can update their remote with
