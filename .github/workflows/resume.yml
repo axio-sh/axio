@@ -1,16 +1,6 @@
-name: Resume timing
+name: Performance reports
 
-# Wall time on shared runners is too noisy to gate pull requests, so a
-# 1,000-turn resume is timed here instead: nightly against main, after a
-# push to main that can change resume time, and when started by hand. It
-# fails only past the 50 ms target. No job here is named `check`, so none
-# can stand in for CI's required checks or hide their result.
 on:
-  # Every push is classified in Git. One that cannot change resume time
-  # says so in its summary instead of timing.
-  push:
-    branches: [main]
-  # Nightly, off the hour when scheduled runs queue.
   schedule:
     - cron: '37 2 * * *'
   workflow_dispatch:
@@ -18,39 +8,19 @@ on:
 permissions:
   contents: read
 
-# No concurrency group: a timing that a later push would cancel is still
-# the only timing of its own commit.
 jobs:
-  decide:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      time: ${{ steps.decide.outputs.time }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # The whole history holds every commit of the push.
-          fetch-depth: 0
-
-      # Never fails. On any doubt it times the resume.
-      - name: Decide whether to time a resume
-        id: decide
-        run: python3 -B .github/ci/resume.py
-
-  resume:
-    needs: decide
-    if: needs.decide.outputs.time == 'true'
+  measure:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Time a 1,000-turn resume
         shell: bash
@@ -58,3 +28,9 @@ jobs:
           out="$RUNNER_TEMP/resume.txt"
           cargo test --release --locked -p axio-runtime --lib session::tests::resuming_a_thousand_turns -- --ignored --exact --nocapture | tee "$out"
           { echo "### Resume · $RUNNER_OS $RUNNER_ARCH"; echo; grep '^Resumed' "$out"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Record executable sizes
+        if: ${{ !cancelled() }}
+        run: python -B .github/ci/size.py
+      - name: Count allocations
+        if: ${{ !cancelled() }}
+        run: python -B .github/ci/allocations.py

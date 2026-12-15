@@ -40,6 +40,11 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- Linux and Windows checks are required for code changes. macOS remains
+  visible on pull requests and required in release rehearsal. Size,
+  allocations and resume timing run nightly and on demand
+  ([#89](https://github.com/axio-sh/axio/pull/89)).
+
 - Choosing undo from a partial slash command opens the list. Typing
   `/undo` in full still restores the latest set when every file matches.
   Shell changes stay in the list after undoing file edits from the

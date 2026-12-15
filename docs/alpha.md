@@ -9,9 +9,11 @@ tag or publish. A private candidate is separate from a public release.
 
 ## Rehearse on main
 
-1. Check that the intended features are merged and all three full CI
-   jobs passed on the intended commit. Run **Alpha rehearsal** manually
-   on main. Compare the workflow SHA with that commit. Optionally enable
+1. Check that the intended features are merged. Run **Alpha rehearsal**
+   manually on main. Verify the workflow SHA and require all three jobs
+   to pass. Each platform runs full workspace checks before packaging.
+   Linux also checks formatting, privacy and CI scripts.
+   Optionally enable
    `terminal_latency` for [first frame and idle echo](performance.md#terminal-latency-of-a-prebuilt-binary)
    on Linux and macOS. The results go to the job log. Missing a timing
    target is advisory. Failure to complete the measurement fails the job.

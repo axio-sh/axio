@@ -50,19 +50,12 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 
 ## OPS-001 · Cross-platform CI
 
-- **Need.** A change that breaks one platform must be caught before it
-  reaches main.
-- **Behaviour.** Every pull request that changes more than
-  documentation runs lint and the workspace tests on Linux, macOS and
-  Windows, and checks formatting. A failure on one platform does not
-  cancel the others. A pull request that changes only Markdown
-  documentation keeps the three check names, checks privacy and the CI
-  scripts (including `test_public_docs.py`) on Linux and lists in each job summary what it skipped. A push
-  to main does the same, unless the same tree on the same runner images
-  already passed in full, or only documentation was added to such a
-  tree. A nightly run then checks main's head in full. A first attempt
-  that fails only because hosted runners never acquired some of its
-  jobs re-runs those jobs once.
+- **Need.** Catch platform regressions without making every merge wait
+  for a scarce runner.
+- **Behaviour.** Code PRs run on Linux, Windows and macOS. Linux and
+  Windows are required. macOS is advisory for merges. Linux alone checks
+  documentation-only changes, including privacy and public guide tests.
+  Main runs in full nightly. Rehearsal requires all three platforms.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -73,39 +66,16 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   5. A pull request takes the shorter documentation check only when Git
      shows every changed file is documentation. Any other change, an
      empty diff, a doubt or an error runs everything.
-  6. A push to main skips the build and tests on a platform only when
-     the Actions API shows a full run of the same tree, from this
-     repository's workflow, on that platform's runner image, and the
-     push changes nothing under `.github/`. A tree that differs from
-     such a run's tree only in documentation counts too, and is never
-     itself evidence. Any doubt runs everything, and main's head gets a
-     full run of its own each night unless it has one.
-  7. A CI or Resume timing run whose first attempt failed only because
-     hosted runners never acquired some jobs re-runs those jobs once,
-     while CI's run still has its pull request's or branch's head. A job
-     that started, a later attempt, a run started by hand or any doubt
-     re-runs nothing.
-- **Verification.** Manual check of the hosted CI run.
-- **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
-  job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
-  `macos-latest` and `windows-latest` with `fail-fast: false`, runs
-  `cargo clippy --locked --workspace --all-targets -- -D warnings` and
-  `cargo test --locked --workspace` on each, and `cargo fmt --check` on
-  Linux. Statement 5: the `classify` job runs `.github/ci/changes.py`.
-  Tests in `.github/ci/test_changes.py` cover each rule, the fallback to
-  full CI and the job summary, and fail if a Rust or Python source
-  starts reading Markdown. Statement 6: the `classify` and `check` jobs
-  run `.github/ci/evidence.py`. Tests in `.github/ci/test_evidence.py`
-  cover what counts as full platform evidence, its cross-checks against
-  the API and runner logs, jobs carried over from an earlier attempt
-  when failed jobs are re-run, the image comparison, documentation on top
-  of a verified commit, the nightly run and the fallback to full CI.
-  Statement 7: `.github/workflows/rerun.yml` runs `.github/ci/rerun.py`
-  when a run completes. Tests in `.github/ci/test_rerun.py` cover a job
-  never acquired, one beside a job that started and failed or was
-  cancelled, a queued job that a newer run cancelled, later attempts,
-  runs that did not fail or were started by hand, superseded heads, API
-  errors and Resume timing. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  6. Nightly and manual verification run in full even after a green PR.
+  7. Each rehearsal job checks the workspace before packaging.
+- **Verification.** Workflow tests and hosted runs.
+- **Stage.** 03 · **Status.** Implemented. `.github/ci/verify.py` runs
+  locked Clippy and workspace tests, offline script tests and the
+  temporary directory check. Linux runs formatting once. In
+  `.github/ci/`, `test_changes.py` covers Git classification, fallback
+  and the summary. `test_workflows.py` checks job names, triggers,
+  permissions and rehearsal order. Required checks live in the main
+  ruleset. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
@@ -114,8 +84,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Behaviour.** A test compares the commands in the local check script
   with those in the workflow. Workflow changes need a maintainer's
   review. Instruction and documentation files have size limits checked
-  in CI. Tests keep every action pinned to a commit and caching off, and
-  only the re-run workflow may write, and only to Actions.
+  in CI. Tests keep every action pinned to a commit and require read-only permissions and no cache.
 - **Scope.** Workflow files, local check scripts and instruction files.
 - **Depends on.** OPS-001
 - **Acceptance.**
@@ -124,15 +93,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   2. A workflow change cannot merge without a maintainer's approval.
   3. An instruction file over its size limit fails CI.
   4. A workflow file outside the guards, an action not pinned to a
-     commit, a cache, or any write permission but the re-run workflow's
-     `actions: write` fails CI.
-- **Verification.** Unit test; manual check.
-- **Stage.** 04 · **Status.** Partially implemented. Statement 4 holds:
-  `WorkflowTests` in `.github/ci/test_rerun.py` require every workflow
-  file to be one of `ci.yml`, `resume.yml` and `rerun.yml`, with pinned
-  actions and no cache, and check the re-run workflow's trigger,
-  checkout and permissions. `.github/ci/test_resume.py` keeps CI and
-  Resume timing read-only. · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
+     commit, a cache or any write permission fails CI.
+- **Verification.** Unit test and manual review.
+- **Stage.** 04 · **Status.** Partially implemented. Statements 1 and 4 hold.
+  `test_local_and_hosted_rust_checks_match` compares the Cargo commands.
+  `WorkflowTests` in `.github/ci/test_workflows.py` covers the three
+  workflows, pins, permissions, checkout credentials and caching.
+  · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
 
 ## OPS-003 · Dependency checks
 
@@ -487,14 +454,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Need.** Hosted runners are noisy, so a measurement only means
   something next to its base.
 - **Behaviour.** Base and head builds run in alternating order on the
-  same runner. Deterministic counters (bytes, allocations, system calls
-  and, on Linux, instructions) gate pull requests. Wall time is reported
-  and blocks only large regressions.
+  same runner. Counters and timing reports are advisory for pull
+  requests through alpha. Revisit enforcement before v1.
 - **Scope.** All benchmark tiers.
 - **Depends on.** OPS-019
 - **Acceptance.**
   1. Base and head alternate on one runner within one job.
-  2. A counter over its blocking budget fails the pull request.
+  2. Reports flag growth above the reporting thresholds.
   3. Reports include the paired difference for each measurement.
 - **Verification.** Hosted benchmark; unit test.
 - **Stage.** 03 · **Status.** Partially implemented. Statement 1 holds:
@@ -502,11 +468,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   and runtime order on alternate rounds. Statements 2 and 3 hold for
   executable bytes and allocation counts: `.github/ci/size.py` and
   `.github/ci/allocations.py` measure the base in the same job, report
-  each paired difference and fail a pull request above 5% without an
-  owner label. Tests in `.github/ci/test_size.py` and
-  `.github/ci/test_allocations.py`
-  (`test_a_large_increase_in_either_metric_fails_without_the_label`)
-  cover the thresholds. System calls, instructions and wall time are not
+  each paired difference and flag growth above 5%. Tests in
+  `.github/ci/test_size.py` and `.github/ci/test_allocations.py` cover
+  both thresholds. System calls, instructions and wall time are not
   compared yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-021 · Memory budgets for long work
@@ -553,32 +517,21 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 ## OPS-023 · Size and resource ledger
 
 - **Need.** Size and resource costs grow one small change at a time.
-- **Behaviour.** Every pull request that changes more than documentation
-  records the stripped size of each executable against its base. An
-  increase above 50 KB needs a reason in the pull request. An increase
-  above 5% needs owner approval. Held values for memory, allocations and
-  request overhead only rise with a recorded reason.
+- **Behaviour.** Scheduled and manual reports compare stripped size and
+  allocation counts with a base revision on each platform.
 - **Scope.** Every executable and tracked counter.
 - **Depends on.** OPS-020
 - **Acceptance.**
-  1. Each pull request shows size deltas per platform.
-  2. An increase above 50 KB without a stated reason fails.
+  1. Reports show both revisions and size deltas per platform.
+  2. Flag size growth above 50 KB or 5% and any allocation increase.
   3. Each new dependency records its measured increment.
-- **Verification.** Hosted benchmark.
-- **Stage.** 03 · **Status.** Partially implemented. Statement 1
-  holds: step `Record executable sizes` in `.github/workflows/ci.yml`
-  runs `.github/ci/size.py` on three platforms and writes base and head
-  stripped bytes per executable to each job summary. A
-  documentation-only pull request builds nothing, and each job summary
-  says its sizes equal the base's. Tests in
-  `.github/ci/test_size.py` cover the comparison and thresholds. An
-  increase above 5% fails a pull request without the `size-approved`
-  label. An increase above 50 KB is flagged, but a missing reason does
-  not fail, so statement 2 does not hold. Allocation counts are held
-  against the base: step `Count allocations` runs
-  `.github/ci/allocations.py`, and a rise above 5% fails a pull request
-  without the `allocations-approved` label. Dependencies, memory and
-  request overhead are not recorded yet. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
+- **Verification.** Hosted benchmark and unit tests.
+- **Stage.** 03 · **Status.** Partially implemented. Statements 1 and 2
+  use `.github/workflows/resume.yml` with `size.py` and `allocations.py`.
+  `ComparisonBaseTests` checks scheduled and manual base selection.
+  `test_large_growth_is_reported` and `test_any_increase_is_flagged`
+  cover reporting. Dependency, memory and request overhead reports
+  remain open. · **Docs.** [How these are measured](../performance.md#how-these-are-measured)
 
 ## OPS-024 · Comparative benchmarks
 

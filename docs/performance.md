@@ -3,9 +3,8 @@
 Correctness and cleanup are mandatory. The
 [targets for the agent](#targets-for-the-agent) were adopted on
 14 December 2026 ([decision 5](decisions.md#5--performance-targets)).
-The size ledger and allocation counters gate pull requests, as described
-under [how these are measured](#how-these-are-measured).
-Timing targets guide work, and wall time blocks only large regressions.
+The [size and allocation reports](#how-these-are-measured) are advisory
+for pull requests. Review enforcement before v1.
 
 ## Targets for the agent
 
@@ -45,10 +44,8 @@ guards only the offline core. Values are starting / stretch.
 
 ### How these are measured
 
-- **Gate on counters, report time.** Hosted runners are noisy. Pull
-  requests are checked against deterministic measures: executable bytes,
-  allocation counts, system call counts and, on Linux, instruction counts.
-  Wall time is reported and only blocks large regressions.
+- **Report growth.** Track executable bytes and allocation counts
+  separately from time on shared runners.
 - **Pair and interleave.** Base and head run in the same job in
   alternating order. Reports give the median, nearest-rank p95, the
   interquartile range and the paired difference. Slow samples are kept.
@@ -56,35 +53,31 @@ guards only the offline core. Values are starting / stretch.
   each supported wire format over plain HTTP and over TLS with a private
   certificate authority. It controls token timing, pauses between phases
   and records when each request byte arrives.
-- **A size ledger.** Every pull request that changes more than
-  documentation records stripped size per executable against its base.
-  An increase above 50 KB needs a reason in the pull request, and an
-  increase above 5% needs owner approval.
+- **Comparison window.** [Performance reports](../.github/workflows/resume.yml)
+  run on three platforms nightly and on demand. Scheduled runs compare
+  the head with its latest first-parent ancestor at least 24 hours older.
+  This captures multiple merges, though a missed night can leave a gap.
+  Manual runs compare just the last commit with its first parent.
+  Growth is advisory. A broken measurement still fails the report.
+- **A size ledger.** The ledger flags new executables and increases
+  above 50 KB or 5%.
   [CI](../.github/ci/size.py) builds each workspace executable with the
   `ship` profile in the root manifest: opt-level `z`, fat LTO, one
-  codegen unit and stripped symbols. It builds the head, then the first
-  parent as the base, with the head's toolchain and one target directory,
+  codegen unit and stripped symbols. It builds the head, then the selected
+  base, with the head's toolchain and one target directory,
   so the base reuses the head's dependencies. Cargo judges workspace
   members fresh by file times and could hand one revision the other's
   build, so the step fails unless Cargo reports building each revision's
   executables and workspace members itself.
-  For a pull request the first parent is the base branch. A base that
-  predates the profile gets the head's settings. Each platform's job
-  summary shows the profile, both sizes and the difference in bytes and
-  percent. It flags an increase above 50,000 bytes. On a pull request,
-  an increase above 5% or a new executable fails the job until an owner
-  adds the `size-approved` label, which takes effect without a rebuild
-  (see approval labels below). Pushes to `main` and manual runs report
-  without failing. Offline baseline runs skip it.
-  The step took 6 to 10 s per platform when it was introduced.
-- **Allocation counters.** Every pull request that changes more than
-  documentation counts allocation requests and requested bytes for fixed
-  synthetic workloads against its base. A
+  A base that predates the profile gets the head's settings. Each job
+  shows both sizes and their difference in bytes and percent.
+- **Allocation counters.** Each platform counts requests and requested
+  bytes for the same synthetic workloads at both revisions. A
   Core turn's scripted provider streams 60 and 1,000 text deltas, and the
   Responses decoder reads a stream of 60 and 1,000 text deltas into a
   turn. Both sinks discard the output. [CI](../.github/ci/allocations.py)
   runs each crate's `allocations` integration test with the test
-  profile, reusing the routine test build. The test binary's global
+  profile. The test binary's global
   allocator counts only on the measuring thread. A reallocation counts as
   one request for its whole new size. Each workload runs once to warm up,
   then three times with identical counts, and two head processes must
@@ -92,78 +85,22 @@ guards only the offline core. Values are starting / stretch.
   can follow another test's result on the same line, and the parser
   finds it anywhere in a line. When the processes disagree, the summary
   says whether a workload is missing or differs, and shows each
-  process's counts and raw count lines. The base is the first parent in
+  process's counts and raw count lines. The base runs in
   a temporary worktree with the
   head's workload files copied over it, so both revisions run the same
   workload against their own library code. It builds in its own target
   directory. A base that cannot compile the head's workloads is reported
   without a comparison. Counts differ by platform, since the standard
   library allocates differently on each. Each platform's job summary
-  shows both counts and the difference, and flags any increase. On a
-  pull request, an increase above 5% in allocations or bytes for any
-  workload fails the job until an owner adds the `allocations-approved`
-  label, which takes effect without a rebuild. Pushes to `main` and
-  manual runs report without failing, and offline baseline runs skip
-  it. The counts are
-  exact, so the threshold is not a noise margin. It lets a small fixed
-  cost pass with a flag, while a cost per delta moves the 1,000-delta
-  workloads far past 5%, as an extra allocation per delta does by more
-  than 1,000%. The release profile gave the same counts locally. The
-  inline renderer streams answers of 60 and 1,000 lines between tool
-  results into a writer that discards. Request building joins the
-  workloads when it exists.
-- **Approval labels.** Each platform's job measures sizes and counts
-  first, then [judges](../.github/ci/gate.py) them in a separate step.
-  That step reads the pull request's labels from GitHub at that moment,
-  not from the event that started the run, so a label added while a run
-  builds still counts. Every full run saves a small `gate-<os>` artifact
-  per platform, even when a step fails: the head commit, the run, the
-  outcome of privacy, formatting, lint and tests, and the raw sizes and
-  counts. Adding or removing `size-approved` or `allocations-approved`
-  runs the three `check (…)` jobs on Linux in a label-only mode. Each
-  waits up to eight minutes for a full run of the same head that is
-  still running its platform, takes the newest saved artifact and fails
-  unless every correctness step passed and both measurements completed.
-  It then judges the saved numbers with the current labels and writes
-  the same tables. Nothing rebuilds and no macOS runner starts. Without
-  a usable artifact the job fails and asks for a full rerun from the
-  Actions page. A label event never cancels a full run. Any other label
-  skips the job, which then reports one check named `check` that no rule
-  requires. A pull request that changes only documentation measures
-  nothing and saves no artifact, so an approval label on it repeats the
-  documentation-only checks instead
-  ([Verification](../CONTRIBUTING.md#verification)).
-- **Runs on `main`.** A push to `main` whose tree, on the same runner
-  images, already passed full CI on all three platforms reuses that run
-  instead of rebuilding
-  ([decision 24](decisions.md#24--equivalent-runs-on-main)). So does a
-  push that adds only documentation to a commit with such a run. It
-  measures nothing and saves no `gate-<os>` artifact. Its summary links
-  the run whose sizes and counts apply, since documentation changes
-  neither. A nightly run
-  measures `main`'s head in full unless the head has a full run of its
-  own.
-- **Resume timing.** The [Resume timing](../.github/workflows/resume.yml)
-  workflow builds `resuming_a_thousand_turns` in release on each
-  platform and reports the median of 20 resumes of a 1,000-turn log in
-  the job summary. It fails past the 50 ms target. It runs nightly
-  against `main`, when started by hand, and after a push to `main` that
-  [can change resume time](../.github/ci/resume.py). That means a change
-  to `axio-runtime` or a crate it links, any Cargo manifest, the
-  lockfile, the toolchain, Cargo configuration or the timing itself. Any
-  doubt about a push times it too. A push that changes none of these
-  says so in its summary and a notice, and lists its files. Pull
-  requests never time a resume. Its jobs, `decide` and `resume (…)`, are
-  separate from CI's required checks and cannot stand in for them.
+  shows both counts and the difference, and flags any increase.
+  Increases above 5% get a separate note for review.
+- **Resume timing.** The same workflow reports the median of 20
+  resumes of a 1,000-turn log in release mode and fails above 50 ms.
+  This result is independent of PR checks.
 
-| Tier | When | Added time | Workloads |
-| --- | --- | ---: | --- |
-| Every pull request except documentation-only | Routine CI on three platforms | ≤ 30 s | Size ledger, linked libraries, dependency and licence changes, allocation counts for stream decoding and request building with 60 and 1,000 messages, rendering a fixed transcript, local command launch |
-| When paths change | Terminal, runtime, transport, tools or containment | ≤ 3 min | Interactive ready with light and heavy fixtures, key echo while streaming, event to terminal bytes, Escape to stopped, idle wakeups, 100 shell commands with and without containment |
-| Push to `main` with an equivalent full run | Same tree and runner images as a run that passed in full, or only documentation added to that tree | None | None. The reused run's measurements apply, and a nightly run measures `main`'s head |
-| Resume timing | Nightly, after a merge to `main` that can change resume time, or by hand, on three platforms | None in CI | The median of 20 resumes of a 1,000-turn log, failing past 50 ms |
-| Manual or nightly | Three platforms | ≤ 15 min each | New-process headless turn over loopback TLS, cancellation at every connection phase, retention over 100 turns, resume at 60, 1,000 and 4,000 messages, a 500-step turn, a 100 MB tool output, a 100,000-file search, five tool servers starting, Windows teardown |
-| Release | All of the above | Manual | The full record for release notes and budget changes |
+The manual baseline uses a pinned revision and its reviewed inputs.
+Release rehearsal runs full verification before packaging on every
+target. See [decision 27](decisions.md#27--pull-request-and-release-checks).
 
 ### Main risks as the product grows
 

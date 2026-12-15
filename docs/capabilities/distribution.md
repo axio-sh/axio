@@ -93,7 +93,7 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Hosted benchmark.
 - **Stage.** 03 · **Status.** In progress. The `ship` profile in the
   root `Cargo.toml` is the size-optimised shipping profile, and OPS-023
-  reports its stripped size for every pull request on three platforms
+  reports its stripped size nightly and on demand on three platforms
   ([#14](https://github.com/axio-sh/axio/pull/14)). No release pipeline
   exists yet, so neither statement holds. The `stream` example in
   `crates/axio-runtime`, which links the HTTPS transport, measured
@@ -159,7 +159,7 @@ see [target architecture](../target-architecture.md#distribution).
   3. A build that would change the lockfile fails.
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 3
-  hold: the `check` job in `.github/workflows/ci.yml` runs
+  hold: the platform jobs in `.github/workflows/ci.yml` runs
   `cargo test --locked --workspace` on three platforms with the
   toolchain pinned in `rust-toolchain.toml` for every change except a
   documentation-only pull request, which builds nothing. No install

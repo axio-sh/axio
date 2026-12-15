@@ -1210,9 +1210,8 @@ result came after its turn stopped records nothing. Resuming a
 writing, which verifies every record, and rebuilding its branch) took a
 median of 36 ms in a local debug build and 5.2 ms in a local release
 build with `resuming_a_thousand_turns`, against the 50 ms target. The
-Resume timing workflow runs it in a release build on each platform
-nightly, after each merge to main that can change resume time and when
-started by hand. It reports the median in the job summary and fails
+Performance reports workflow runs it in a release build on each platform
+nightly and when started by hand. It reports the median in the job summary and fails
 past 50 ms. Pull requests skip it, since wall time on shared runners is
 too noisy to gate them.
 

@@ -2,12 +2,9 @@
 
 `classify` runs before the check jobs. It compares the pull request's
 merge commit with its first parent, the base, in Git. When every added,
-modified or deleted file is documentation, each `check (…)` job runs on
-Linux, checks privacy and runs these scripts' tests, and `report` says in
-its job summary what it skipped and why. Anything else, including any
-doubt or error, runs full CI. Main checks the change in full once it
-merges, on the push or in the nightly run, which catches a change this
-classified wrongly.
+modified or deleted file is documentation, Linux checks privacy and the
+CI scripts and confirms the diff again. Any doubt runs full CI. Nightly
+checks always run the full suite on main.
 
 Documentation is regular Markdown that no skipped step reads.
 The public guide checks run in the privacy step even on docs-only PRs.
@@ -45,25 +42,6 @@ READ_FOLDERS = {".github", "benches", "crates", "examples", "scripts", "src", "t
 # Axio reads these instruction files from the folder it works in.
 INSTRUCTIONS = "agents.md"
 
-PLATFORMS = {"ubuntu-latest": "Linux", "macos-latest": "macOS", "windows-latest": "Windows"}
-REPORT_STEP = "Report a documentation-only change"
-# Steps of the check job that a documentation-only change runs.
-RAN = ("Check repository privacy",)
-# The other steps and why a documentation-only change skips each.
-SKIPPED = {
-    "Check formatting": "No Rust source changed.",
-    "Lint": "No Rust source, manifest or lockfile changed.",
-    "Test and check for leftover temporary files":
-        "No code, test or fixture changed. The privacy step checks public guides.",
-    "Record executable sizes": "Nothing that is built changed, so each size equals the base's.",
-    "Count allocations": "Nothing that runs changed, so each count equals the base's.",
-    "Judge size and allocations": "Nothing was measured, so no gate applies.",
-    "Record results for approval labels": "Nothing was measured or tested to record.",
-    "Upload results for approval labels":
-        "No `gate-{os}` artifact is saved. An approval label repeats these checks instead.",
-    "Measure offline baselines": "Runs only on a manual run given a baseline commit.",
-    "Compare with platform evidence": "Runs only on a push to `main`.",
-}
 # Lists longer than this end with a count, to keep the summary small.
 LISTED = 300
 
@@ -71,7 +49,7 @@ MARKDOWN = re.compile(r"\.md\b", re.IGNORECASE)
 INCLUDE = re.compile(r"\b(include(?:_str|_bytes)?)\s*!\s*[(\[{]")
 # The classifier and the tests that give it file names name Markdown files
 # without reading them.
-CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py", ".github/ci/test_evidence.py"}
+CLASSIFIER = {".github/ci/changes.py", ".github/ci/test_changes.py"}
 
 
 def parse(raw):
@@ -204,9 +182,8 @@ def classify(env, cwd=ROOT):
         print(f"::warning::{reason}")
     if reason is None:
         summary = (
-            "### Documentation-only change\n\nEvery changed file is documentation, so each "
-            "`check (…)` job checks privacy and runs the CI scripts' tests on Linux. Its job "
-            "summary lists the files and every step it skipped.\n"
+            "### Documentation-only change\n\nEvery changed file is documentation, so Linux "
+            "will check privacy and the CI scripts.\n"
         )
     else:
         summary = f"### Full CI\n\n{reason} Every `check (…)` job runs in full.\n"
@@ -222,36 +199,18 @@ def cell(path):
 
 
 def render(env, base, changes):
-    matrix_os = env["MATRIX_OS"]
-    platform = PLATFORMS.get(matrix_os, matrix_os)
-    where = "on Linux" if platform == "Linux" else f"on Linux, not {platform},"
-    privacy = env.get("PRIVACY")
-    outcome = {"success": "both passed", "failure": "they failed"}.get(
-        privacy, "they did not run" if not privacy else f"their step was {privacy}")
+    outcome = env.get("PRIVACY") or "not run"
     lines = [
-        f"### Documentation-only change · check ({matrix_os})", "",
-        f"Every changed file is documentation, so this job ran {where} and built, linted "
-        f"and tested nothing. It checked repository privacy and ran the CI scripts' tests: "
-        f"{outcome}. `main` still checks it in full on every platform, on the push or in "
-        "the nightly run.", "",
+        "### Documentation-only change · check (ubuntu-latest)", "",
+        f"Privacy and CI script tests ran on Linux ({outcome}). "
+        "Skipped formatting, lint and workspace tests on this documentation change. "
+        "Nightly CI checks main on all three platforms.", "",
     ]
-    if env.get("GATE_ONLY") == "true":
-        event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        label = event.get("label", {}).get("name", "")
-        verb = "removed" if event.get("action") == "unlabeled" else "added"
-        lines += [
-            f"The `{label}` label was {verb}. A documentation-only change measures no "
-            "sizes or allocations, so there is nothing for an approval label to approve. "
-            "This job repeated the documentation checks instead of judging saved results.",
-            "",
-        ]
     lines += [f"Changed files, compared with the base `{base[:12]}`:", "",
               "| Change | File |", "| --- | --- |"]
     lines += [f"| {STATUS[c.status]} | {cell(c.path)} |" for c in changes[:LISTED]]
     if len(changes) > LISTED:
         lines.append(f"| … | {len(changes) - LISTED} more |")
-    lines += ["", "Skipped steps:", "", "| Step | Why |", "| --- | --- |"]
-    lines += [f"| {step} | {why.format(os=matrix_os)} |" for step, why in SKIPPED.items()]
     return "\n".join(lines) + "\n"
 
 
@@ -273,16 +232,11 @@ def report(env, cwd=ROOT):
     summary = render(env, base, changes)
     print(summary)
     append(env, "GITHUB_STEP_SUMMARY", summary)
-    print(
-        "::notice title=Documentation-only change::Built and tested nothing: every changed "
-        "file is documentation. Checked privacy and the CI scripts on Linux. Skipped "
-        f"formatting, lint, tests, the size ledger, allocation counts, judging and the "
-        f"gate-{env['MATRIX_OS']} artifact. The job summary lists the files."
-    )
     if env.get("PRIVACY") != "success":
         message = "The privacy check and CI script tests did not pass."
         print(f"::error::{message}")
         raise SystemExit(message)
+    print("::notice title=Documentation-only change::Privacy and CI script tests passed.")
 
 
 def main(argv=None):

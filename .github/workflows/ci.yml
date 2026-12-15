@@ -2,13 +2,7 @@ name: CI
 
 on:
   pull_request:
-    # The size-approved and allocations-approved labels judge the saved
-    # measurements again. Other labels start no job.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: [main]
-  # Verifies main's head in full each night, unless the head already has a
-  # full run of its own. Off the hour, when scheduled runs queue.
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -21,208 +15,89 @@ on:
 permissions:
   contents: read
 
-# A label event never cancels or replaces a full run. An approval label
-# runs in its own group, where a newer approval label event replaces it.
-# Any other label gets a group of its own. A nightly run neither cancels
-# nor is cancelled by a push.
 concurrency:
-  group: >-
-    ${{ inputs.baseline_sha && 'performance'
-    || github.event_name == 'schedule' && 'nightly'
-    || !(github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'ci'
-    || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name) && 'gate'
-    || format('label-{0}', github.run_id) }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ inputs.baseline_sha && 'baseline' || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # For a pull request, decides from Git whether it changes only
-  # documentation. For a push to main or a nightly run, looks for full
-  # platform evidence that the check jobs may reuse. Manual runs always run
-  # full CI, so it skips them.
   classify:
-    if: >-
-      ${{ github.event_name == 'push' || github.event_name == 'schedule'
-      || github.event_name == 'pull_request'
-      && (!(github.event.action == 'labeled' || github.event.action == 'unlabeled')
-      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name)) }}
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      # Evidence is read from earlier runs, their jobs, logs and artifacts.
-      actions: read
-      # A push finds the pull request that merged as its commit.
-      pull-requests: read
     outputs:
       docs: ${{ steps.classify.outputs.docs }}
-      evidence: ${{ steps.evidence.outputs.evidence }}
-      verified: ${{ steps.evidence.outputs.verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Depth 2 keeps both parents of the pull request's merge commit.
-          # The search for evidence walks back along main.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
-
-      # Never fails. On any doubt or error it answers full CI.
-      - name: Classify changed files
-        id: classify
-        if: github.event_name == 'pull_request'
+          fetch-depth: 2
+      - id: classify
         run: python3 -B .github/ci/changes.py classify
 
-      # Never fails. On any doubt or error it answers full CI.
-      - name: Look for full platform evidence
-        id: evidence
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B .github/ci/evidence.py decide
-
-  check:
+  linux:
+    name: check (ubuntu-latest)
     needs: classify
-    # Runs whether classification ran, was skipped or failed. Only a
-    # confirmed documentation-only change takes the short path. Other
-    # labels skip the job, and so does a nightly run of a head that has a
-    # full run of its own. A skipped matrix job reports one check named
-    # `check`, which never stands in for a required `check (…)`.
-    if: >-
-      ${{ !cancelled() && needs.classify.outputs.verified != 'true'
-      && (!(github.event.action == 'labeled' || github.event.action == 'unlabeled')
-      || contains(fromJSON('["size-approved", "allocations-approved"]'), github.event.label.name)) }}
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check repository privacy
+        id: privacy
+        run: |
+          python3 -B -m unittest discover -s .github/ci
+          python3 -B .github/ci/privacy.py
+      - name: Report a documentation-only change
+        if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.docs == 'true' }}
+        env:
+          PRIVACY: ${{ steps.privacy.outcome }}
+        run: python3 -B .github/ci/changes.py report
+      - name: Verify workspace
+        if: needs.classify.result != 'success' || needs.classify.outputs.docs != 'true'
+        run: python -B .github/ci/verify.py
+
+  windows:
+    name: check (windows-latest)
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs != 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python -B .github/ci/verify.py
+
+  macos:
+    name: check (macos-latest)
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs != 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python -B .github/ci/verify.py
+
+  baseline:
+    if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha != ''
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # An approval label only judges saved measurements, and a
-    # documentation-only change only checks privacy and the CI scripts,
-    # both on Linux for every platform's check.
-    runs-on: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled' || needs.classify.outputs.docs == 'true') && 'ubuntu-latest' || matrix.os }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      # Labels are read when a gate is judged, not from the event payload.
-      pull-requests: read
-      # An approval label finds and downloads the full run's measurements.
-      actions: read
-    env:
-      GATE_ONLY: ${{ github.event.action == 'labeled' || github.event.action == 'unlabeled' }}
-      DOCS_ONLY: ${{ needs.classify.outputs.docs == 'true' }}
-      # Full platform evidence that a push to main found for its tree.
-      EVIDENCE: ${{ needs.classify.outputs.evidence }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Depth 2 keeps the first parent, which the size ledger builds as the base.
-          # A documentation-only check reads the whole history for privacy.
-          fetch-depth: ${{ env.DOCS_ONLY == 'true' && '0' || env.GATE_ONLY == 'true' && '1' || (matrix.os == 'ubuntu-latest' || inputs.baseline_sha) && '0' || '2' }}
-
-      # Reuses the evidence only on the runner image it recorded, so this
-      # job runs on its own platform. Otherwise the job runs in full.
-      - name: Compare with platform evidence
-        id: reuse
-        if: env.EVIDENCE != ''
-        env:
-          MATRIX_OS: ${{ matrix.os }}
-        run: python -B .github/ci/evidence.py compare
-
-      - name: Check repository privacy
-        id: privacy
-        if: runner.os == 'Linux' && (env.GATE_ONLY != 'true' || env.DOCS_ONLY == 'true')
-        shell: bash
-        run: |
-          python3 -B -m unittest discover -s .github/ci
-          python3 -B .github/ci/privacy.py
-
-      # Lists the files and every skipped step in the job summary. Fails
-      # unless Git confirms the change and the step above passed.
-      - name: Report a documentation-only change
-        if: ${{ !cancelled() && env.DOCS_ONLY == 'true' }}
-        env:
-          MATRIX_OS: ${{ matrix.os }}
-          PRIVACY: ${{ steps.privacy.outcome }}
-        run: python3 -B .github/ci/changes.py report
-
-      - name: Check formatting
-        id: formatting
-        if: runner.os == 'Linux' && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true'
-        run: cargo fmt --all -- --check
-
-      - name: Lint
-        id: lint
-        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Test and check for leftover temporary files
-        id: tests
-        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true'
-        shell: python
-        run: |
-          import os
-          import pathlib
-          import subprocess
-          import sys
-          import tempfile
-
-          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
-              env = dict(os.environ, TMPDIR=root, TEMP=root, TMP=root)
-              result = subprocess.run(["cargo", "test", "--locked", "--workspace"], env=env)
-              if result.returncode == 0:
-                  # The live check's offline tests, with the axio the tests built.
-                  axio = "target/debug/axio" + (".exe" if os.name == "nt" else "")
-                  result = subprocess.run(
-                      [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts"],
-                      env=dict(env, AXIO_LIVE_TEST_BINARY=axio),
-                  )
-              leftovers = sum(1 for _ in pathlib.Path(root).iterdir())
-              if leftovers:
-                  raise SystemExit(f"Test run left {leftovers} temporary entries behind.")
-              result.check_returncode()
-
-      # The measuring steps save their results. The judging step reads them.
-      - name: Record executable sizes
-        id: size
-        if: env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true'
-        run: python -B .github/ci/size.py
-
-      # Runs even when the size ledger fails, so each gate reports on its own.
-      - name: Count allocations
-        id: allocations
-        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
-        run: python -B .github/ci/allocations.py
-
-      # On an approval label this judges the latest full run's measurements
-      # for the same head instead, after waiting for a run still measuring.
-      - name: Judge size and allocations
-        if: ${{ !cancelled() && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MATRIX_OS: ${{ matrix.os }}
-        run: python -B .github/ci/gate.py judge
-
-      - name: Measure offline baselines
-        if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha
+          fetch-depth: 0
+      - name: Measure pinned baseline
         env:
           BASELINE_SHA: ${{ inputs.baseline_sha }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: python -B .github/ci/performance.py
-
-      # Saved whatever failed, so an approval label can tell what passed.
-      - name: Record results for approval labels
-        if: ${{ always() && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true' }}
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          MATRIX_OS: ${{ matrix.os }}
-        run: python -B .github/ci/gate.py record
-
-      - name: Upload results for approval labels
-        if: ${{ always() && env.GATE_ONLY != 'true' && env.DOCS_ONLY != 'true' && !inputs.baseline_sha && steps.reuse.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gate-${{ matrix.os }}
-          path: ${{ runner.temp }}/measurements/gate.json
-          if-no-files-found: error
-          # A rerun of the job replaces its earlier results.
-          overwrite: true
-          retention-days: 30

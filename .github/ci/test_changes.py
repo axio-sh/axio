@@ -2,7 +2,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import subprocess
 import tempfile
 import unittest
@@ -149,7 +148,7 @@ class Repository:
         self.git("commit", "-q", "--allow-empty", "-m", "change")
         return self.git("rev-parse", "HEAD")
 
-    def pull_request(self, edit, action="synchronize", label=None):
+    def pull_request(self, edit):
         """Merge a topic branch made by `edit` into a moved main, as GitHub does."""
         self.git("checkout", "-q", "-b", "topic", self.base)
         edit(self)
@@ -158,20 +157,18 @@ class Repository:
         self.write("other.txt", "Moved on.\n")
         self.base = self.commit()
         self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
-        return self.event(head, action, label)
+        return self.event(head)
 
-    def event(self, head, action="synchronize", label=None):
+    def event(self, head):
         event = self.home / "event.json"
-        payload = dict(action=action, pull_request=dict(number=7, head=dict(sha=head)))
-        if label:
-            payload["label"] = dict(name=label)
+        payload = dict(pull_request=dict(number=7, head=dict(sha=head)))
         event.write_text(json.dumps(payload))
         return dict(
             GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
             GITHUB_SHA=self.git("rev-parse", "HEAD"),
             GITHUB_OUTPUT=str(self.home / "output"),
             GITHUB_STEP_SUMMARY=str(self.home / "summary"),
-            MATRIX_OS="macos-latest", PRIVACY="success",
+            PRIVACY="success",
         )
 
 
@@ -289,14 +286,12 @@ class GitTests(unittest.TestCase):
         env = self.repo.pull_request(edit)
         printed = self.run_command(changes.report, env)
         summary = read(env["GITHUB_STEP_SUMMARY"])
-        self.assertIn("### Documentation-only change · check (macos-latest)", summary)
+        self.assertIn("### Documentation-only change · check (ubuntu-latest)", summary)
         self.assertIn("ran on Linux", summary)
         self.assertIn("| Modified | `docs/guide.md` |", summary)
         self.assertIn("| Added | `docs/new \\| page.md` |", summary)
         self.assertIn("| Deleted | `README.md` |", summary)
-        for step in changes.SKIPPED:
-            self.assertIn(f"| {step} |", summary)
-        self.assertIn("gate-macos-latest", summary)
+        self.assertIn("Skipped formatting, lint and workspace tests", summary)
         self.assertIn("::notice title=Documentation-only change::", printed)
 
     def test_the_report_fails_unless_the_change_is_documentation_only(self):
@@ -313,15 +308,6 @@ class GitTests(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 with self.assertRaisesRegex(SystemExit, "privacy"):
                     self.run_command(changes.report, dict(env, PRIVACY=outcome))
-
-    def test_an_approval_label_repeats_the_documentation_checks(self):
-        env = self.repo.pull_request(lambda r: r.write("docs/guide.md", "Better guide\n"),
-                                     action="labeled", label="size-approved")
-        self.run_command(changes.report, dict(env, GATE_ONLY="true"))
-        summary = read(env["GITHUB_STEP_SUMMARY"])
-        self.assertIn("The `size-approved` label was added.", summary)
-        self.assertIn("nothing for an approval label to approve", summary)
-        self.assertIn("| Judge size and allocations |", summary)
 
 
 class MarkdownReadTests(unittest.TestCase):
@@ -367,7 +353,7 @@ class MarkdownReadTests(unittest.TestCase):
         self.assertTrue(changes.markdown_reads("scripts/test_public_docs.py", reader))
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         step = workflow.split("- name: Check repository privacy", 1)[1].split("- name:", 1)[0]
-        self.assertIn("env.DOCS_ONLY == 'true'", step)
+        self.assertNotIn("if:", step)
         self.assertIn("python3 -B -m unittest discover -s .github/ci", step)
 
     def test_no_skipped_rust_or_python_source_reads_markdown(self):
@@ -383,39 +369,3 @@ class MarkdownReadTests(unittest.TestCase):
                 path, (ROOT / path).read_text(encoding="utf-8", errors="replace"))
         ]
         self.assertEqual(found, [], "Change changes.py before a source may read Markdown.")
-
-
-class WorkflowTests(unittest.TestCase):
-    """The report must account for every step of the check job."""
-
-    def steps(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = re.split(r"^  check:\n", workflow, flags=re.M)[1]
-        job = re.split(r"^  \S", job, flags=re.M)[0]
-        blocks = re.split(r"^      - ", job, flags=re.M)[1:]
-        found = {}
-        for block in blocks:
-            name = re.search(r"^name: (.+)$", block, re.M)
-            if name:
-                condition = re.search(r"^        if: (.+)$", block, re.M)
-                found[name.group(1)] = condition.group(1) if condition else ""
-        return found
-
-    def test_every_step_runs_or_is_reported_as_skipped(self):
-        steps = self.steps()
-        self.assertEqual(set(steps), {changes.REPORT_STEP, *changes.RAN, *changes.SKIPPED})
-        for name in (changes.REPORT_STEP, *changes.RAN):
-            with self.subTest(step=name):
-                self.assertIn("env.DOCS_ONLY == 'true'", steps[name])
-        for name in changes.SKIPPED:
-            with self.subTest(step=name):
-                self.assertTrue(any(guard in steps[name] for guard in (
-                    "env.DOCS_ONLY != 'true'",
-                    # Runs only on a manual run, never for a pull request.
-                    "github.event_name == 'workflow_dispatch'",
-                    # Runs only after the tests, which a documentation-only change skips.
-                    "steps.tests.outcome == 'success'",
-                    # Runs only when a push to main found platform evidence. A pull
-                    # request never looks for any.
-                    "env.EVIDENCE != ''",
-                )), steps[name])
