@@ -34,6 +34,9 @@ while True:
     key = os.read(0, 1)
     if key == b"\\x04":
         os.write(1, b"\\x1b[?2004l")
+        if mode == "verbose_exit":
+            for _ in range(256):
+                os.write(1, b"x" * 4096)
         sys.exit(1 if mode == "bad_exit" else 0)
     elif key == b"\\x7f":
         os.write(1, b"Ask Axio")
@@ -87,7 +90,8 @@ class Harness(unittest.TestCase):
             self.assertEqual(Path(env[name]).parent, home, name)
         self.assertEqual(env["AXIO_DEV_SCRIPT"], str(terminal_latency.FIXTURE))
         self.assertEqual(env["TERM"], "xterm-256color")
-        allowed = {"PATH", "HOME", "USERPROFILE", "TERM", "LANG", "AXIO_DIR", "AXIO_DEV_SCRIPT",
+        self.assertEqual(Path(env["TMPDIR"]), Path(env["HOME"]) / "tmp")
+        allowed = {"TMPDIR", "PATH", "HOME", "USERPROFILE", "TERM", "LANG", "AXIO_DIR", "AXIO_DEV_SCRIPT",
                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}
         # The interpreter running the fake may add its own, such as locale coercion.
         extra = {name for name in env if not name.startswith(("__", "PYTHON", "LC_"))} - allowed
@@ -112,6 +116,9 @@ class Harness(unittest.TestCase):
     def test_unrelated_redraw_does_not_count_as_echo(self):
         with self.assertRaisesRegex(TimeoutError, "echo"):
             terminal_latency.measure(self.fake("redraw"), launches=1, keys=1, timeout=1)
+
+    def test_exit_output_is_drained(self):
+        terminal_latency.measure(self.fake("verbose_exit"), launches=1, keys=1, timeout=2)
 
     def test_failed_shutdown_is_not_a_successful_sample(self):
         with self.assertRaisesRegex(RuntimeError, "shutdown"):

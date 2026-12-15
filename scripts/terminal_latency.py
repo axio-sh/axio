@@ -7,6 +7,7 @@ credentials, secret store or network are read. Every wait is bounded, and
 a failed session is stopped before its temporary folder is removed.
 """
 import argparse
+import errno
 import math
 import os
 from pathlib import Path
@@ -58,7 +59,7 @@ def framed(data):
 def environment(home):
     return dict(
         PATH="/usr/bin:/bin", HOME=str(home), USERPROFILE=str(home), TERM="xterm-256color",
-        AXIO_DIR=str(home / "data"), AXIO_DEV_SCRIPT=str(FIXTURE),
+        TMPDIR=str(home / "tmp"), AXIO_DIR=str(home / "data"), AXIO_DEV_SCRIPT=str(FIXTURE),
         XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "local"),
         XDG_CACHE_HOME=str(home / "cache"), XDG_STATE_HOME=str(home / "state"),
     )
@@ -74,6 +75,7 @@ class Terminal:
         self.answered = 0
         work = home / "work"
         work.mkdir(mode=0o700)
+        (home / "tmp").mkdir(mode=0o700)
         self.master, slave = os.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -160,8 +162,24 @@ class Terminal:
 
     def finish(self):
         self.write(b"\x04")
+        # Exit messages can fill the slave buffer before the process exits.
+        deadline = time.perf_counter() + self.timeout
+        while self.child.poll() is None:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                raise TimeoutError("session shutdown timed out")
+            if select.select([self.master], [], [], remaining)[0]:
+                try:
+                    if not os.read(self.master, 65536):
+                        break
+                except BlockingIOError:
+                    continue
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break  # Linux reports a closed slave as EIO.
         try:
-            status = self.child.wait(self.timeout)
+            status = self.child.wait(max(0, deadline - time.perf_counter()))
         except subprocess.TimeoutExpired as error:
             raise TimeoutError("session shutdown timed out") from error
         if status != 0:

@@ -185,7 +185,7 @@ guards only the offline core. Values are starting / stretch.
 the editable first frame and idle key press to echo of an `axio` that
 is already built, in a pseudo-terminal on Linux or macOS. Enable
 `terminal_latency` in the manual [alpha rehearsal](alpha.md) to test the
-same binary after packaging. This option defaults to off. To reproduce
+shipping binary in the build folder. This option defaults to off. To reproduce
 the step on a hosted runner, build the shipping binary there with
 `cargo build --locked --profile ship --bin axio`, with no other
 benchmark running:
@@ -196,7 +196,7 @@ python3 -B scripts/terminal_latency.py target/ship/axio --launches 30 --keys 20 
 
 Each launch runs `axio` with no arguments in a new 80 by 30
 pseudo-terminal and its own session, in a new private folder that holds
-its home, data, configuration, cache and working folders. The
+its home, data, configuration, cache, temporary and working folders. The
 environment holds only those folders, `PATH=/usr/bin:/bin`,
 `TERM=xterm-256color` and `AXIO_DEV_SCRIPT` set to
 [an offline fixture](../tests/fixtures/ask/answer.json). The scripted
@@ -208,7 +208,7 @@ No prompt is submitted.
   completes a frame with bracketed paste on and the `Ask Axio`
   placeholder visible, outside any open synchronized update. The harness
   answers the device attributes query as a terminal without the kitty
-  keyboard protocol would.
+  keyboard protocol would. The first launch counts, with no warm-up.
 - **Echo** waits until the session has written nothing for 100 ms, then
   runs from writing a single `^` until the read that shows it. The probe
   must be absent from the idle frame. Backspace must restore the empty
