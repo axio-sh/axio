@@ -111,7 +111,7 @@ SESSION chooses the session to record into, for axio and axio ask:
     -o, --output FILE
                    Write a new file instead; an existing one is kept
   auth set PROVIDER
-                   Save an API key for openai or anthropic. Type it at
+                   Save an openai, anthropic or opencode-go key at
                    the hidden prompt, which waits 5 minutes; a key is
                    never an argument
     --stdin        Read the key from a pipe instead, up to 4096 bytes

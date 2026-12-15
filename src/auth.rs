@@ -23,7 +23,7 @@ const MAX_KEY: usize = 4096;
 const TIMEOUT: Duration = Duration::from_secs(300);
 
 const USAGE: &str = "Usage: axio auth set PROVIDER [--stdin] | axio auth list | \
-                     axio auth remove PROVIDER, where PROVIDER is openai or anthropic. \
+                     axio auth remove PROVIDER, where PROVIDER is openai, anthropic or opencode-go. \
                      A key is never an argument.";
 
 struct Provider {
@@ -32,7 +32,7 @@ struct Provider {
     variable: &'static str,
 }
 
-const PROVIDERS: [Provider; 2] = [
+const PROVIDERS: [Provider; 3] = [
     Provider {
         id: "openai",
         name: "OpenAI",
@@ -42,6 +42,11 @@ const PROVIDERS: [Provider; 2] = [
         id: "anthropic",
         name: "Anthropic",
         variable: "ANTHROPIC_API_KEY",
+    },
+    Provider {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        variable: "OPENCODE_GO_API_KEY",
     },
 ];
 
@@ -70,7 +75,12 @@ fn provider(id: &str) -> Result<&'static Provider, u8> {
     PROVIDERS
         .iter()
         .find(|provider| provider.id == id)
-        .ok_or_else(|| report(2, "Unknown provider. Choose openai or anthropic."))
+        .ok_or_else(|| {
+            report(
+                2,
+                "Unknown provider. Choose openai, anthropic or opencode-go.",
+            )
+        })
 }
 
 fn store() -> Result<Store, u8> {

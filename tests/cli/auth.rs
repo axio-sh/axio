@@ -3,6 +3,8 @@
 //! the development file fixture inside the test's data folder, so no
 //! test reaches a real credential store.
 
+#![cfg(debug_assertions)]
+
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -21,6 +23,7 @@ fn command(workspace: &Workspace, args: &[&str]) -> Command {
         .env("AXIO_DIR", workspace.data())
         .envs(workspace.home())
         .env(FIXTURE, "1")
+        .env_remove("OPENCODE_GO_API_KEY")
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
         .stdout(Stdio::piped())

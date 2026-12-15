@@ -335,6 +335,7 @@ fn go_uses_its_own_key_and_reports_only_the_source() {
     assert!(text(&ready.stdout).contains("OPENCODE_GO_API_KEY"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn saved_keys_apply_only_to_the_matching_official_provider() {
     use std::io::Write;

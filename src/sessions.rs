@@ -16,6 +16,23 @@ use crate::redact::Redactor;
 use crate::report;
 use crate::session::{self, Choice, Found};
 
+fn output_redactor() -> Result<Redactor, String> {
+    let places = axio_runtime::places::Places::from_env().map_err(|error| error.to_string())?;
+    let loaded = crate::models::load(&places)?;
+    let settings = loaded.settings(loaded.trusted());
+    let mut values: Vec<_> = settings
+        .key_variables()
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .collect();
+    for provider in axio_runtime::credentials::PROVIDERS {
+        if let Some(value) = crate::saved::get(provider)? {
+            values.push(value);
+        }
+    }
+    Ok(Redactor::from_environment(values))
+}
+
 /// The most sessions a listing shows unless `--limit` says otherwise.
 const LIMIT: usize = 50;
 /// The most characters of a call's main argument an export shows.
@@ -168,6 +185,15 @@ fn list(store: &Store, workspace: &str, flags: Flags) -> u8 {
         listing.more = listing.sessions.len().saturating_sub(limit);
         listing.sessions.truncate(limit);
     }
+    let redactor = match output_redactor() {
+        Ok(redactor) => redactor,
+        Err(message) => return report(1, &message),
+    };
+    for row in &mut listing.sessions {
+        if let Some(first) = &mut row.first {
+            *first = redactor.redact(first);
+        }
+    }
     let rows = &listing.sessions;
     let mut out = String::new();
     if flags.json {
@@ -276,7 +302,11 @@ fn export(store: &Store, workspace: &str, flags: Flags) -> u8 {
         Ok(log) => log,
         Err(error) => return report(1, &format!("Could not read the session: {error}.")),
     };
-    let markdown = markdown(&log, flags.full, &Redactor::from_environment());
+    let redactor = match output_redactor() {
+        Ok(redactor) => redactor,
+        Err(message) => return report(1, &message),
+    };
+    let markdown = markdown(&log, flags.full, &redactor);
     match flags.output {
         None => write_stdout(&markdown),
         Some(path) => save(&path, &markdown),
@@ -348,7 +378,7 @@ fn markdown(log: &Log, full: bool, redactor: &Redactor) -> String {
     let started = UNIX_EPOCH + std::time::Duration::from_millis(log.header.created);
     let mut out = format!(
         "# Session {}\n\nStarted {}.\n",
-        log.header.id,
+        clean(&log.header.id),
         timestamp(started, ' ', " UTC", false)
     );
     // Whether the current turn's answer has its heading yet.

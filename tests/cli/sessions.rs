@@ -420,3 +420,36 @@ fn export_to_a_file_never_replaces_one() {
     );
     assert!(!workspace.work().join("missing").exists());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn session_output_omits_saved_keys_and_custom_endpoint_values() {
+    let workspace = Workspace::new();
+    workspace.put("work/a", "");
+    let stored = "fixture-only-stored-value";
+    let configured = "fixture-only-custom-value";
+    let store = axio_runtime::credentials::Store::fixture(&workspace.data());
+    store.set("opencode-go", stored).unwrap();
+    workspace.put("data/user-settings.json", r#"{"endpoints":{"remote":{"base_url":"https://example.test/v1","models":["example"],"key_variable":"AXIO_TEST_CUSTOM_CRED"}}}"#);
+    session(
+        &workspace,
+        "sample",
+        &here(&workspace),
+        &[prompt(&format!("check {stored} and {configured}"))],
+        0,
+    );
+    for args in [
+        &["sessions", "--json"][..],
+        &["sessions", "export", "--latest"],
+    ] {
+        let output = axio_in(&workspace, args)
+            .env("AXIO_DEV_AUTH_FIXTURE", "1")
+            .env("AXIO_TEST_CUSTOM_CRED", configured)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let shown = text(&output.stdout);
+        assert!(!shown.contains(stored) && !shown.contains(configured));
+        assert!(shown.contains("check [redacted] and [redacted]"));
+    }
+}

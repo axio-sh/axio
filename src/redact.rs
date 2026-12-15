@@ -49,7 +49,7 @@ impl Redactor {
 
     /// Knows the value of every environment variable whose name marks a
     /// credential, such as `OPENAI_API_KEY` or `GITHUB_TOKEN`.
-    pub(crate) fn from_environment() -> Redactor {
+    pub(crate) fn from_environment(extra: Vec<String>) -> Redactor {
         let credential = |name: &str| {
             let name = name.to_ascii_uppercase();
             ["KEY", "TOKEN", "SECRET", "PASSWORD"]
@@ -59,7 +59,8 @@ impl Redactor {
         Redactor::new(
             std::env::vars_os()
                 .filter(|(name, _)| name.to_str().is_some_and(credential))
-                .filter_map(|(_, value)| value.into_string().ok()),
+                .filter_map(|(_, value)| value.into_string().ok())
+                .chain(extra),
         )
     }
 
