@@ -596,7 +596,12 @@ in the target architecture. The user-facing behaviour is in
   and structured code and never keeps or prints its body. Evidence:
   `classifies_failures_without_bodies_or_the_key` in
   `crates/axio-runtime/src/provider/tests.rs` answers with a body that
-  echoes the key ·
+  echoes the key. A session export removes the values of credential
+  environment variables, private-key blocks and common key and token
+  shapes; evidence: `a_full_export_shows_calls_with_credentials_redacted`
+  in `tests/cli/sessions.rs` and `src/redact/tests.rs`. Logs and other
+  outputs do not use that matcher yet, and statement 3 waits for a
+  credential store ·
   **Docs.** [Diagnostics](../target-architecture.md#diagnostics),
   [Responses provider](../architecture.md#responses-provider)
 
