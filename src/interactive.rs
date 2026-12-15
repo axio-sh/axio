@@ -858,7 +858,13 @@ impl Session {
             let size = window(&self.terminal);
             // A resize or resume can arrive without an input message.
             // Otherwise a static editor needs no new layout or menu search.
-            if idle && !changing && !resumed && events.is_empty() && size == self.inline.size() {
+            if idle
+                && !changing
+                && !resumed
+                && events.is_empty()
+                && size == self.inline.size()
+                && !matches!(self.picker, Some(Picker::Sessions(Sessions::Listed { .. })))
+            {
                 redraw = false;
                 continue;
             }
@@ -1648,7 +1654,7 @@ impl Session {
     /// while the picker is shown, so a busy turn does not restart the walk
     /// for every call and typing never waits for it.
     fn refresh_index(&mut self) {
-        if !self.index_stale || self.closing {
+        if !refresh_due(self.index_stale, self.indexing, self.closing) {
             return;
         }
         let shown =
@@ -2894,6 +2900,10 @@ fn read_input(sender: &Sender<Message>) {
     let _ = sender.send(Message::InputClosed);
 }
 
+fn refresh_due(stale: bool, indexing: bool, closing: bool) -> bool {
+    stale && !indexing && !closing
+}
+
 fn window(terminal: &Terminal) -> Size {
     match terminal.size() {
         Ok(size) if size.cols > 0 && size.rows > 0 => size,
@@ -2923,6 +2933,14 @@ fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
 #[cfg(test)]
 mod pacing {
     use super::*;
+
+    #[test]
+    fn changes_during_a_walk_wait_for_one_follow_up() {
+        assert!(!refresh_due(true, true, false));
+        assert!(refresh_due(true, false, false));
+        assert!(!refresh_due(false, false, false));
+        assert!(!refresh_due(true, false, true));
+    }
 
     #[test]
     fn a_static_editor_checks_for_resize_only_once_a_second() {

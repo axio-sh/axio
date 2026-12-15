@@ -870,3 +870,23 @@ fn a_session_from_another_folder_asks_before_it_is_opened() {
     assert_eq!(workspace.get("moved/notes.txt"), "one's notes");
     assert_eq!(workspace.get("work/notes.txt"), "this folder's notes");
 }
+
+#[test]
+fn open_session_ages_advance_without_a_key() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    past_session(
+        &workspace,
+        "recent",
+        &["Check the time"],
+        Duration::from_secs(58),
+    );
+    session.type_until(b"/resume\r", "Check the time");
+    session.shows("1 min ago");
+    session.send(b"\x1b");
+    session.until("the picker to close", |screen| {
+        !screen.contains("Check the time")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

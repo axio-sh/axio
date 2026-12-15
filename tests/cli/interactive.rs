@@ -600,7 +600,7 @@ fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
     assert!(contents.contains("1 + a final"), "{contents}");
     assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
 
-    std::thread::sleep(AFTER_GUARD);
+    session.shows("y yes · n no · Esc declines");
     session.type_until(b"y", "Done.");
     assert_eq!(workspace.get("work/notes.txt"), "a final\n");
     session.shows("Edited notes.txt");
@@ -1883,5 +1883,18 @@ fn idle_resize_redraws_the_editor_without_a_keystroke() {
     session.shows(&"─".repeat(usize::from(wide) - 1));
     session.type_until(b"Draft", "› Draft");
     session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn idle_exit_warning_clears_without_a_key() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("New session");
+    session.type_until(b"\x03", "Press Ctrl+C again to exit");
+    session.until("the warning to clear", |screen| {
+        !screen.contains("Press Ctrl+C again to exit") && screen.contains("Ask Axio")
+    });
+    session.send(b"\x04");
     assert!(session.exit().success());
 }

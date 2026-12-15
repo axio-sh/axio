@@ -764,10 +764,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   inserted is not read. Read-only file calls leave the index alone
   (`read_only_calls_do_not_trigger_a_workspace_walk`). After an edit,
   write, shell or process call, or an applied `/undo`, the
-  index is walked again in the background once the turn ends, or at once
-  while the picker is shown, so files created or removed appear and go
-  without a walk per key; a newer walk cancels the last and a stale
-  result is dropped
+  index is refreshed after the turn or while the picker is visible.
+  Changes during a scan wait for one follow-up scan. Later writes by
+  background commands are picked up on the next refresh
   (`tests/cli/interactive/mentions.rs`
   `the_picker_follows_files_that_tools_commands_and_undo_create_or_delete`). A path with whitespace, a leading quote or an
   ending that reads as a line range is inserted quoted, as
