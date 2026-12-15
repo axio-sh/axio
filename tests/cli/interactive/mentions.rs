@@ -196,3 +196,37 @@ fn branching_after_resume_reattaches_the_current_file_once() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn a_spaced_unicode_path_is_quoted_and_a_large_paste_survives_completion() {
+    let workspace = Workspace::new();
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    workspace.put("work/my notes/café plan.md", &lines());
+    workspace.put("work/other/café plan.md", "other-body\n");
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    let paste: String = (1..=40).map(|n| format!("pasted row {n}\n")).collect();
+    session.send(format!("\x1b[200~{paste}\x1b[201~").as_bytes());
+    session.shows("[Pasted text 1 · 40 lines]");
+    session.send(b" @my");
+    session.until("the spaced file", |contents| {
+        contents.contains("my notes/café plan.md") && contents.contains("Tab completes")
+    });
+    session.send(b"\t");
+    session.shows(r#"@"my notes/café plan.md""#);
+    session.send(b":2-3\r");
+    session.shows("Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    let sent = body.to_string();
+    assert!(sent.contains("pasted row 1\\n"), "{sent}");
+    assert!(sent.contains("pasted row 40\\n"), "{sent}");
+    assert!(!sent.contains("[Pasted text"), "{sent}");
+    assert!(sent.contains(r#"@\"my notes/café plan.md\":2-3"#), "{sent}");
+    assert!(sent.contains("line 02"), "{sent}");
+    assert!(sent.contains("line 03"), "{sent}");
+    assert!(!sent.contains("line 04"), "{sent}");
+    assert!(!sent.contains("other-body"), "{sent}");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

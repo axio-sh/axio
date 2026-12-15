@@ -11,7 +11,15 @@
 //! On send, only a token that is an exact indexed path, or that path
 //! plus a `:start-end` line range, is attached. A prefix or a highlighted
 //! row that was not inserted into the draft is not read.
+//!
+//! A path with whitespace, a leading quote, or an ending that reads as a
+//! line range is written quoted, as `@"my notes/a.txt"` or
+//! `@"a.txt:3":1-2`. Inside the quotes `\"` is a quote and `\\` a
+//! backslash. A quoted path is only ever that exact path, while an
+//! unquoted `@a.txt:3` keeps its earlier meaning: the file `a.txt:3` when
+//! it exists, otherwise line 3 of `a.txt`.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 use std::time::SystemTime;
@@ -67,10 +75,12 @@ pub struct Read {
 pub struct Token<'a> {
     /// The token's bytes in the draft, including `@`.
     pub span: Range<usize>,
-    /// The path being typed, without `@` and without a line-range suffix.
-    pub query: &'a str,
+    /// The path being typed, without `@`, quotes or a line-range suffix.
+    pub query: Cow<'a, str>,
     /// A `:10-40` suffix including the colon, while one is being typed.
     pub suffix: &'a str,
+    /// Whether the path is in quotes, so the suffix is always a range.
+    pub quoted: bool,
 }
 
 impl Index {
@@ -198,12 +208,14 @@ impl Default for Index {
 }
 
 impl Spec {
-    /// `@path` or `@path:start-end`, as the draft shows a selected file.
+    /// `@path` or `@path:start-end`, as the draft shows a selected file,
+    /// with the path quoted when it needs to be.
     pub fn label(&self) -> String {
+        let path = written(&self.path);
         match (self.start, self.end) {
-            (Some(start), Some(end)) if end != start => format!("@{}:{start}-{end}", self.path),
-            (Some(start), _) => format!("@{}:{start}", self.path),
-            _ => format!("@{}", self.path),
+            (Some(start), Some(end)) if end != start => format!("@{path}:{start}-{end}"),
+            (Some(start), _) => format!("@{path}:{start}"),
+            _ => format!("@{path}"),
         }
     }
 
@@ -225,6 +237,28 @@ pub fn has_token(text: &str) -> bool {
     tokens(text).any(|token| token.starts_with('@'))
 }
 
+/// `path` as a mention writes it: quoted when it has whitespace, starts
+/// with a quote or ends in what reads as a line range.
+pub fn written(path: &str) -> Cow<'_, str> {
+    let quoted = path.is_empty()
+        || path.starts_with('"')
+        || path.chars().any(char::is_whitespace)
+        || !split_query(path).1.is_empty();
+    if !quoted {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for character in path.chars() {
+        if matches!(character, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out.push('"');
+    Cow::Owned(out)
+}
+
 /// The `@` token that contains `cursor`, a byte offset in `text`. The
 /// cursor may sit at the end of the token. An `@` after another character
 /// of the same word, as in an address, is not a mention.
@@ -233,29 +267,27 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token<'_>> {
     if !text.is_char_boundary(cursor) {
         return None;
     }
-    let bytes = text.as_bytes();
-    // A cursor on whitespace is between tokens, so the picker stays closed.
-    if cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-        return None;
-    }
-    let mut start = cursor;
-    while start > 0 && !bytes[start - 1].is_ascii_whitespace() {
-        start -= 1;
-    }
-    if start == cursor && (cursor == bytes.len() || bytes[cursor].is_ascii_whitespace()) {
-        return None;
-    }
-    let mut end = cursor;
-    while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
-        end += 1;
-    }
-    let token = text.get(start..end)?;
-    let body = token.strip_prefix('@')?;
-    let (query, suffix) = split_query(body);
+    // A cursor on whitespace between tokens leaves the picker closed.
+    let span = words(text).find(|word| {
+        word.start <= cursor && (cursor < word.end || cursor == text.len() && word.end == cursor)
+    })?;
+    let body = text[span.clone()].strip_prefix('@')?;
+    let quoted = body.starts_with('"');
+    let (query, suffix) = match body.strip_prefix('"') {
+        Some(quoted) => {
+            let (path, rest) = unquote(quoted);
+            (path, rest.unwrap_or(""))
+        }
+        None => {
+            let (query, suffix) = split_query(body);
+            (Cow::Borrowed(query), suffix)
+        }
+    };
     Some(Token {
-        span: start..end,
+        span,
         query,
         suffix,
+        quoted,
     })
 }
 
@@ -264,33 +296,139 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token<'_>> {
 /// out and is not read.
 pub fn specs(text: &str, index: &Index) -> Vec<Spec> {
     let mut found = Vec::new();
-    let mut unique = std::collections::HashSet::new();
     for token in tokens(text) {
         let Some(body) = token.strip_prefix('@') else {
             continue;
         };
-        if body.is_empty() || !unique.insert(body) {
-            continue;
-        }
-        if index.contains(body) {
-            found.push(Spec {
-                path: body.to_owned(),
-                start: None,
-                end: None,
-            });
-            continue;
-        }
-        if let Some((path, start, end)) = split_range(body)
-            && index.contains(path)
+        let spec = match body.strip_prefix('"') {
+            Some(quoted) => quoted_spec(quoted, index),
+            None => plain_spec(body, index),
+        };
+        if let Some(spec) = spec
+            && !found.contains(&spec)
         {
-            found.push(Spec {
-                path: path.to_owned(),
-                start: Some(start),
-                end: Some(end),
-            });
+            found.push(spec);
         }
     }
     found
+}
+
+fn plain_spec(body: &str, index: &Index) -> Option<Spec> {
+    if body.is_empty() {
+        return None;
+    }
+    if index.contains(body) {
+        return Some(Spec {
+            path: body.to_owned(),
+            start: None,
+            end: None,
+        });
+    }
+    let (path, start, end) = split_range(body)?;
+    index.contains(path).then(|| Spec {
+        path: path.to_owned(),
+        start: Some(start),
+        end: Some(end),
+    })
+}
+
+/// A quoted name is only that exact path, with an optional line range
+/// after the closing quote.
+fn quoted_spec(quoted: &str, index: &Index) -> Option<Spec> {
+    let (path, rest) = unquote(quoted);
+    let rest = rest?;
+    if path.is_empty() || !index.contains(&path) {
+        return None;
+    }
+    let (start, end) = if rest.is_empty() {
+        (None, None)
+    } else {
+        let (start, end) = line_range(rest.strip_prefix(':')?)?;
+        (Some(start), Some(end))
+    };
+    Some(Spec {
+        path: path.into_owned(),
+        start,
+        end,
+    })
+}
+
+/// The path inside quotes that `quoted` starts after, and what follows the
+/// closing quote, or `None` there while the quote is still open.
+fn unquote(quoted: &str) -> (Cow<'_, str>, Option<&str>) {
+    let mut owned: Option<String> = None;
+    let mut characters = quoted.char_indices();
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '"' => {
+                let path = owned.map_or(Cow::Borrowed(&quoted[..at]), Cow::Owned);
+                return (path, Some(&quoted[at + 1..]));
+            }
+            '\\' => {
+                let next = characters.clone().next();
+                let out = owned.get_or_insert_with(|| quoted[..at].to_owned());
+                match next {
+                    Some((_, escaped @ ('"' | '\\'))) => {
+                        characters.next();
+                        out.push(escaped);
+                    }
+                    _ => out.push('\\'),
+                }
+            }
+            other => {
+                if let Some(out) = &mut owned {
+                    out.push(other);
+                }
+            }
+        }
+    }
+    (owned.map_or(Cow::Borrowed(quoted), Cow::Owned), None)
+}
+
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    words(text).map(move |word| &text[word])
+}
+
+/// The byte ranges of the words in `text`, split at ASCII whitespace. A
+/// word that starts `@"` runs to its closing quote and then to the next
+/// whitespace, or to the end of the line while the quote is open.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if at == bytes.len() {
+            return None;
+        }
+        let start = at;
+        if bytes[at..].starts_with(b"@\"") {
+            at += 2;
+            let mut closed = false;
+            while at < bytes.len() {
+                match bytes[at] {
+                    b'\\' if at + 1 < bytes.len() && matches!(bytes[at + 1], b'"' | b'\\') => {
+                        at += 2
+                    }
+                    b'"' => {
+                        at += 1;
+                        closed = true;
+                        break;
+                    }
+                    b'\n' => break,
+                    _ => at += 1,
+                }
+            }
+            if !closed {
+                return Some(start..at);
+            }
+        }
+        while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        Some(start..at)
+    })
 }
 
 /// `text` with each read appended, labelled as the mention that selected
@@ -329,11 +467,6 @@ pub fn read(files: &mut Files, spec: &Spec) -> Result<Read, Failure> {
     })
 }
 
-fn tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|character: char| character.is_ascii_whitespace())
-        .filter(|token| !token.is_empty())
-}
-
 /// Splits a `:12` or `:10-40` suffix off a path being typed. The suffix
 /// includes the colon. A colon that is not a line range stays in the path.
 fn split_query(body: &str) -> (&str, &str) {
@@ -367,7 +500,12 @@ fn split_range(body: &str) -> Option<(&str, u32, u32)> {
     if suffix.is_empty() || path.is_empty() {
         return None;
     }
-    let rest = &suffix[1..];
+    let (start, end) = line_range(&suffix[1..])?;
+    Some((path, start, end))
+}
+
+/// `10-40` or `10` as the first and last line.
+fn line_range(rest: &str) -> Option<(u32, u32)> {
     let (start, end) = if let Some((start, end)) = rest.split_once('-') {
         if end.is_empty() {
             return None;
@@ -380,15 +518,13 @@ fn split_range(body: &str) -> Option<(&str, u32, u32)> {
     if start == 0 || end < start {
         return None;
     }
-    Some((path, start, end))
+    Some((start, end))
 }
 
+/// ASCII lowercase. Other characters keep their bytes, so a query with
+/// accents or other scripts matches the same bytes in a path.
 fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        out.push(char::from(byte.to_ascii_lowercase()));
-    }
-    out
+    text.to_ascii_lowercase()
 }
 
 struct Hit {

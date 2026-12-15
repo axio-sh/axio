@@ -3,6 +3,18 @@ use axio_term::KeyCode;
 
 use super::{Action, List, rows};
 
+/// The draft and cursor after an insert.
+fn applied(draft: &str, action: Action) -> (String, usize) {
+    match action {
+        Action::Insert { span, text } => {
+            let mut out = draft.to_owned();
+            out.replace_range(span.clone(), &text);
+            (out, span.start + text.len())
+        }
+        other => panic!("expected an insert, got {other:?}"),
+    }
+}
+
 fn index() -> Index {
     Index::from_listed(
         vec![
@@ -20,19 +32,15 @@ fn enter_inserts_the_highlighted_path_and_does_not_send_a_prefix() {
     let draft = "@notes";
     let token = mention::token_at(draft, draft.len()).unwrap();
     let index = index();
-    let hits = index.query(token.query, 8);
+    let hits = index.query(&token.query, 8);
     assert_eq!(hits, ["notes/a.txt", "notes/b.txt"]);
     list.key(KeyCode::Down, &token, &hits, draft);
-    match list.key(KeyCode::Enter, &token, &hits, draft) {
-        Action::Insert { draft, cursor } => {
-            assert_eq!(draft, "@notes/b.txt");
-            assert_eq!(cursor, draft.len());
-            // The other file is not part of the draft, so it will not be read.
-            assert!(!draft.contains("secret"));
-            assert!(!draft.contains("notes/a.txt"));
-        }
-        other => panic!("expected an insert, got {other:?}"),
-    }
+    let (draft, cursor) = applied(draft, list.key(KeyCode::Enter, &token, &hits, draft));
+    assert_eq!(draft, "@notes/b.txt");
+    assert_eq!(cursor, draft.len());
+    // The other file is not part of the draft, so it will not be read.
+    assert!(!draft.contains("secret"));
+    assert!(!draft.contains("notes/a.txt"));
     assert!(list.hidden);
 }
 
@@ -42,12 +50,12 @@ fn enter_sends_only_when_the_typed_path_is_the_highlighted_file() {
     let index = index();
     let draft = "see @notes/a.txt:2-3";
     let token = mention::token_at(draft, draft.len()).unwrap();
-    let hits = index.query(token.query, 8);
+    let hits = index.query(&token.query, 8);
     assert_eq!(list.key(KeyCode::Enter, &token, &hits, draft), Action::Send);
     // A highlighted file that was not typed is not a reason to send.
     let partial = "@n";
     let token = mention::token_at(partial, partial.len()).unwrap();
-    let hits = index.query(token.query, 8);
+    let hits = index.query(&token.query, 8);
     assert!(matches!(
         list.key(KeyCode::Enter, &token, &hits, partial),
         Action::Insert { .. }
@@ -60,11 +68,9 @@ fn escape_hides_the_list_and_tab_completes_without_sending() {
     let index = index();
     let draft = "@notes/a";
     let token = mention::token_at(draft, draft.len()).unwrap();
-    let hits = index.query(token.query, 8);
-    match list.key(KeyCode::Tab, &token, &hits, draft) {
-        Action::Insert { draft, .. } => assert_eq!(draft, "@notes/a.txt"),
-        other => panic!("expected a completion, got {other:?}"),
-    }
+    let hits = index.query(&token.query, 8);
+    let (completed, _) = applied(draft, list.key(KeyCode::Tab, &token, &hits, draft));
+    assert_eq!(completed, "@notes/a.txt");
     assert_eq!(
         list.key(KeyCode::Escape, &token, &hits, draft),
         Action::Hide
@@ -96,4 +102,36 @@ fn the_rows_name_the_matches_and_how_to_choose() {
     assert!(hint.contains("Enter sends"));
     let waiting = rows(0, &[], 4, true, false, false);
     assert!(waiting[0][0].0.contains("Indexing"));
+}
+
+#[test]
+fn a_path_that_needs_quotes_is_inserted_quoted_and_then_sends() {
+    let index = Index::from_listed(
+        vec![
+            ("my notes/café plan.md".into(), std::time::UNIX_EPOCH),
+            ("a.txt:3".into(), std::time::UNIX_EPOCH),
+        ],
+        None,
+    );
+    let mut list = List::default();
+    let draft = "read @caf:2-3 now";
+    let token = mention::token_at(draft, "read @caf".len()).unwrap();
+    let hits = index.query(&token.query, 8);
+    let (draft, cursor) = applied(draft, list.key(KeyCode::Tab, &token, &hits, draft));
+    assert_eq!(draft, r#"read @"my notes/café plan.md":2-3 now"#);
+    assert_eq!(&draft[..cursor], r#"read @"my notes/café plan.md":2-3"#);
+    let token = mention::token_at(&draft, cursor - 1).unwrap();
+    let hits = index.query(&token.query, 8);
+    assert_eq!(
+        list.key(KeyCode::Enter, &token, &hits, &draft),
+        Action::Send
+    );
+    assert_eq!(
+        mention::specs(&draft, &index)[0].path,
+        "my notes/café plan.md"
+    );
+    let draft = "@a.txt";
+    let token = mention::token_at(draft, draft.len()).unwrap();
+    let (draft, _) = applied(draft, list.key(KeyCode::Tab, &token, &["a.txt:3"], draft));
+    assert_eq!(draft, r#"@"a.txt:3""#);
 }

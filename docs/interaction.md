@@ -129,7 +129,9 @@ inserts it, and Enter sends when the draft already names that file.
 Esc hides the list. `@path` or `@path:10-40` attaches that file, or
 exactly those lines, as a read when the prompt is sent, so a later edit
 of a file that changed since is refused. A name that was not selected
-is left as text and is not read. An image paste or path becomes a placeholder such as
+is left as text and is not read. A path with spaces is written quoted,
+as `@"my notes/plan.md":10-40`; inside the quotes `\"` is a quote and
+`\\` a backslash. An image paste or path becomes a placeholder such as
 `[Image 1 · 1280×720 PNG]`, refused before sending if the model cannot
 take images. Over SSH, image paste needs a terminal clipboard protocol.
 

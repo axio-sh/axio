@@ -5,7 +5,7 @@
 //! here reads a file: a path is attached only once the draft that is sent
 //! names it exactly.
 
-use axio_runtime::files::mention::Token;
+use axio_runtime::files::mention::{self, Token};
 use axio_term::{KeyCode, Style};
 
 use super::{CHOSEN, DIM};
@@ -22,10 +22,11 @@ pub(super) const SEND_HINT: &str = "↑ ↓ choose · Enter sends this file · E
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Action {
     Stay,
-    /// Replace the active token and put the cursor at `cursor`.
+    /// Replace the active token's bytes, `span`, with `text` and put the
+    /// cursor after it. Text outside the token, pastes included, stays.
     Insert {
-        draft: String,
-        cursor: usize,
+        span: std::ops::Range<usize>,
+        text: String,
     },
     /// The typed path is the highlighted file. Send the draft as it is.
     Send,
@@ -84,10 +85,7 @@ impl List {
                 Action::Hide
             }
             KeyCode::Tab => match hits.get(picked) {
-                Some(path) => {
-                    let (draft, cursor) = place(draft, token, path);
-                    Action::Insert { draft, cursor }
-                }
+                Some(path) => place(token, path),
                 None => Action::Stay,
             },
             KeyCode::Enter => {
@@ -96,14 +94,15 @@ impl List {
                 };
                 if sends(token, path) {
                     Action::Send
-                } else if *path == token.query {
+                } else if *path == token.query
+                    && draft.get(token.span.clone()) == Some(place_text(token, path).as_str())
+                {
                     // A half-typed line range stays in the draft to finish.
                     Action::Stay
                 } else {
                     self.inserted = true;
                     self.hidden = true;
-                    let (draft, cursor) = place(draft, token, path);
-                    Action::Insert { draft, cursor }
+                    place(token, path)
                 }
             }
             _ => Action::Stay,
@@ -158,7 +157,18 @@ pub(super) fn rows(
 /// Enter sends when the highlighted path is the one typed, and a line
 /// range, if one was started, is complete.
 pub(super) fn sends(token: &Token<'_>, path: &str) -> bool {
+    if names_whole(token, path) {
+        return true;
+    }
     path == token.query && (token.suffix.is_empty() || complete_range(token.suffix))
+}
+
+/// Whether an unquoted token such as `@a.txt:3` is exactly `path`, a file
+/// whose name ends in what reads as a range. The exact file wins on send.
+fn names_whole(token: &Token<'_>, path: &str) -> bool {
+    !token.quoted
+        && !token.suffix.is_empty()
+        && path.strip_suffix(token.suffix) == Some(&*token.query)
 }
 
 fn complete_range(suffix: &str) -> bool {
@@ -176,11 +186,18 @@ fn complete_range(suffix: &str) -> bool {
     start >= 1 && end >= start
 }
 
-fn place(draft: &str, token: &Token<'_>, path: &str) -> (String, usize) {
-    let mut replacement = format!("@{path}");
-    replacement.push_str(token.suffix);
-    let mut text = draft.to_owned();
-    text.replace_range(token.span.clone(), &replacement);
-    let cursor = token.span.start + replacement.len();
-    (text, cursor)
+fn place(token: &Token<'_>, path: &str) -> Action {
+    Action::Insert {
+        span: token.span.clone(),
+        text: place_text(token, path),
+    }
+}
+
+/// `@path`, quoted when the path needs it, then any range already typed.
+fn place_text(token: &Token<'_>, path: &str) -> String {
+    let mut replacement = format!("@{}", mention::written(path));
+    if !names_whole(token, path) {
+        replacement.push_str(token.suffix);
+    }
+    replacement
 }
