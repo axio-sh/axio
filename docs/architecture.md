@@ -1280,7 +1280,10 @@ sees changes nothing about the outcome.
   descendants are born in the job and cannot leave it. The tree has a
   hidden console of its own, so Ctrl+C in Axio's console does not reach
   it. Tokio reads Windows child pipes on its blocking pool; those reads
-  end once the job is terminated.
+  end once the job is terminated. A process leaves the job's count of
+  active processes and closes its handles before it has ended, so the
+  job also reports each process that joins to a completion port, and
+  the I/O thread holds each one's process object until it has ended.
 
 However a child ends (it exits, runs past its timeout, its caller
 cancels or the runtime shuts down), the I/O thread ends what remains of

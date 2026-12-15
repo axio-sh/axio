@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use axio_runtime::Cancel;
 use axio_runtime::process::{self, Cleanup, End, Limits, Output, Spec, StartError};
 
-use crate::common::{BUDGET, REAPED, Scratch, finish, gone_within, helper, runtime, script, tree};
+use crate::common::{
+    BUDGET, REAPED, Scratch, WATCHDOG, finish, gone_within, helper, runtime, script, tree,
+};
 
 fn text(output: &Output) -> String {
     String::from_utf8_lossy(output.head()).replace("\r\n", "\n")
@@ -155,6 +157,29 @@ fn a_tree_that_ignores_the_request_to_stop_is_killed_after_the_grace() {
         gone_within(&pids, grace + Duration::from_secs(3)).expect("never killed");
         assert!(interrupted.elapsed() >= grace);
     });
+    finish(runtime);
+}
+
+#[test]
+fn a_killed_tree_is_gone_once_its_cleanup_is_done() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let (unix, windows) = tree();
+    // On Unix the tree ignores the request to stop, so it is killed. A
+    // killed process can close its output before it has ended.
+    let spec = script(scratch.path(), &format!("trap '' TERM; {unix}"), &windows)
+        .envs([scratch.env()])
+        .grace(Duration::from_millis(100));
+    let background = runtime.start_process(spec, None).unwrap();
+    let pids = scratch.sleepers(2);
+    background.stop();
+    assert!(background.wait(WATCHDOG, false, &Cancel::new()));
+    let exit = background.exit().unwrap().unwrap();
+    assert_eq!(exit.cleanup, Cleanup::Done, "{exit:?}");
+    assert!(
+        gone_within(&pids, Duration::ZERO).is_some(),
+        "the cleanup was done while a process of the tree remained"
+    );
     finish(runtime);
 }
 
