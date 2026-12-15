@@ -6,7 +6,7 @@ use std::cell::{RefCell, RefMut};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
 use axio_core::{
@@ -25,6 +25,7 @@ use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Context, Hooks, Progress};
+use crate::interactive::wording::{self, Call};
 use crate::provider::{self, Provider};
 use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
@@ -618,8 +619,13 @@ pub(crate) fn refusal(call_id: &str, tool: &str, verdict: &Verdict) -> (String, 
     }
 }
 
+/// Lines of a failed command's result shown below its row on stderr, as
+/// below its row in the interactive session.
+const RESULT_TAIL: usize = 5;
+
 /// The executor: checks each call against the rules, refuses what they do
-/// not allow and runs the rest.
+/// not allow and runs the rest. Without `--json`, each call is reported on
+/// stderr in the interactive session's words.
 fn answer(
     batch: &mut Batch<'_>,
     rules: &Rules,
@@ -633,10 +639,13 @@ fn answer(
         batch.check()?;
         let call = batch.calls()[index];
         let (call_id, name) = (call.call_id.to_owned(), call.name.to_owned());
+        let words = Call::new(&call_id, &name, call.arguments);
         let verdict = match gate(rules, files, &name, call.arguments) {
             Ok(verdict) => verdict,
             // The path is unusable; the tool would fail the same way.
             Err(failure) => {
+                host.borrow_mut()
+                    .activity(&wording::failed(&words), &failure);
                 batch.report(index, Err(failure))?;
                 continue;
             }
@@ -646,28 +655,63 @@ fn answer(
             batch.refuse(index, message)?;
             continue;
         }
+        let search = [files::FIND, files::SEARCH].contains(&name.as_str());
+        if name == shell::NAME || search {
+            host.borrow_mut().activity(&wording::running(&words), "");
+        }
         if name == shell::NAME {
-            tools.shell.answer(runtime, batch, index, scope)?;
+            let started = Instant::now();
+            tools
+                .shell
+                .answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
+                    let stopped = result.is_err() && stopped;
+                    let title = wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
+                    let body = match result {
+                        Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
+                        _ => String::new(),
+                    };
+                    host.borrow_mut().activity(&title, &body);
+                })?;
         } else {
-            // A search stops early when the turn is interrupted, as a search
-            // of saved output does.
+            // Worked out only to word the row, as the interactive session
+            // shows an applied change with its counts.
+            let preview = match host.borrow().json {
+                true => None,
+                false => files.preview(&name, call.arguments).and_then(Result::ok),
+            };
+            // A search stops early when the turn is interrupted.
             let cancel = Cancel::new();
             let registration = batch.stop_token().register({
                 let cancel = cancel.clone();
                 move || cancel.cancel()
             })?;
             let result = match files.call(&name, call.arguments, &cancel, rules) {
-                None if name == outputs::NAME => tools.outputs.call(call.arguments, &cancel),
+                None if name == outputs::NAME => {
+                    let result = tools.outputs.call(call.arguments, &cancel);
+                    if result.is_ok() {
+                        host.borrow_mut().activity(&wording::done(&words, None), "");
+                    }
+                    result
+                }
                 Some(Ok(done)) => {
                     if let Some(seen) = &done.seen {
                         host.borrow_mut().session.seen(&call_id, seen);
                     }
+                    let title = match &done.found {
+                        Some(found) => wording::searched(&words, found, false),
+                        None => wording::done(&words, preview.as_ref()),
+                    };
+                    host.borrow_mut().activity(&title, "");
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
             drop(registration);
+            if let Err(failure) = &result {
+                host.borrow_mut()
+                    .activity(&wording::failed(&words), failure);
+            }
             batch.report(index, result)?;
         }
     }
@@ -920,6 +964,27 @@ impl Host<'_> {
             return Err(io::Error::other("the session could not be recorded"));
         }
         shown
+    }
+
+    /// Reports a call's row on stderr without `--json`, with `body`
+    /// indented below it. On a terminal, an answer line still open on
+    /// stdout ends first, so the row does not run into it.
+    fn activity(&mut self, title: &str, body: &str) {
+        if self.json {
+            return;
+        }
+        if self.out.terminal.is_some() && self.out.last.is_some_and(|last| last != b'\n') {
+            let _ = self.out.write(b"\n");
+        }
+        let mut text = title.to_owned();
+        for line in body.lines() {
+            text.push('\n');
+            if !line.is_empty() {
+                text.push_str("  ");
+                text.push_str(line);
+            }
+        }
+        stdio::diagnostic(&text);
     }
 
     /// Reports that the step's request is sent again after a wait.

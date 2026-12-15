@@ -64,8 +64,11 @@ and a notice says so.
 
 Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Axio asks before changing files or running commands,
-showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
-stops the turn, and Ctrl+D or Ctrl+C twice exits. Type `/` for the
+showing each edit as a diff and each command it would run. A running
+command shows its latest lines and how long it has run. Esc stops a
+running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
+finished call, such as a command's whole output, and Ctrl+D or Ctrl+C
+twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. `/model` picks the model for the session from a searchable list
 with context windows, prices and reasoning levels, and Ctrl+S there
@@ -108,7 +111,8 @@ install's data. To move to a newer commit, run `git fetch` and
 
 `axio ask "Fix the failing test"` runs one task without a terminal. The
 prompt can also be the first line of stdin. Answer text goes to stdout
-and diagnostics to stderr. By default, reads inside the working
+and diagnostics to stderr, including a line for each call, such as
+`Ran cargo test · done in 4.2 s`, unless `--json` is given. By default, reads inside the working
 directory run and every other call needs approval, which a headless run
 cannot give, so it refuses them. Rules widen or narrow that:
 

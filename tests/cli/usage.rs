@@ -205,7 +205,8 @@ fn cache_writes_are_priced_and_shown_for_an_anthropic_model() {
     // which is $0.0036615 in all.
     assert_eq!(
         text(&output.stderr),
-        "1,250 tokens in (730 cached, 490 written) · 101 out · ~$0.0037 · context 529 tokens \
+        "Read notes.txt\nEdited notes.txt +1 −1\n\
+         1,250 tokens in (730 cached, 490 written) · 101 out · ~$0.0037 · context 529 tokens \
          (window unknown)\n"
     );
     let costs: Vec<Value> = session_records(&workspace, "usage")

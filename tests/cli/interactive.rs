@@ -756,6 +756,57 @@ fn escape_stops_a_running_command_and_the_turn_goes_on() {
     );
 }
 
+#[test]
+fn a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/live.sh",
+        "i=1\nwhile [ $i -le 8 ]; do echo line-$i; i=$((i+1)); done\n\
+         while [ ! -f go ]; do sleep 0.05; done\necho finished\n",
+    );
+    workspace.put(
+        "live.json",
+        r#"{"replies": [
+            [{"tool_call": {"id": "live", "name": "shell", "arguments": {"command": "sh live.sh"}}}],
+            [{"text": "All done.\n"}]
+        ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("live.json")));
+    session.type_until(b"Go\r", "Run sh live.sh");
+    std::thread::sleep(AFTER_GUARD);
+    session.send(b"y");
+    // While it runs, the command shows its last five lines and its time.
+    session.until("the latest lines", |contents| {
+        contents.contains("line-4") && contents.contains("line-8")
+    });
+    assert!(
+        !session.contents().contains("line-3"),
+        "{}",
+        session.contents()
+    );
+    session.shows("Running sh live.sh · 1 s");
+    workspace.put("work/go", "");
+    session.shows("All done.");
+    session.shows("Ran sh live.sh · done in ");
+    // A command that succeeds folds its output away.
+    assert!(
+        !session.contents().contains("line-8"),
+        "{}",
+        session.contents()
+    );
+
+    // Ctrl+O lists the activity rows, and Enter shows one's details.
+    session.type_until(b"\x0f", "Enter shows its details");
+    session.send(b"\r");
+    session.until("the details", |contents| {
+        contents.contains("$ sh live.sh")
+            && contents.contains("line-1")
+            && contents.contains("finished")
+    });
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
 const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
 
 #[test]

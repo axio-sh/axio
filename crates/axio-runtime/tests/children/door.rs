@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use axio_runtime::Cancel;
-use axio_runtime::process::{Cleanup, End, Limits, Output, Spec, StartError};
+use axio_runtime::process::{self, Cleanup, End, Limits, Output, Spec, StartError};
 
 use crate::common::{BUDGET, REAPED, Scratch, finish, gone_within, helper, runtime, script, tree};
 
@@ -240,4 +240,46 @@ fn a_cancelled_caller_starts_nothing() {
     assert_eq!(outcome.cleanup, Cleanup::Done);
     finish(runtime);
     assert!(!scratch.path().join("started").exists());
+}
+
+#[test]
+fn a_watched_child_shows_its_latest_output_while_it_runs() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let ticker = helper("ticker");
+    let spec = script(scratch.path(), &ticker, &ticker).envs([scratch.env()]);
+    let every = Duration::from_millis(250);
+    let mut seen: Vec<(Duration, u64, String)> = Vec::new();
+    let outcome = runtime
+        .watch_process(spec, &Cancel::new(), every, &mut |progress| {
+            let recent = String::from_utf8_lossy(progress.recent).replace("\r\n", "\n");
+            seen.push((progress.elapsed, progress.written, recent));
+        })
+        .unwrap();
+    assert_eq!(outcome.end, End::Exited(0));
+    // Output shows while the child still runs, not only once it ends.
+    assert!(
+        seen.iter()
+            .any(|(_, _, recent)| recent.contains("tick 1\n") && !recent.contains("tick 10")),
+        "{seen:?}"
+    );
+    // Each report has something new and comes at least an interval after
+    // the one before, however fast the child writes.
+    for pair in seen.windows(2) {
+        assert!(pair[0].1 < pair[1].1, "{seen:?}");
+        assert!(pair[1].0 - pair[0].0 >= every, "{seen:?}");
+    }
+    let most = (outcome.elapsed.as_millis() / every.as_millis()) as usize + 1;
+    assert!(seen.len() <= most, "{} reports: {seen:?}", seen.len());
+    assert!(
+        seen.iter()
+            .all(|(_, _, recent)| recent.len() <= process::RECENT)
+    );
+    // The result is the whole output, as without a watcher.
+    let text = text(&outcome.output);
+    assert!(
+        text.contains("tick 1\n") && text.contains("tick 10\n"),
+        "{text}"
+    );
+    finish(runtime);
 }

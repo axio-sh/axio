@@ -21,9 +21,9 @@ Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. --model ID chooses the
-model for the session, as axio ask's flag does. Otherwise it shows this
-help.
+the turn, Ctrl+O opens the details of a finished call, and Ctrl+D or
+Ctrl+C twice exits. --model ID chooses the model for the session, as
+axio ask's flag does. Otherwise it shows this help.
 
 A draft that starts with / and a command name runs the command and is
 never sent to the model; / alone lists them, and the list filters as
