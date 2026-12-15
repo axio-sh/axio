@@ -481,7 +481,8 @@ impl State {
     }
 
     /// An error event or a failed response. A rate limit before any item
-    /// began left nothing in Core, so the request can be sent again;
+    /// began left nothing in Core, so the request can be sent again, and
+    /// an overflow of the context then can be sent once compacted;
     /// anything else is a failure. Only the error's code is read, never
     /// its message.
     fn fault(&self, data: &str) -> Error {
@@ -510,6 +511,7 @@ impl State {
             code.as_ref().map(|code| code.0.as_ref()),
         ) {
             (true, Some("rate_limit_exceeded")) => Error::Busy(Busy::RateLimit),
+            (true, Some("context_length_exceeded")) => Error::ContextLength,
             _ => Error::Failed,
         }
     }

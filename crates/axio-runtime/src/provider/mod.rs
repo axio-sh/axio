@@ -123,6 +123,9 @@ pub enum Failure {
     /// The stream reported a rate limit or an overload, in this class,
     /// before any of the reply arrived.
     Busy { class: Class },
+    /// The stream reported, before any of the reply arrived, that the
+    /// request is too long for the model.
+    ContextLength,
     /// The stream broke the protocol: unknown or out-of-order events,
     /// malformed frames or inconsistent snapshots.
     Protocol,
@@ -133,7 +136,9 @@ pub enum Failure {
 }
 
 /// What an error status means for the caller, from the status and the
-/// error's structured code. The message text is never read.
+/// error's structured code or type. The message is read only when no
+/// structured field says more, and then only to recognise a request too
+/// long for the model.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Class {
@@ -192,10 +197,28 @@ impl fmt::Display for Failure {
                 class: Class::RateLimit,
             } => f.write_str("the stream reported a rate limit"),
             Failure::Busy { .. } => f.write_str("the stream reported an overload"),
+            Failure::ContextLength => f.write_str("the request is too long for the model"),
             Failure::Protocol => f.write_str("the reply broke the stream protocol"),
             Failure::Limit => f.write_str("the reply passed a size limit"),
             Failure::Truncated => f.write_str("the reply ended early"),
         }
+    }
+}
+
+impl Failure {
+    /// Whether the provider refused the request, before any of the reply
+    /// arrived, as too long for the model: by its status and structured
+    /// fields, or by its message when no structured field says what
+    /// failed. Compacting the conversation may let it through.
+    pub fn is_context_length(self) -> bool {
+        matches!(
+            self,
+            Failure::ContextLength
+                | Failure::Status {
+                    class: Class::ContextLength,
+                    ..
+                }
+        )
     }
 }
 
@@ -503,8 +526,8 @@ fn open(
         let hint = response
             .header("retry-after")
             .and_then(|value| retry::retry_after(value, SystemTime::now()));
-        let (code, kind) = error_code(&mut response, &bridge);
-        let class = classify(status, code.as_deref(), kind.as_deref());
+        let error = error_fields(&mut response, &bridge);
+        let class = classify(status, &error);
         return Err(
             match bridge.fail(stream, Failure::Status { status, class }) {
                 Outcome::Failed(failure) => Outcome::Refused(failure, hint),
@@ -621,6 +644,7 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Busy(busy) => Failure::Busy {
             class: busy_class(busy),
         },
+        Wire::ContextLength => Failure::ContextLength,
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
         Wire::Input | Wire::Protocol => Failure::Protocol,
@@ -649,25 +673,40 @@ fn loopback(host: &str) -> bool {
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The error's structured code or type, from the start of the body. The
-/// body itself is dropped here.
-fn error_code(response: &mut Response, bridge: &Bridge) -> (Option<String>, Option<String>) {
+/// What an error response says about itself: its structured `code` and
+/// `type`, and whether its message names an overflow of the context.
+#[derive(Debug, Default)]
+struct Fields {
+    code: Option<String>,
+    kind: Option<String>,
+    /// Whether the message says the request is too long for the model.
+    /// The message itself is dropped once read.
+    overflow: bool,
+}
+
+/// The fields of an error body, from at most [`ERROR_LIMIT`] bytes of it.
+/// The error is under `error`, as every format Axio speaks puts it, or at
+/// the top level, as some compatible servers do. The body is dropped here.
+fn error_fields(response: &mut Response, bridge: &Bridge) -> Fields {
     #[derive(serde::Deserialize)]
     struct Body {
-        error: Detail,
+        error: Option<Detail>,
+        #[serde(flatten)]
+        top: Detail,
     }
     #[derive(serde::Deserialize)]
     struct Detail {
         // Some compatible servers send the status as a numeric code.
         code: Option<serde_json::Value>,
         #[serde(rename = "type")]
-        kind: Option<String>,
+        kind: Option<serde_json::Value>,
+        message: Option<serde_json::Value>,
     }
 
     let mut body = Vec::new();
     while body.len() < ERROR_LIMIT {
         let Ok(wake) = bridge.arm() else {
-            return (None, None);
+            return Fields::default();
         };
         let chunk = response.chunk();
         drop(wake);
@@ -675,12 +714,52 @@ fn error_code(response: &mut Response, bridge: &Bridge) -> (Option<String>, Opti
         let room = ERROR_LIMIT - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
-    let Ok(Body { error }) = serde_json::from_slice::<Body>(&body) else {
-        return (None, None);
+    let Ok(body) = serde_json::from_slice::<Body>(&body) else {
+        return Fields::default();
     };
-    let code = error.code.as_ref().and_then(serde_json::Value::as_str);
-    (code.map(str::to_owned), error.kind)
+    let detail = match body.error {
+        Some(error) => error,
+        None => body.top,
+    };
+    let text = |value: &Option<serde_json::Value>| {
+        value
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    Fields {
+        code: text(&detail.code),
+        kind: text(&detail.kind),
+        overflow: text(&detail.message).is_some_and(|message| overflow_message(&message)),
+    }
 }
+
+/// The codes and types that say the request is too long for the model:
+/// the OpenAI APIs' code, and a local server's type.
+const OVERFLOWS: [&str; 2] = ["context_length_exceeded", "exceed_context_size_error"];
+
+/// Phrases of the messages providers and compatible servers give for a
+/// request too long for the model, when no structured field says so:
+/// Anthropic's `prompt is too long`, and the context length, window or
+/// size that others name.
+const OVERFLOW_PHRASES: [&str; 4] = [
+    "prompt is too long",
+    "context length",
+    "context window",
+    "context size",
+];
+
+fn overflow_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    OVERFLOW_PHRASES
+        .iter()
+        .any(|phrase| message.contains(phrase))
+}
+
+/// Error types that say only that the request was refused, so its message
+/// may say why: the Messages and Responses type, and a compatible
+/// server's.
+const GENERIC: [&str; 2] = ["invalid_request_error", "BadRequestError"];
 
 /// Error types that blame the request itself in the formats Axio speaks:
 /// the Messages types, the Responses `type`, and the types compatible
@@ -696,18 +775,28 @@ const BLAMED: [&str; 6] = [
 
 /// The class of an error status, from the error's structured `code`, or
 /// its `type` when it has none. A server error whose code or type blames
-/// the request is an invalid request.
-fn classify(status: u16, code: Option<&str>, kind: Option<&str>) -> Class {
+/// the request is an invalid request. Only a request refused with status
+/// 400 or 413, no structured code and at most a [`GENERIC`] type is
+/// classed by its message, and then only as too long for the model: a
+/// structured field that says more always decides.
+fn classify(status: u16, fields: &Fields) -> Class {
+    let (code, kind) = (fields.code.as_deref(), fields.kind.as_deref());
     let named = code.or(kind);
     let blamed = [code, kind]
         .into_iter()
         .flatten()
         .any(|name| BLAMED.contains(&name));
+    let overflow = [code, kind]
+        .into_iter()
+        .flatten()
+        .any(|name| OVERFLOWS.contains(&name));
+    let generic = kind.is_none_or(|kind| GENERIC.contains(&kind));
     match (status, named) {
         (401 | 403, _) => Class::Authentication,
         (429, Some("insufficient_quota")) | (_, Some("billing_error")) => Class::Quota,
         (429, _) => Class::RateLimit,
-        (400..=599, Some("context_length_exceeded")) => Class::ContextLength,
+        (400..=599, _) if overflow => Class::ContextLength,
+        (400 | 413, _) if code.is_none() && generic && fields.overflow => Class::ContextLength,
         (400..=499, _) => Class::Invalid,
         (500..=599, _) if blamed => Class::Invalid,
         (503 | 529, _) => Class::Overloaded,

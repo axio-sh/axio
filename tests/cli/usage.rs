@@ -171,7 +171,7 @@ fn a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_to
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stderr),
-        "12 tokens in · 6 out · ~$0.0001 · session ~$0.0025\n"
+        "12 tokens in · 6 out · ~$0.0001 · session ~$0.0025 · context 18 of 2,000 tokens (0%)\n"
     );
 }
 
@@ -205,7 +205,8 @@ fn cache_writes_are_priced_and_shown_for_an_anthropic_model() {
     // which is $0.0036615 in all.
     assert_eq!(
         text(&output.stderr),
-        "1,250 tokens in (730 cached, 490 written) · 101 out · ~$0.0037\n"
+        "1,250 tokens in (730 cached, 490 written) · 101 out · ~$0.0037 · context 529 tokens \
+         (window unknown)\n"
     );
     let costs: Vec<Value> = session_records(&workspace, "usage")
         .iter()
@@ -252,7 +253,8 @@ fn a_model_without_prices_reports_usage_with_an_unknown_cost() {
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         assert_eq!(
             text(&output.stderr),
-            "12 tokens in · 6 out · cost unknown · session cost unknown\n"
+            "12 tokens in · 6 out · cost unknown · session cost unknown · context 18 tokens \
+             (window unknown)\n"
         );
     }
 }

@@ -577,6 +577,26 @@ class Check(Folder):
         self.assertIn("passed in 1 replies, counting 2 retried requests at their worst case. "
                       "Counted $0.0290.", out)
 
+    def test_a_request_sent_again_after_an_overflow_counts_its_summary_and_not_the_refusal(self):
+        # Refused as too long with status 400, the request was not billed;
+        # the summary request that compacted before it is sent again was.
+        overflow = retrying(400, True)
+        overflow["line"].update(reason="context_length", attempts=2)
+        steps = [STARTED,
+                 {"line": {"type": "compaction.started", "step": 1, "automatic": True,
+                           "trigger": "overflow", "tokens": 9000, "threshold": None}},
+                 {"line": {"type": "step.usage", "step": 1, "purpose": "compaction",
+                           "usage": None, "cost": {"usd": 0.001, "source": "estimate"}}},
+                 {"line": {"type": "compaction.completed", "step": 1, "automatic": True,
+                           "trigger": "overflow", "outcome": "compacted"}},
+                 overflow, usage(1, 0.001), {"edit": True}, result()]
+        code, out, err = self.check("--provider", "openai", *FIXTURE, "--allowance", "1",
+                                    steps=steps)
+        self.assertEqual(code, 0, out + err)
+        [run] = self.runs()
+        self.assertEqual((run["outcome"], run["cost_usd"]), ("passed", Decimal("0.002")))
+        self.assertNotIn("retried", out)
+
     def test_a_retried_attempt_counts_toward_the_allowance(self):
         steps = [STARTED, usage(1, 0.004), retrying(None, True), {"sleep": 30}, usage(2, 0.001),
                  result()]
