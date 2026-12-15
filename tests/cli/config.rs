@@ -2,6 +2,7 @@
 //! whether the project's files apply, without values that could be
 //! secret.
 
+use axio_runtime::settings::{Shape, supported};
 use serde_json::Value;
 
 use super::settings::decide;
@@ -117,6 +118,65 @@ fn config_json_and_get_report_the_same_settings() {
     assert_eq!(deny["count"], 1);
     assert_eq!(deny["layers"][0], "user");
     assert!(deny.get("value").is_none(), "{deny}");
+}
+
+#[test]
+fn config_and_get_report_every_supported_setting_in_its_shape() {
+    let workspace = workspace();
+    let names: Vec<&str> = supported().map(|(name, _)| name).collect();
+    let (ok, out, error) = run(&workspace, &["config", "--json"]);
+    assert!(ok, "{error}");
+    let all = json(&out);
+    let settings = all["settings"].as_array().unwrap();
+    let listed: Vec<&str> = settings
+        .iter()
+        .map(|setting| setting["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, names);
+
+    let (ok, plain, error) = run(&workspace, &["config"]);
+    assert!(ok, "{error}");
+    let plain: Vec<&str> = plain.lines().collect();
+    for ((name, shape), setting) in supported().zip(settings) {
+        // A list is shown as a count with its layers, never its entries.
+        match shape {
+            Shape::Value => {
+                assert!(setting.get("value").is_some(), "{setting}");
+                assert!(setting.get("count").is_none(), "{setting}");
+            }
+            Shape::Rules | Shape::Endpoints | Shape::Thresholds => {
+                assert!(setting["count"].is_u64(), "{setting}");
+                assert!(setting["layers"].is_array(), "{setting}");
+                assert!(setting.get("value").is_none(), "{setting}");
+            }
+        }
+        let (ok, one, error) = run(&workspace, &["config", "get", name, "--json"]);
+        assert!(ok, "{name}: {error}");
+        assert_eq!(&json(&one), setting, "{name}");
+        let (ok, one, error) = run(&workspace, &["config", "get", name]);
+        assert!(ok, "{name}: {error}");
+        let one = one.trim_end();
+        assert!(one.starts_with(&format!("{name}: ")), "{one}");
+        assert_eq!(
+            plain.iter().filter(|line| **line == one).count(),
+            1,
+            "{name}"
+        );
+    }
+    let counts: Vec<(&str, u64)> = settings
+        .iter()
+        .filter_map(|setting| Some((setting["key"].as_str()?, setting["count"].as_u64()?)))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("endpoints", 1),
+            ("permissions.allow", 1),
+            ("permissions.ask", 0),
+            ("permissions.deny", 1),
+            ("compaction.thresholds", 1),
+        ]
+    );
 }
 
 #[test]
