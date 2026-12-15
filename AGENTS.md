@@ -51,9 +51,9 @@ for ownership and interruption limits. CLI tests are in `tests/cli.rs`.
   A branch that conflicts with `main` gets no CI run.
 - Agents push their finished branch, which starts no CI, and do not
   open the PR. The lead or owner reviews the branch and opens it.
-- Only the owner adds or removes `size-approved` and
-  `allocations-approved`. Either label judges the saved measurements
-  again on Linux without rebuilding, so it needs no push or full rerun.
+- Linux and Windows are required for code changes. Investigate macOS
+  failures even while that PR check is advisory. Release rehearsal needs
+  all three platforms. Performance reports run nightly and on demand.
 - The orchestrator reviews and integrates related changes on one branch,
   runs `just check` on the combined result and owns the PR and final
   handoff. Share the PR link when open. Use one PR per outcome, even

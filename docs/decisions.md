@@ -16,7 +16,7 @@ evidence behind them.
 | 1 | [Foundation dependencies and size budget](#1--foundation-dependencies-and-size-budget) | Decided | Transport, pull request 5 |
 | 2 | [First provider and live testing](#2--first-provider-and-live-testing) | Decided. [Decision 18](#18--live-check-budget) sets the cap and allows local runs only | Pull request 7 |
 | 3 | [Reuse from the earlier codebase](#3--reuse-from-the-earlier-codebase) | Decided | Stages 04–06 |
-| 4 | [Verification weight](#4--verification-weight) | Decided. [Decision 22](#22--documentation-only-pull-requests) narrows it for documentation-only pull requests | Every pull request |
+| 4 | [Verification weight](#4--verification-weight) | See [decision 27](#27--pull-request-and-release-checks) | Every pull request |
 | 5 | [Performance targets](#5--performance-targets) | Decided | Every stage |
 | 6 | [Default approval mode](#6--default-approval-mode) | Decided. Mode names are still working names | Stages 04 and 05 |
 | 7 | [Command names](#7--command-names) | Decided | Stage 03 |
@@ -34,11 +34,12 @@ evidence behind them.
 | 19 | [Local model servers](#19--local-model-servers) | Decided | Stage 08 local servers |
 | 20 | [Implementation and acceptance](#20--implementation-and-acceptance) | Decided | Every stage |
 | 21 | [Project settings trust](#21--project-settings-trust) | Decided | Pull request 18, Stage 09 |
-| 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided. [Decision 24](#24--equivalent-runs-on-main) lets pushes to `main` reuse full platform evidence | Documentation pull requests |
-| 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
-| 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | Decided | Faster pushes to `main` |
+| 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | See [decision 27](#27--pull-request-and-release-checks) | Documentation pull requests |
+| 23 | [Resume timing schedule](#23--resume-timing-schedule) | See [decision 27](#27--pull-request-and-release-checks) | Faster pushes to `main` |
+| 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | See [decision 27](#27--pull-request-and-release-checks) | Faster pushes to `main` |
 | 25 | [Content search backend](#25--content-search-backend) | Decided | Content search (TOOL-012) |
-| 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | Decided | macOS results without a re-run by hand |
+| 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | See [decision 27](#27--pull-request-and-release-checks) | macOS results without a re-run by hand |
+| 27 | [Pull request and release checks](#27--pull-request-and-release-checks) | Decided | CI and release rehearsal |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -412,3 +413,18 @@ Recorded 15 December 2026.
 - **Roll back.** Remove the workflow if it ever re-runs a job that did start, acts on attempt 2 or later, needs a broader permission or a checkout of untrusted code, or if a re-run loop appears.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) describes the re-run, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) and [OPS-002](capabilities/operations.md#ops-002--guards-on-ci-configuration) record it.
+
+## 27 · Pull request and release checks
+
+**Decision, 16 December 2026.** This supersedes the scheduling and
+merge rules in decisions 4, 22, 23, 24 and 26. Hosted macOS runner
+shortages have delayed otherwise ready changes. Require Linux and
+Windows for pull requests and keep macOS visible and advisory until
+runner availability improves. Aim for required checks under five
+minutes. Documentation alone needs one Linux verification.
+
+Run full CI nightly and on demand. Drop push builds, saved evidence,
+automatic retries and label approvals. Report size and allocations
+nightly and on demand. Revisit blocking thresholds before v1. Keep
+the existing size budget and dependency approvals. Require all three
+platforms in release rehearsal on the exact candidate commit.

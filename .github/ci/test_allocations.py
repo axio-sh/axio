@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 
 from allocations import (
-    compare, judge, needs_approval, order, overlay, parse, printed, processes, render,
-    repeated, verdict,
+    compare, large_increase, order, overlay, parse, printed, processes, render,
+    repeated, growth_notes,
 )
 
 OUTPUT = """
@@ -122,75 +122,39 @@ class AllocationTests(unittest.TestCase):
                          dict(base=100, head=110, delta=10, percent=10.0))
         self.assertEqual(change["bytes"]["percent"], -25.0)
 
-    def test_approval_above_5_percent(self):
-        self.assertFalse(needs_approval(row((100, 0), (105, 0))["allocations"]))
-        self.assertTrue(needs_approval(row((100, 0), (106, 0))["allocations"]))
-        self.assertFalse(needs_approval(row((100, 0), (90, 0))["allocations"]))
-        self.assertTrue(needs_approval(row((0, 0), (1, 0))["allocations"]))
-        self.assertFalse(needs_approval(row((0, 0), (0, 0))["allocations"]))
+    def test_flag_above_5_percent(self):
+        self.assertFalse(large_increase(row((100, 0), (105, 0))["allocations"]))
+        self.assertTrue(large_increase(row((100, 0), (106, 0))["allocations"]))
+        self.assertFalse(large_increase(row((100, 0), (90, 0))["allocations"]))
+        self.assertTrue(large_increase(row((0, 0), (1, 0))["allocations"]))
+        self.assertFalse(large_increase(row((0, 0), (0, 0))["allocations"]))
 
     def test_any_increase_is_flagged(self):
-        failures, notes = verdict([row((100, 1000), (101, 1000))], gated=True, approved=False)
-        self.assertEqual(failures, [])
+        notes = growth_notes([row((100, 1000), (101, 1000))])
         self.assertEqual(notes, ["`w` rose by +1 allocations (+1.00%)."])
-        failures, notes = verdict([row((100, 1000), (100, 1001))], gated=True, approved=False)
+        notes = growth_notes([row((100, 1000), (100, 1001))])
         self.assertEqual(notes, ["`w` rose by +1 bytes (+0.10%)."])
-        self.assertEqual(verdict([row((100, 1000), (90, 900))], True, False), ([], []))
+        self.assertEqual(growth_notes([row((100, 1000), (90, 900))]), [])
 
-    def test_a_large_increase_in_either_metric_fails_without_the_label(self):
-        for change in (((100, 1000), (106, 1000)), ((100, 1000), (100, 1060))):
-            failures, notes = verdict([row(*change)], gated=True, approved=False)
-            self.assertEqual(notes, [])
-            self.assertEqual(len(failures), 1)
-            self.assertIn("allocations-approved", failures[0])
-
-    def test_the_label_approves_but_still_flags(self):
-        failures, notes = verdict([row((100, 1000), (200, 2000))], gated=True, approved=True)
-        self.assertEqual(failures, [])
-        self.assertEqual(notes, [
-            "`w` rose by +100 allocations (+100.00%) and +1,000 bytes (+100.00%). "
-            "That is more than 5%. Approved by the `allocations-approved` label.",
-        ])
-
-    def test_pushes_and_dispatches_report_without_failing(self):
-        failures, notes = verdict([row((100, 1000), (200, 1000))], gated=False, approved=False)
-        self.assertEqual(failures, [])
-        self.assertIn("more than 5%", notes[0])
+    def test_large_growth_in_either_metric_is_reported(self):
+        for head in ((106, 1000), (100, 1060)):
+            self.assertIn("5%", growth_notes([row((100, 1000), head)])[0])
 
     def test_new_and_removed_workloads_are_noted_without_failing(self):
         rows = compare({"old": counts(1, 8)}, {"new": counts(5, 80)})
-        failures, notes = verdict(rows, gated=True, approved=False)
-        self.assertEqual(failures, [])
+        notes = growth_notes(rows)
         self.assertEqual(notes, [
             "`new` is a new workload with no base count.", "`old` is no longer measured.",
         ])
 
     def test_summary_shows_every_column(self):
-        text = render("Linux X64", [row((10, 1000), (11, 900))], [], [], ["Head `abc`."])
+        text = render("Linux X64", [row((10, 1000), (11, 900))], [], ["Head `abc`."])
         self.assertIn("### Allocation counts · Linux X64", text)
         self.assertIn("* Head `abc`.", text)
         self.assertIn("| `w` | 10 | 11 | +1 (+10.00%) | 1,000 | 900 | -100 (-10.00%) |", text)
         self.assertIn("No workload allocates more than its base.", text)
-        text = render("Linux X64", compare({}, {"w": counts(5, 50)}), ["x"], ["y"], [])
+        text = render("Linux X64", compare({}, {"w": counts(5, 50)}), ["y"], [])
         self.assertIn("| `w` | - | 5 | - | - | 50 | - |", text)
-        self.assertIn("**Failed:** x", text)
         self.assertIn("**Flagged:** y", text)
-        text = render("Linux X64", [row((0, 0), (1, 8))], [], [], [])
+        text = render("Linux X64", [row((0, 0), (1, 8))], [], [])
         self.assertIn("| `w` | 0 | 1 | +1 (-) | 0 | 8 | +8 (-) |", text)
-
-    def test_saved_counts_are_judged_with_labels_read_only_when_needed(self):
-        saved = dict(platform="macOS ARM64", details=[], head_counts={"w": counts(200, 1000)},
-                     base_counts={"w": counts(100, 1000)})
-        text, failures = judge(saved, gated=True, approved=lambda: False)
-        self.assertEqual(len(failures), 1)
-        self.assertIn("allocations-approved", failures[0])
-        text, failures = judge(saved, gated=True, approved=lambda: True)
-        self.assertEqual(failures, [])
-        self.assertIn("Approved by the `allocations-approved` label", text)
-
-        def unread():
-            raise AssertionError("labels read without need")
-
-        same = dict(saved, head_counts={"w": counts(100, 1000)})
-        self.assertEqual(judge(same, gated=True, approved=unread)[1], [])
-        self.assertEqual(judge(dict(saved, base_counts=None), True, unread)[1], [])

@@ -1,8 +1,4 @@
-"""Count allocations for fixed workloads at the head and against its base.
-
-This measures and saves the counts. `gate.py` judges them with the pull
-request's labels, so an approval label never needs a rebuild.
-"""
+"""Count allocations for fixed workloads at the head and against its base."""
 
 import os
 import re
@@ -14,10 +10,9 @@ from pathlib import Path
 from time import perf_counter
 
 from performance import checkout, command
-from size import number, percentage, report, save
+from size import comparison_base, number, percentage, report
 
-APPROVAL_LABEL = "allocations-approved"
-APPROVAL_PERCENT = 5
+REPORT_PERCENT = 5
 METRICS = ("allocations", "bytes")
 TARGET = "allocations"
 # The base runs the head's copies of these, so both revisions run one workload.
@@ -120,10 +115,10 @@ def compare(base, head):
     return rows
 
 
-def needs_approval(change):
+def large_increase(change):
     if change["delta"] is None or change["delta"] <= 0:
         return False
-    return change["base"] == 0 or change["delta"] * 100 > APPROVAL_PERCENT * change["base"]
+    return change["base"] == 0 or change["delta"] * 100 > REPORT_PERCENT * change["base"]
 
 
 def describe(change, metric):
@@ -133,9 +128,8 @@ def describe(change, metric):
     return text
 
 
-def verdict(rows, gated, approved):
-    """Flag every increase. Fail one above the threshold on an unapproved pull request."""
-    failures, notes = [], []
+def growth_notes(rows):
+    notes = []
     for row in rows:
         name = row["name"]
         if row["new"]:
@@ -150,22 +144,11 @@ def verdict(rows, gated, approved):
         message = f"`{name}` rose by " + " and ".join(
             describe(row[metric], metric) for metric in grew
         ) + "."
-        if not any(needs_approval(row[metric]) for metric in grew):
+        if not any(large_increase(row[metric]) for metric in grew):
             notes.append(message)
-        elif not gated:
-            notes.append(f"{message} That is more than {APPROVAL_PERCENT}%.")
-        elif approved:
-            notes.append(
-                f"{message} That is more than {APPROVAL_PERCENT}%. "
-                f"Approved by the `{APPROVAL_LABEL}` label."
-            )
         else:
-            failures.append(
-                f"{message} More than {APPROVAL_PERCENT}% needs owner approval. An owner "
-                f"approves it by adding the `{APPROVAL_LABEL}` label, which judges these "
-                "counts again without rebuilding."
-            )
-    return failures, notes
+            notes.append(f"{message} That is more than {REPORT_PERCENT}%.")
+    return notes
 
 
 def change_cell(change):
@@ -174,7 +157,7 @@ def change_cell(change):
     return f"{number(change['delta'], True)} ({percentage(change['percent'])})"
 
 
-def render(platform, rows, failures, notes, details):
+def render(platform, rows, notes, details):
     lines = [
         f"### Allocation counts · {platform}",
         "",
@@ -191,26 +174,10 @@ def render(platform, rows, failures, notes, details):
             cells += [number(change["base"]), number(change["head"]), change_cell(change)]
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
-    lines += [f"**Failed:** {message}" for message in failures]
     lines += [f"**Flagged:** {message}" for message in notes]
-    if not failures and not notes:
+    if not notes:
         lines.append("No workload allocates more than its base.")
     return "\n".join(lines) + "\n"
-
-
-def judge(record, gated, approved):
-    """Return the summary and failures for saved counts.
-
-    `approved` is called only when a change needs the label, so labels are
-    read at judgement time and only when they matter.
-    """
-    rows = compare(record["base_counts"] or {}, record["head_counts"])
-    failures, notes = [], []
-    if record["base_counts"] is not None:
-        failures, notes = verdict(rows, gated, False)
-        if failures and approved():
-            failures, notes = verdict(rows, gated, True)
-    return render(record["platform"], rows, failures, notes, record["details"]), failures
 
 
 def run(source, env):
@@ -224,7 +191,7 @@ def run(source, env):
 def measure_base(root, base, env, details):
     """Run the head's workloads in a worktree of the base. None if it cannot."""
     if base is None:
-        details.append("No parent commit, so there is no base to compare.")
+        details.append("No matching base commit, so there is no base to compare.")
         return None
     source = root / "base"
     # Cargo names workspace members' artifacts by relative path and judges
@@ -241,7 +208,7 @@ def measure_base(root, base, env, details):
         )
         print(f"::warning::Allocation count base run failed: {error}", file=sys.stderr)
         return None
-    details.append(f"Base `{base[:12]}`, the first parent, running the head's workloads.")
+    details.append(f"Base `{base[:12]}`, running the head's workloads.")
     return counts
 
 
@@ -254,10 +221,7 @@ def main():
     head = command("git", "rev-parse", "HEAD")
     toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))
     toolchain = toolchain["toolchain"]["channel"]
-    try:
-        base = command("git", "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}")
-    except RuntimeError:
-        base = None
+    base = comparison_base(env.get("GITHUB_EVENT_NAME"))
 
     cargo = dict(RUSTUP_TOOLCHAIN=toolchain)
     details = [
@@ -285,10 +249,9 @@ def main():
         base_counts = measure_base(Path(directory).resolve(), base, cargo, details)
 
     details.append(f"Measured in {perf_counter() - start:.0f} s.")
-    save(env, "allocations", dict(
-        platform=platform, details=details, head_counts=head_counts, base_counts=base_counts,
-    ))
-    print(f"Counted {len(head_counts)} workloads. The judging step reports them.")
+    rows = compare(base_counts or {}, head_counts)
+    notes = growth_notes(rows) if base_counts is not None else ["No base comparison available."]
+    report(env, render(platform, rows, notes, details))
 
 
 if __name__ == "__main__":

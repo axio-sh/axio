@@ -146,7 +146,7 @@ three commands above directly from the checkout.
 Local checks are fast feedback on one platform. GitHub Actions remains
 authoritative: it runs on Linux, macOS and Windows, checks privacy and
 catches leftover temporary files. CI runs for each pull request
-revision and each push to `main`, and `just pr` shows the latest
+revision and nightly on `main`, and `just pr` shows the latest
 checks. Uncommitted work has no hosted result. [Merging](#merging) lists
 what must pass.
 
@@ -194,92 +194,23 @@ name, the command and the failing result before the fix. The regression
 test stays in the final change. CI then runs once, on the finished
 change, so a PR needs no failing draft run.
 
-Verification is [tiered](docs/decisions.md#4--verification-weight).
-Routine CI runs for every change. The
-[size ledger](docs/performance.md#how-these-are-measured) and allocation
-counters run for every pull request that changes more than
-documentation. Give a reason in the PR for an
-executable that grows by more than 50 KB; growth above 5% fails until an
-owner adds the `size-approved` label. An allocation count or byte total
-that rises above 5% for any workload fails until an owner adds the
-`allocations-approved` label. Only the owner adds or removes these
-labels. Either change judges the sizes and counts that the latest full
-run saved for the PR's head commit again, without rebuilding: each
-platform's check reruns on Linux in about a minute, after any full run
-still measuring that platform finishes. The labels are read when the
-gates are judged, so one added during a full run counts too. Other
-labels start no job.
-Performance jobs run only when a measured path changes, and a full
-hosted record is made when a stage completes. Record new performance results as rows in the
-[ledger](docs/performance.md#ledger).
+Linux checks repository privacy and the CI scripts on every PR. For
+code changes, Linux also checks formatting and all three platforms run
+Clippy, workspace tests and offline script tests. The shared
+[verification script](.github/ci/verify.py) checks temporary files.
 
-The [Resume timing](.github/workflows/resume.yml) workflow times a
-1,000-turn resume on all three platforms and fails past the 50 ms
-target ([decision 23](docs/decisions.md#23--resume-timing-schedule)).
-It runs nightly against `main` and when started by hand. It also runs
-after a push to `main` that changes `axio-runtime` or a crate it links,
-any Cargo manifest, the lockfile, the toolchain, Cargo configuration or
-the timing itself, and on any doubt. A push it skips says why in the
-run's summary. Pull requests never time a resume, since wall time on
-shared runners is too noisy to gate them, and its jobs are not
-required checks.
+For documentation alone, [classification](.github/ci/changes.py)
+compares the PR merge commit against its first parent. Only regular
+Markdown outside code, test, build and fixture folders qualifies.
+Instruction files (`AGENTS.md`) always run full CI. Linux rechecks the
+diff and lists the files. Windows and macOS skip the build. Any doubt
+or empty diff selects full CI. Update the [public sources](docs/public-docs.md)
+when supported behaviour changes.
 
-A pull request that changes only documentation gets a shorter check
-([decision 22](docs/decisions.md#22--documentation-only-pull-requests)).
-A first job, `classify`, compares the PR's merge commit with its base
-in Git. Documentation means regular Markdown files, added, changed,
-deleted or renamed, outside any `.github`, `crates`, `src`, `tests`,
-`test`, `scripts`, `benches`, `examples` or fixture folder, and not
-named `AGENTS.md`, which Axio reads. When every changed file is
-documentation, each `check (…)` job runs on Linux under its usual name.
-It checks privacy, runs the CI scripts' tests and lists in its job
-summary the files and every step it skipped, with the reason. Anything
-else, including an empty diff or any doubt or error, runs full CI.
-`main` checks a documentation-only change in full once it merges, on
-the push or in the nightly run, which catches a change classified
-wrongly. A test in
-[test_changes.py](.github/ci/test_changes.py) fails if a Rust or Python
-source in a skipped step starts reading Markdown. The public guide
-checks run in the privacy step even for documentation-only changes.
-Update [the public sources](docs/public-docs.md) with supported behaviour. An approval label on a
-documentation-only PR repeats these checks, since nothing was measured
-for it to approve.
-
-A push to `main` reuses full platform evidence instead of rebuilding
-when Git and the Actions API show that its tree already passed full CI
-([decision 24](docs/decisions.md#24--equivalent-runs-on-main)). The
-`classify` job looks for the last full run of the pull request that
-merged as the commit, or of an earlier commit on `main` with a
-byte-identical tree. A push whose every change since the nearest earlier
-commit with such a run is documentation, by the rules above, reuses that
-commit's run instead. Its summary says so and never calls it evidence
-for the push's own tree, and a later push compares with that commit, not
-with the push. Only a run of this repository's `ci.yml` whose three
-`check (…)` jobs ran in full on their own hosted runners and passed
-every step counts. Documentation-only checks, approval-label
-rejudgements and runs that reused evidence never do, and a push that
-changes anything under `.github/` never reuses. Each `check (…)` job
-still starts on its own platform and skips the build and tests only if
-its runner image is the one the evidence recorded. Linux still checks
-privacy and the CI scripts. Any doubt or error runs full CI, and each
-run's summary says which case applied and why. A nightly run verifies
-`main`'s head in full unless the head has a full run of its own.
-[evidence.py](.github/ci/evidence.py) holds the rules, and its tests
-cover them.
-
-A job that no hosted runner acquires, as happens while GitHub's macOS
-runners are short of capacity, fails its run without running a step.
-The [Re-run unacquired jobs](.github/workflows/rerun.yml) workflow
-re-runs such jobs once
-([decision 26](docs/decisions.md#26--re-runs-after-runner-shortages)):
-only for the first attempt of a failed CI or Resume timing run, only
-when every job that did not pass has no runner, no steps and GitHub's
-annotation that no runner acquired it, and, for CI, only while the run
-still has its pull request's or `main`'s head. A job that started, a
-later attempt, a run started by hand or any doubt re-runs nothing, and
-the workflow's summary says why. If no runner acquires the re-run job
-either, re-run it by hand. [rerun.py](.github/ci/rerun.py) holds the
-rules, and its tests cover them.
+Full CI runs nightly on `main` and on demand. [Performance reports](.github/workflows/resume.yml)
+run separately on the same schedule or by hand. Review size and
+allocation growth and record measurements in the [ledger](docs/performance.md#ledger).
+See [decision 27](docs/decisions.md#27--pull-request-and-release-checks).
 
 Live provider runs are [live checks](#live-checks): a maintainer starts
 them by hand from their own terminal, within the owner's monthly
@@ -348,17 +279,14 @@ to authentication, data access, workflow permissions or publishing.
 
 1. Check the final diff and resolve blocking feedback. Confirm the branch
    still integrates with the current base.
-2. Verify successful Linux, macOS and Windows jobs for the latest PR
-   revision. For a documentation-only PR all three run on Linux, and
-   their summaries list what they skipped. Jobs that no runner acquired
-   on the first attempt are re-run once automatically. Rerun other
-   interrupted jobs and investigate failures. A missing result needs
-   verification.
-3. Squash with the reviewed PR title. Check the resulting commit on
-   `main` and its hosted results before removing the temporary branch.
+2. Verify Linux and Windows on the latest PR revision. For documentation
+   alone, verify the Linux summary and the intentional Windows skip.
+   Investigate failures on any platform. A delayed macOS runner does
+   not hold up a merge. Rerun interrupted required jobs manually.
+3. Squash with the reviewed title. Confirm the resulting tree on
+   `main` before removing the temporary branch.
 
-A ruleset on `main` enforces part of this: every change arrives through
-a pull request, needs successful Linux, macOS and Windows checks and
-merges by squash, and force-pushes and deletion are refused. Maintainers
-check the rest by hand. Dependency updates follow the same process.
+The `main` ruleset requires a pull request, Linux and Windows checks
+and squash merging. It refuses force pushes and deletion. Release
+rehearsal requires all three platforms on the candidate revision.
 Merging does not publish a release.

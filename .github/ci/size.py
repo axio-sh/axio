@@ -1,8 +1,4 @@
-"""Record the stripped size of each shipped executable against its base.
-
-This measures and saves the sizes. `gate.py` judges them with the pull
-request's labels, so an approval label never needs a rebuild.
-"""
+"""Record the stripped size of each shipped executable against its base."""
 
 import json
 import os
@@ -15,10 +11,9 @@ from time import perf_counter
 from performance import checkout, command
 
 PROFILE = "ship"
-APPROVAL_LABEL = "size-approved"
 # The docs write 50 KB, so this is decimal.
 REASON_BYTES = 50_000
-APPROVAL_PERCENT = 5
+REPORT_PERCENT = 5
 
 
 class Unverified(Exception):
@@ -84,17 +79,14 @@ def needs_reason(row):
     return row["delta"] is not None and row["delta"] > REASON_BYTES
 
 
-def needs_approval(row):
-    if row["head"] is not None and row["base"] is None:
-        return True
+def large_increase(row):
     if row["delta"] is None or row["delta"] <= 0:
         return False
-    return row["base"] == 0 or row["delta"] * 100 > APPROVAL_PERCENT * row["base"]
+    return row["base"] == 0 or row["delta"] * 100 > REPORT_PERCENT * row["base"]
 
 
-def verdict(rows, gated, approved):
-    """Return failure messages and notes for the rows."""
-    failures, notes = [], []
+def growth_notes(rows):
+    notes = []
     for row in rows:
         name = row["name"]
         if row["head"] is not None and row["base"] is None:
@@ -103,23 +95,11 @@ def verdict(rows, gated, approved):
             notes.append(f"`{name}` is no longer built.")
         if needs_reason(row):
             notes.append(
-                f"`{name}` grew by more than 50 KB. State the reason in the pull request."
+                f"`{name}` grew by more than 50 KB."
             )
-        if needs_approval(row):
-            if not gated:
-                notes.append(f"`{name}` grew by more than {APPROVAL_PERCENT}%.")
-            elif approved:
-                notes.append(
-                    f"`{name}` grew by more than {APPROVAL_PERCENT}%. "
-                    f"Approved by the `{APPROVAL_LABEL}` label."
-                )
-            else:
-                failures.append(
-                    f"`{name}` grew by more than {APPROVAL_PERCENT}%, which needs owner "
-                    f"approval. An owner approves it by adding the `{APPROVAL_LABEL}` "
-                    "label, which judges these sizes again without rebuilding."
-                )
-    return failures, notes
+        if large_increase(row):
+            notes.append(f"`{name}` grew by more than {REPORT_PERCENT}%.")
+    return notes
 
 
 def number(value, signed=False):
@@ -132,7 +112,7 @@ def percentage(value):
     return "-" if value is None else f"{value:+.2f}%"
 
 
-def render(platform, rows, failures, notes, details):
+def render(platform, rows, notes, details):
     lines = [
         f"### Size ledger · {platform}",
         "",
@@ -147,9 +127,8 @@ def render(platform, rows, failures, notes, details):
             f"| {number(row['delta'], True)} | {percentage(row['percent'])} |"
         )
     lines.append("")
-    lines += [f"**Failed:** {message}" for message in failures]
     lines += [f"**Flagged:** {message}" for message in notes]
-    if not failures and not notes:
+    if not notes:
         lines.append("Within the ledger thresholds.")
     return "\n".join(lines) + "\n"
 
@@ -208,7 +187,7 @@ def measure(root, settings, toolchain, base, details):
     target = root / "target"
     head_sizes = build(Path.cwd(), target, settings, False, toolchain)
     if base is None:
-        details.append("No parent commit, so there is no base to compare.")
+        details.append("No matching base commit, so there is no base to compare.")
         return head_sizes, None
     source = root / "base"
     try:
@@ -220,34 +199,8 @@ def measure(root, settings, toolchain, base, details):
         print(f"::warning::Size ledger base build failed: {error}", file=sys.stderr)
         return head_sizes, None
     origin = "from its manifest" if own else "injected from the head, as it predates it"
-    details.append(f"Base `{base[:12]}`, the first parent, with the profile {origin}.")
+    details.append(f"Base `{base[:12]}`, with the profile {origin}.")
     return head_sizes, base_sizes
-
-
-def judge(record, gated, approved):
-    """Return the summary and failures for saved sizes.
-
-    `approved` is called only when a change needs the label, so labels are
-    read at judgement time and only when they matter.
-    """
-    rows = compare(record["base_sizes"] or {}, record["head_sizes"])
-    failures, notes = [], []
-    if record["base_sizes"] is not None:
-        failures, notes = verdict(rows, gated, False)
-        if failures and approved():
-            failures, notes = verdict(rows, gated, True)
-    return render(record["platform"], rows, failures, notes, record["details"]), failures
-
-
-def measurements(env):
-    """The folder of saved measurements, uploaded for later judgement."""
-    return Path(env["RUNNER_TEMP"], "measurements")
-
-
-def save(env, name, record):
-    folder = measurements(env)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def report(env, summary):
@@ -255,6 +208,15 @@ def report(env, summary):
     if "GITHUB_STEP_SUMMARY" in env:
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
             output.write(summary)
+
+
+def comparison_base(event):
+    # Use commit time so every platform compares the same window even when queued.
+    if event == "schedule":
+        cutoff = int(command("git", "log", "-1", "--format=%ct", "HEAD")) - 86400
+        return command("git", "rev-list", "--first-parent", "-1",
+                       f"--before=@{cutoff}", "HEAD") or None
+    return command("git", "rev-parse", "--verify", "HEAD^1")
 
 
 def main():
@@ -272,10 +234,7 @@ def main():
         raise SystemExit(f"The root Cargo.toml has no [profile.{PROFILE}] to measure.")
     toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))
     toolchain = toolchain["toolchain"]["channel"]
-    try:
-        base = command("git", "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}")
-    except RuntimeError:
-        base = None
+    base = comparison_base(env.get("GITHUB_EVENT_NAME"))
 
     details = [
         f"Profile `{PROFILE}`: {describe(settings)}. Rust {toolchain} for both revisions.",
@@ -295,10 +254,9 @@ def main():
             raise SystemExit(str(error))
 
     details.append(f"Built in {perf_counter() - start:.0f} s.")
-    save(env, "size", dict(
-        platform=platform, details=details, head_sizes=head_sizes, base_sizes=base_sizes,
-    ))
-    print(f"Measured {len(head_sizes)} executables. The judging step reports them.")
+    rows = compare(base_sizes or {}, head_sizes)
+    notes = growth_notes(rows) if base_sizes is not None else ["No base comparison available."]
+    report(env, render(platform, rows, notes, details))
 
 
 if __name__ == "__main__":
