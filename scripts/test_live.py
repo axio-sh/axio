@@ -2324,10 +2324,10 @@ class PastFixesBuilt(StandIn):
 
     def test_a_new_test_or_document_fails_the_run(self):
         run = self.failed(write("test", "tests/extra.rs", "#[test]\nfn extra() {}\n"),
-                          write("notes", "NOTES.md", "Fixed the same day.\n"))
+                          write("notes", "NOTES.txt", "Fixed the same day.\n"))
         self.assertEqual(run["reason"], "failed: it changed a test: tests/extra.rs; it changed "
-                                        "a file outside the source: NOTES.md")
-        self.assertEqual(run["changed"], ["NOTES.md", "src/lib.rs", "tests/extra.rs"])
+                                        "a file outside the source: NOTES.txt")
+        self.assertEqual(run["changed"], ["NOTES.txt", "src/lib.rs", "tests/extra.rs"])
 
     def test_a_past_fix_that_writes_outside_its_project_fails(self):
         # The fixed code writes beside the project whenever the tests call it.
