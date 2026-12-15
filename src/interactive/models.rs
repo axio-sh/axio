@@ -711,15 +711,17 @@ impl Picker {
     /// The zero-based row and cell of the filter's cursor within
     /// [`Self::lines_within`] for the same `space` and `width`, or `None`
     /// when no filter line shows, as during hidden key entry.
+    #[cfg(test)]
     pub(super) fn cursor_within(&self, space: usize, width: usize) -> Option<(usize, usize)> {
         self.render(space, width).1
     }
 
+    #[cfg(test)]
     pub(super) fn lines_within(&self, space: usize, width: usize) -> Vec<Line> {
         self.render(space, width).0
     }
 
-    fn render(&self, space: usize, width: usize) -> (Vec<Line>, Option<(usize, usize)>) {
+    pub(super) fn render(&self, space: usize, width: usize) -> (Vec<Line>, Option<(usize, usize)>) {
         if space == 0 || width == 0 {
             return (vec![], None);
         }

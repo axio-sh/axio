@@ -2725,12 +2725,18 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
+        let mut focus_cursor = None;
         if self.branching {
             above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
         } else if let Some(Picker::Models(picker)) = &self.picker {
             let space =
                 half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
-            above.extend(picker.lines_within(space, cols));
+            let (lines, cursor) = picker.render(space, cols);
+            focus_cursor = cursor.map(|(row, column)| Cursor {
+                row: above.len() + row,
+                column,
+            });
+            above.extend(lines);
         } else if let Some(Picker::Undo(conflict)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
             above.extend(conflict.rows(space));
@@ -2974,10 +2980,14 @@ impl Session {
         let rows: Vec<&[Span]> = footer.iter().map(Vec::as_slice).collect();
         self.inline.set_footer(&rows);
         let cursor = view.cursor();
-        self.inline.set_cursor(show_editor.then_some(Cursor {
-            row: offset + cursor.row,
-            column: cursor.column,
-        }));
+        self.inline.set_cursor(if focused {
+            focus_cursor
+        } else {
+            Some(Cursor {
+                row: offset + cursor.row,
+                column: cursor.column,
+            })
+        });
         self.draw_frame()
     }
 

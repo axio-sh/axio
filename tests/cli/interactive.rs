@@ -1762,7 +1762,13 @@ fn focused_reviews_and_pickers_replace_the_empty_composer() {
     });
     let screen = session.contents();
     assert!(screen.find("deepseek-v4.1-flash").unwrap() < screen.find("kimi-k3").unwrap());
-    session.type_until(b"flash", "Choose a model · flash");
+    session.type_until(b"flash", "Filter › flash");
+    let screen = session.screen.screen();
+    let (row, column) = screen.cursor_position();
+    let filter = screen.rows(0, COLS).nth(usize::from(row)).unwrap();
+    assert!(filter.starts_with("Filter › flash"), "{filter}");
+    assert_eq!(column, 14);
+    assert!(!screen.hide_cursor());
     session.shows("deepseek-v4.1-flash");
     session.type_until(b"\x1b", "Ask Axio");
     session.send(b"\x04");
