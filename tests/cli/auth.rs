@@ -457,3 +457,26 @@ mod terminal {
         assert!(!prompt.shown().contains(PROMPT));
     }
 }
+
+#[test]
+fn shared_cli_isolates_provider_credentials() {
+    let workspace = Workspace::new();
+    let command = super::axio_in(&workspace, &[]);
+    let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        env.get(std::ffi::OsStr::new(FIXTURE)),
+        Some(&Some("1".as_ref()))
+    );
+    assert_eq!(
+        env.get(std::ffi::OsStr::new("OPENCODE_GO_API_KEY")),
+        Some(&None)
+    );
+}
+
+#[test]
+fn non_ascii_keys_are_usage_errors() {
+    let workspace = Workspace::new();
+    let output = piped(&workspace, &["set", "openai", "--stdin"], "clé".as_bytes());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!text(&output.stderr).contains("clé"));
+}

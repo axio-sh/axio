@@ -246,6 +246,9 @@ fn axio_in(workspace: &Workspace, args: &[&str]) -> Command {
         .env_remove(KEY_VARIABLE)
         .env_remove(ANTHROPIC_ENDPOINT)
         .env_remove(ANTHROPIC_KEY_VARIABLE)
+        .env_remove("OPENCODE_GO_API_KEY")
+        // The file fixture is available only in debug builds.
+        .env("AXIO_DEV_AUTH_FIXTURE", "1")
         .env_remove(DEV_KEY)
         .env_remove(MODELS)
         .stdin(Stdio::null())

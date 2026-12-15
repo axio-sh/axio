@@ -25,18 +25,25 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- Save, list and remove provider keys with `axio auth`. OpenCode Go
+  joins OpenAI and Anthropic as a built-in provider. Environment keys
+  take precedence over saved keys
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
+
 - `axio models` lists the models `/model` offers, with their context
   windows, prices and reasoning levels where known and the variable a
   model's key still needs. Words after it narrow the list, and `--json`
   writes one object per model. `axio doctor` checks the folders,
   settings files, project trust, default model, its key and the
   endpoints, with a fix for each problem and `--json` output, and exits
-  1 when a check fails. Neither makes a request or prints a key.
+  1 when a check fails. Neither makes a request or prints a key
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
 - `axio sessions` lists the current folder's sessions, newest first,
   with `--search`, `--limit` and `--json`. `axio sessions export`
   writes a session as Markdown, chosen by id or `--latest`, to stdout
   or a new file with `--output`; `--full` adds tool inputs and outputs,
-  and credentials are redacted. Neither opens a connection.
+  and credentials are redacted. Neither opens a connection
+  ([#77](https://github.com/axio-sh/axio/pull/77)).
 
 - `axio -p` and `axio --print` run one task with the options of
   `axio ask`. Without a prompt argument, they read the whole pipe

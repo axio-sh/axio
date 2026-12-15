@@ -199,7 +199,7 @@ fn too_long() -> Failure {
 }
 
 /// The key in `bytes`, without surrounding whitespace, if it is one line
-/// of visible UTF-8 text.
+/// of visible ASCII text.
 fn checked(bytes: Vec<u8>) -> Result<String, Failure> {
     let key = String::from_utf8(bytes).map_err(|_| (2, "Expected a UTF-8 key."))?;
     let key = key.trim();
@@ -211,6 +211,9 @@ fn checked(bytes: Vec<u8>) -> Result<String, Failure> {
     }
     if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err((2, "A key is one line without spaces or control characters."));
+    }
+    if !key.is_ascii() {
+        return Err((2, "Expected a visible ASCII key."));
     }
     Ok(key.to_owned())
 }

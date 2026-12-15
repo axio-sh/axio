@@ -50,9 +50,9 @@ router is set out in
 | PRV-040 | Classifier and decision models |  | 14 | Deferred |
 | PRV-041 | API keys | ✓ | 07 | Partially implemented |
 | PRV-042 | Credentials from environment references or helper commands |  | 08 | Planned |
-| PRV-043 | Sign-in and sign-out | ✓ | 07 | Planned |
-| PRV-044 | Secure credential storage | ✓ | 07 | Planned |
-| PRV-045 | Credential source precedence |  | 08 | Planned |
+| PRV-043 | Sign-in and sign-out | ✓ | 07 | Partially implemented |
+| PRV-044 | Secure credential storage | ✓ | 07 | Partially implemented |
+| PRV-045 | Credential source precedence |  | 08 | Partially implemented |
 | PRV-046 | Safe token refresh | ✓ | 08 | Planned |
 | PRV-047 | Credential status |  | 08 | Planned |
 | PRV-048 | Ambient cloud credentials |  | 13 | Planned |
@@ -67,7 +67,7 @@ router is set out in
 | PRV-057 | Sign in with a xAI subscription |  | 13 | Research required |
 | PRV-058 | Sign in with a Moonshot AI subscription |  | 13 | Research required |
 | PRV-059 | Sign in with a Meta subscription |  | 13 | Research required |
-| PRV-060 | Coding-plan API keys |  | 13 | Planned |
+| PRV-060 | Coding-plan API keys |  | 13 | Partially implemented |
 | PRV-061 | Subscription usage limits |  | 13 | Planned |
 | PRV-062 | Retry without unsupported provider-hosted tools |  | 14 | Deferred |
 | PRV-063 | Usage-limit errors with reset times |  | 08 | Planned |
@@ -1016,14 +1016,10 @@ router is set out in
      directory afterwards.
   4. Keys never appear in logs, events or diagnostics.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Partially implemented: statement 2 holds
-  for OpenAI, whose key `axio ask` reads only from `OPENAI_API_KEY`, and
-  for Anthropic, whose key it reads only from `ANTHROPIC_API_KEY`, and
-  statement 4 holds for `axio ask`: a missing, unusable or rejected key
-  is reported without the key, and the key reaches only its provider's
-  header, never stdout, stderr, events, the session log or the other
-  provider. Saved keys and keys passed for one run (statements 1 and 3)
-  wait for PRV-044. Evidence: `tests/cli.rs`
+- **Stage.** 07 · **Status.** Partially implemented. OpenAI, Anthropic and
+  OpenCode Go accept environment and saved keys. One-run key input
+  remains open. See `tests/cli/auth.rs` and `tests/cli/setup.rs`.
+  Evidence: `tests/cli.rs`
   `ask_without_an_api_key_exits_2_before_reading_anything`,
   `ask_edits_a_file_through_the_responses_provider_under_its_rules`,
   `provider_errors_are_reported_in_one_line_with_exit_code_1`,
@@ -1075,7 +1071,7 @@ router is set out in
   4. Without a terminal, sign-in never prompts: it prints one line naming
      the setup command and exits with status 2.
 - **Verification.** Unit test; PTY script; scripted provider fixture
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. Device sign-in and revocation remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## PRV-044 · Secure credential storage
 
@@ -1094,7 +1090,7 @@ router is set out in
   3. Two processes saving credentials for different providers at once
      both persist.
 - **Verification.** Unit test; manual check
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 07 · **Status.** Partially implemented. `crates/axio-runtime/src/credentials.rs` tests file permissions, locking and native names. Native round trips and separate writer processes need platform checks. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## PRV-045 · Credential source precedence
 
@@ -1112,7 +1108,7 @@ router is set out in
   2. A failed token refresh fails the request instead of switching to
      another key.
 - **Verification.** Unit test
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 08 · **Status.** Partially implemented. `saved_keys_apply_only_to_the_matching_official_provider` in `tests/cli/setup.rs` covers environment precedence. Token refresh remains open. · **Docs.** [Configuration](../target-architecture.md#configuration)
 
 ## PRV-046 · Safe token refresh
 
@@ -1379,7 +1375,7 @@ router is set out in
   1. Each preset needs only a key to answer a scripted turn.
   2. Its model list comes from the vendor's list endpoint.
 - **Verification.** Scripted provider fixture
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 13 · **Status.** Partially implemented. OpenCode Go has a fixed endpoint and session header covered by `crates/axio-runtime/src/provider/tests/chat.rs`. Live model discovery remains open. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-061 · Subscription usage limits
 

@@ -19,7 +19,20 @@ file.
 | --- | --- | --- |
 | OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` |
 | Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` |
+| OpenCode Go | `opencode-go:kimi-k3` or `opencode-go:ID` | `OPENCODE_GO_API_KEY` |
 | An endpoint in your user settings | `NAME:ID` | Its `key_variable`, if any |
+
+Run `axio auth set opencode-go` to type a key with input hidden. Use
+`openai` or `anthropic` for the other built-in providers. For automation,
+`auth set PROVIDER --stdin` reads one line from a pipe. `axio auth list`
+shows sources and `axio auth remove PROVIDER` removes the local copy.
+A configured environment key takes precedence. Saving a key makes no
+request. Check setup offline with `axio doctor`.
+
+Keys are scoped to the data directory. Axio uses macOS Keychain,
+Windows Credential Manager or a private plaintext file on Linux.
+Commands running as your user can read that file. A system store error
+never switches to file storage. Custom endpoints use their own variables.
 
 An endpoint is a server that speaks the Chat Completions API, such as a
 gateway or a model server on your machine. Define it in

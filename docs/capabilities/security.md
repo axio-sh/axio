@@ -629,8 +629,9 @@ in the target architecture. The user-facing behaviour is in
   environment variables, private-key blocks and common key and token
   shapes; evidence: `a_full_export_shows_calls_with_credentials_redacted`
   in `tests/cli/sessions.rs` and `src/redact/tests.rs`. Logs and other
-  outputs do not use that matcher yet, and statement 3 waits for a
-  credential store ·
+  outputs do not use that matcher yet, and statement 3 is covered by
+  `session_output_omits_saved_keys_and_custom_endpoint_values` in
+  `tests/cli/sessions.rs` ·
   **Docs.** [Diagnostics](../target-architecture.md#diagnostics),
   [Responses provider](../architecture.md#responses-provider)
 

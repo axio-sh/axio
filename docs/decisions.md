@@ -49,6 +49,8 @@ without a further request for each crate:
   `process`, `sync` and `io-util` features;
 - `hyper` 1.x as an HTTP/1.1 client, with `http-body-util`;
 - `native-tls` with `tokio-native-tls` on macOS and Windows;
+- for saved API keys, the approved `security-framework` bindings on
+  macOS and the Credential Manager feature of `windows-sys` on Windows;
 - `serde` and `serde_json`, including derives in `axio-core` for
   protocol and storage types;
 - `sha2` for change-ledger content hashes;
