@@ -81,7 +81,7 @@ adds its entry under Unreleased.
   over. On a large window it keeps up to a quarter of the threshold
   verbatim, so one step of large reads is no longer all summarised. The
   summary request carries the model's newest reasoning whole, including
-  reasoning a Chat Completions model never sees again, and asks for the
+  reasoning the model may not see again, and asks for the
   files read with the code facts found, the planned edits and the next
   step ([#105](https://github.com/umbral-au/axio/pull/105)).
 
