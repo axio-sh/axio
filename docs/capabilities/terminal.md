@@ -1006,7 +1006,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   Ctrl+O lists the session's latest 32 finished call rows, newest
   first, and Enter writes the chosen row's details to the transcript:
   the call, any diff it applied and the result exactly as the model
-  received it, cut at 64 KiB. Statement 3 holds for those rows, not
+  received it, cut at 64 KiB. Starting or switching sessions clears
+  the detail list (`tests/cli/interactive/resume.rs`,
+  `activity_details_do_not_follow_the_user_into_a_new_session`).
+  Statement 3 holds for those rows, not
   for compactions, resumed history or model requests. The full-screen
   view that pages the session from disk (statement 1) is not built, so
   statement 2 does not apply yet; Esc closes the list and keeps the

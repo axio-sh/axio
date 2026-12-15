@@ -362,6 +362,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         indexing: false,
         index_generation: 0,
         index_cancel: None,
+        branching: false,
         pending_prompt: None,
         running_model: None,
         status: status::Status::default(),
@@ -653,6 +654,7 @@ struct Session {
     /// A prompt shown in the transcript that the session has not recorded
     /// yet. It is kept once the turn starts, or put back if the send is refused.
     pending_prompt: Option<String>,
+    branching: bool,
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
     status: status::Status,
@@ -770,6 +772,12 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                // Allow typing while the log is read, but never submit to an
+                // uncertain branch. Enter must follow the acknowledgement.
+                if self.branching && matches!(&event, Event::Key(key) if key.code == KeyCode::Enter)
+                {
+                    continue;
+                }
                 if matches!(&event, Event::Key(_) | Event::Paste(_))
                     && let Some(Picker::Models(picker)) = &mut self.picker
                     && picker.hidden()
@@ -1732,6 +1740,7 @@ impl Session {
         };
         self.status = status::Status::default();
         self.prompts.clear();
+        self.details.clear();
         self.approved = Arc::default();
         self.transcript.notice(Notice::Info, &said);
     }
@@ -1893,7 +1902,7 @@ impl Session {
 
     /// Opens the list of finished activity rows, newest first.
     fn open_details(&mut self) {
-        if self.picker.is_some() || self.approval.is_some() {
+        if self.branching || self.picker.is_some() || self.approval.is_some() {
             return;
         }
         if self.details.is_empty() {
@@ -1987,19 +1996,7 @@ impl Session {
                 self.picker = None;
                 self.control.close();
                 let index = count - 1 - row;
-                if self.send(Job::Branch(index)) {
-                    self.status.context = None;
-                    let text = self.prompts.split_off(index).swap_remove(0);
-                    let first = text.lines().next().unwrap_or("");
-                    self.transcript.notice(
-                        Notice::Info,
-                        &format!(
-                            "Branched before “{first}”. Revise it and press Enter; the earlier \
-                             branch stays in the session log."
-                        ),
-                    );
-                    self.control.editor_mut().set_text(&text);
-                }
+                self.branching = self.send(Job::Branch(index));
             }
             _ => {}
         }
@@ -2050,6 +2047,7 @@ impl Session {
             context: None,
             cost: spent.cost(),
         };
+        self.details.clear();
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -2270,6 +2268,31 @@ impl Session {
                     Outcome::Done
                 };
                 self.transcript.finish(id, outcome);
+            }
+            Update::Branch(result) => {
+                self.branching = false;
+                match result {
+                    Ok(index) => {
+                        self.status.context = None;
+                        let mut text = self.prompts.split_off(index).swap_remove(0);
+                        let first = text.lines().next().unwrap_or("");
+                        self.transcript.notice(
+                            Notice::Info,
+                            &format!(
+                                "Branched before “{first}”. Revise it and press Enter; the earlier \
+                                 branch stays in the session log."
+                            ),
+                        );
+                        let editor = self.control.editor_mut();
+                        if !editor.is_empty() {
+                            text.push_str(&editor.take());
+                        }
+                        editor.set_text(&text);
+                    }
+                    Err(message) => {
+                        self.transcript.notice(Notice::Failure, &message);
+                    }
+                }
             }
             Update::Failure(failure) => {
                 self.transcript.notice(Notice::Failure, &failure);
@@ -2542,7 +2565,9 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
-        if let Some(Picker::Models(picker)) = &self.picker {
+        if self.branching {
+            above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
+        } else if let Some(Picker::Models(picker)) = &self.picker {
             let space =
                 half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
             above.extend(picker.lines_within(space, cols));

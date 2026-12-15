@@ -114,6 +114,7 @@ pub(super) enum UndoUpdate {
 
 /// What the worker tells the interface.
 pub(super) enum Update {
+    Branch(Result<usize, String>),
     Meter(super::status::Status),
     /// Assistant text arrived; it starts a text block if none is open.
     Text(String),
@@ -318,10 +319,11 @@ impl Worker {
                     (outcome, failure, None)
                 }
                 Job::Branch(index) => {
-                    if let Err(error) = self.branch(index) {
-                        let failure = format!("Could not record the session: {error}.");
-                        self.tools.send(Update::Failure(failure));
-                    }
+                    let result = self
+                        .branch(index)
+                        .map(|()| index)
+                        .map_err(|error| format!("Could not record the session: {error}."));
+                    self.tools.send(Update::Branch(result));
                     continue;
                 }
                 Job::Reasoning(level) => {
@@ -606,7 +608,7 @@ impl Worker {
     /// that prompt no longer applies.
     fn branch(&mut self, index: usize) -> Result<(), axio_runtime::session::Error> {
         let Some(point) = self.branch.prompts.get(index).copied() else {
-            return Ok(());
+            return Err(axio_runtime::session::Error::NoRecord);
         };
         self.session.commit()?;
         let log = self.store.read(self.session.id())?;

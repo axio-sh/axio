@@ -533,7 +533,10 @@ Compaction content and the model's view of history are shared with
   hold. `/branch` lists the active branch's prompts, and branching at
   the second of three and sending an edit sends turn 1 and the edit
   only, with no file changed (`tests/cli/interactive/resume.rs`
-  `branching_sends_the_earlier_turns_and_the_revised_prompt`). A branch
+  `branching_sends_the_earlier_turns_and_the_revised_prompt`). The host
+  waits for the worker before changing history or accepting another
+  submission. A failed read preserves the original branch for retry
+  (`a_failed_branch_keeps_the_original_history_and_can_be_retried`). A branch
   that starts before a compaction is rebuilt from the full log, without
   the summary (`branching_before_a_compaction_rebuilds_the_conversation_from_the_log`;
   `crates/axio-runtime/src/session/tests/history.rs`

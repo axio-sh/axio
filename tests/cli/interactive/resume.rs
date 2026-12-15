@@ -763,3 +763,54 @@ fn a_full_list_without_older_sessions_keeps_the_heading_on_screen() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn a_failed_branch_keeps_the_original_history_and_can_be_retried() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "branch-retry.json",
+        r#"{"replies":[[{"text":"First reply.\n"}]]}"#,
+    );
+    let script = workspace.0.join("branch-retry.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Original draft\r", "First reply.");
+    session.idle();
+    let records = session_log(&workspace);
+    let id = records[0]["body"]["id"].as_str().unwrap();
+    let path = workspace.data().join(format!("sessions/{id}.jsonl"));
+    let moved = path.with_extension("moved");
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    // The worker must reread the log, even though its writer is still open.
+    fs::rename(&path, &moved).unwrap();
+    session.type_until(b"\r", "Could not record the session");
+    fs::rename(&moved, &path).unwrap();
+    let screen = session.contents();
+    assert!(!screen.contains("Branched before"), "{screen}");
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.type_until(b" revised", "› Original draft revised");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn activity_details_do_not_follow_the_user_into_a_new_session() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "a draft\n");
+    let script = json!({"replies": [
+        [{"tool_call": {"id": "read-1", "name": "read_file", "arguments": {"path": "notes.txt"}}}],
+        [{"text": "Looked at the notes.\n"}],
+    ]});
+    workspace.put("details.json", &script.to_string());
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("details.json")));
+    session.type_until(b"Look\r", "Looked at the notes.");
+    session.idle();
+    session.type_until(b"/new\r", "Started a new session.");
+    session.send(b"\x0f");
+    session.until("activity status", |s| {
+        s.contains("No activity has finished yet.") || s.contains("Enter shows its details")
+    });
+    assert!(session.contents().contains("No activity has finished yet."));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
