@@ -18,7 +18,8 @@
 //! | Idle with an empty draft | Nothing | Warn; a second press within 2 s exits |
 //!
 //! A second Esc within a second of stopping a tool stops the turn. Ctrl+D
-//! exits when the draft is empty, and Ctrl+Z suspends. While the host
+//! exits when the draft is empty, Ctrl+O asks for an activity row's
+//! details, keeping the draft, and Ctrl+Z suspends. While the host
 //! shows a menu beside the draft ([`Control::set_menu`]), Up, Down, Tab,
 //! Enter and Esc are the menu's, after any picker or prompt.
 //!
@@ -49,6 +50,7 @@ const ESC: Key = Key::plain(KeyCode::Escape);
 const CTRL_C: Key = Key::ctrl('c');
 const CTRL_D: Key = Key::ctrl('d');
 const CTRL_J: Key = Key::ctrl('j');
+const CTRL_O: Key = Key::ctrl('o');
 const CTRL_Z: Key = Key::ctrl('z');
 
 /// What the host is doing.
@@ -97,6 +99,8 @@ pub enum Command {
     Recall,
     /// Suspend, as Ctrl+Z asks.
     Suspend,
+    /// Ctrl+O: open the details of an activity row. The draft is kept.
+    Details,
 }
 
 /// What is open over the editor.
@@ -276,6 +280,8 @@ impl Control {
             } else if self.work == Work::Responding {
                 out.push(Command::StopTurn);
             }
+        } else if key == CTRL_O {
+            out.push(Command::Details);
         } else if key == CTRL_D && self.editor.is_empty() {
             out.push(Command::Exit);
         } else if key == ENTER && self.editor.backslash_newline() {

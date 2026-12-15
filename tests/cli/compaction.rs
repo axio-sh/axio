@@ -447,12 +447,13 @@ fn a_compaction_that_leaves_the_context_over_the_threshold_is_not_repeated() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let error = text(&output.stderr);
     let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines[0], "Read notes.txt", "{error}");
     assert!(
-        lines[0].starts_with("Compacted 3 items automatically · ~"),
+        lines[1].starts_with("Compacted 3 items automatically · ~"),
         "{error}"
     );
     assert_eq!(
-        lines[1],
+        lines[2],
         "The conversation is still over the threshold of 900 tokens, so Axio will not \
          compact it automatically again in this turn.",
         "{error}"
@@ -481,9 +482,10 @@ fn a_failed_compaction_still_sends_the_request_and_says_why() {
     assert_eq!(text(&output.stdout), "notes.txt now says two.");
     let error = text(&output.stderr);
     let lines: Vec<&str> = error.lines().collect();
-    assert_eq!(lines[0], "Did not compact the conversation", "{error}");
+    assert_eq!(lines[0], "Read notes.txt", "{error}");
+    assert_eq!(lines[1], "Did not compact the conversation", "{error}");
     assert_eq!(
-        lines[1],
+        lines[2],
         "The provider had a server error (status 501). Try again later. The request goes \
          ahead without compacting, and Axio will not compact automatically again in this turn.",
         "{error}"

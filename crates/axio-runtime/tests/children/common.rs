@@ -223,3 +223,22 @@ fn waiter() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Not a test: a child that writes `tick 1` to `tick 10` to standard
+/// output, one every 100 ms, and does nothing when run without a
+/// directory to record in.
+#[test]
+#[ignore = "a helper that other tests start as a child process"]
+fn ticker() {
+    use std::io::Write;
+    if std::env::var_os(PIDS).is_none() {
+        return;
+    }
+    // Written directly, since the test harness captures `println!`.
+    let mut out = std::io::stdout();
+    for tick in 1..=10 {
+        out.write_all(format!("tick {tick}\n").as_bytes()).unwrap();
+        out.flush().unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+}

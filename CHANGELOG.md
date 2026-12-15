@@ -223,6 +223,16 @@ names, such as `AXIO_DIR`, may change before the first release.
   models at a configured endpoint to show their sizes in `/model`
   and enable automatic compaction. Explicit `compaction.thresholds`
   still take precedence ([#71](https://github.com/axio-sh/axio/pull/71)).
+- A running command shows its latest five lines below its row and how
+  long it has run, such as `Running cargo test · 12 s`, and folds the
+  lines away when it succeeds. Searches count their seconds too.
+  Ctrl+O lists the session's finished call rows, newest first, and
+  Enter shows the chosen row's details: the command or file, any diff
+  it applied and the result the model received. Without `--json`,
+  `axio ask` reports each call on stderr in the same words, such as
+  `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
+  of a failed command's output below it. JSON events are unchanged
+  ([#74](https://github.com/axio-sh/axio/pull/74)).
 
 ### Removed
 

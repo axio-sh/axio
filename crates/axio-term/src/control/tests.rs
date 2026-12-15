@@ -330,3 +330,26 @@ fn a_menu_beside_the_draft_takes_only_its_keys() {
         [Command::PickerKey(ENTER)]
     );
 }
+
+#[test]
+fn ctrl_o_asks_for_details_unless_a_picker_or_prompt_is_open() {
+    let time = clock();
+    let mut control = Control::new();
+    let ctrl_o = Key::ctrl('o');
+    assert_eq!(key(&mut control, ctrl_o, time.at(0)), [Command::Details]);
+    typed(&mut control, "draft", time.at(0));
+    control.set_work(Work::Tool);
+    assert_eq!(key(&mut control, ctrl_o, time.at(0)), [Command::Details]);
+    assert_eq!(control.editor().text(), "draft");
+    control.open_picker();
+    assert_eq!(
+        key(&mut control, ctrl_o, time.at(0)),
+        [Command::PickerKey(ctrl_o)]
+    );
+    control.close();
+    control.open_prompt(time.at(0));
+    assert_eq!(
+        key(&mut control, ctrl_o, time.at(1_000)),
+        [Command::Answer(ctrl_o)]
+    );
+}

@@ -1192,6 +1192,14 @@ error as they arrive into one capture, and enforces a timeout of
 120 seconds unless the caller sets another. The capture keeps the
 first and last half of a byte cap and a line cap, so memory stays
 bounded however much a child writes, and never splits a character.
+`Runtime::watch_process` also shows its caller the latest output while
+the child runs: at most 4 KiB of what the capture kept, and how many
+bytes the child has written, on the caller's own thread and at most
+once an interval, only when the child has written more. The caller
+waits on the handoff with a deadline instead of without one, so how
+often it is told depends on the interval and never on how fast the
+child writes, and a slow caller delays only its next report. What it
+sees changes nothing about the outcome.
 
 - [Unix](../crates/axio-runtime/src/process/unix.rs): the child calls
   `setsid` before it executes, so it and everything it starts share a
@@ -1291,6 +1299,12 @@ output, with the number of lines and bytes cut from the middle and,
 when the host gives the tool the session's [saved output](#saved-output),
 the handle that reads all of it, or otherwise how to narrow the
 command. Any exit code but 0 makes a failed result.
+`Shell::run_watched` runs a call the same way and shows its host the
+command's latest lines while it runs, at most five and at most every
+200 ms, as a terminal would show them: a carriage return starts its
+line again, invalid UTF-8 is replaced, and a line or character cut off
+at the start of what was kept is left out. They are for people; the
+result the model receives is the same as without them.
 Commands get Axio's environment without its provider credentials
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
 by name, and with `AXIO=1`. The CLI also withholds `AXIO_DEV_KEY` and
@@ -1311,6 +1325,10 @@ down. They also check that a command holds no socket and that the
 watcher, found by the host's command line, exits once the command ends.
 The [shell tests](../crates/axio-runtime/tests/children/shell.rs)
 drive the tool through `Turn::run_steps` with Core's scripted provider.
+A helper of the test binary writes a line every 100 ms: watched through
+the door, its output arrives while it runs, each report at least an
+interval after the one before and within 4 KiB, and through the shell
+tool at most five lines show while the result keeps the whole output.
 Tests that start children run in their own binary: on Unix a child
 holds copies of the parent's open files until it runs its program, and
 a copy of a locked session log would make the session tests see the
@@ -1394,7 +1412,9 @@ for console modes on Windows, and on no other Axio package. The
 translates its events into a `Transcript`: the
 user's prompt, assistant text as it streams, activity rows, tool results
 and notices. Text is made terminal-safe as it arrives, so the transcript
-holds nothing untrusted.
+holds nothing untrusted. A running tool result's output can be replaced
+whole, as a command's latest lines are, since it is not committed until
+the result ends.
 
 **Scrollback first.** `Inline::draw` writes finished lines once, in
 transcript order, as logical lines with autowrap on, so the terminal
@@ -2212,6 +2232,30 @@ transcript whole before the approval opens. The project approval
 scope, typed reasons for a decline and the full-screen review are not
 built.
 
+**Running commands.** While a command runs, its row shows its latest
+lines below it, at most five, as the shell tool offers them every
+200 ms at most, and the time it has run once a second has passed, such
+as `Running cargo test · 12 s` or `· 1 min 5 s`. A search's row counts
+its seconds the same way. The interface rewrites a row only when its
+whole seconds change, so the time moves at most once a second. Only
+the latest lines cross from the worker, at most 4 KiB each time, so a
+command's output never piles up in the interface. When the command
+succeeds the lines fold away and the row says `Ran cargo test · done in
+4.2 s`; a failed or stopped command keeps the last five lines of its
+result below the row instead.
+
+**Details.** Ctrl+O, between turns or while one runs, lists the
+session's finished call rows, newest first. Arrows choose, Enter writes
+the chosen row's details to the transcript and Esc closes, keeping the
+draft. The details name the call: a command's full command line, or
+the tool and the file or search. Then come the rows of a diff it
+applied and the result exactly as the model received it, so a folded
+command's whole output, as far as its result kept it, can be read
+again. The interface keeps the latest 32 rows' details, each cut at
+64 KiB, so the list is bounded. An approval that opens closes the list.
+Earlier sessions' rows, a full-screen view and searching it are not
+built.
+
 **Session rules.** A command's approval also offers `Yes for this
 session`, by `s` or the arrows, when exact rules could let its line run:
 Core's `Rules::exact_rules` gives one exact allow rule for each simple
@@ -2331,7 +2375,9 @@ pseudo-terminal, with scripted replies, a private workspace and
 `AXIO_DIR` in a temporary folder. They type a prompt and read the
 answer, approve and decline an edit, show that a key in the guard
 window and a pasted `y` with Enter answer nothing, stop a running
-command with Esc and check that its child is gone, and exit with Ctrl+D
+command with Esc and check that its child is gone, watch a command show
+its last five lines and its seconds while it runs and fold them once it
+succeeds, open its details with Ctrl+O and Enter, and exit with Ctrl+D
 and Ctrl+C twice. [Permission tests](../tests/cli/interactive/permissions.rs)
 approve a command for the session and check that it runs again in that
 turn and the next without asking, that a chain with a denied command is
@@ -2553,7 +2599,15 @@ cannot ask, so it refuses those calls.
 **Output.** Without `--json`, assistant text streams to stdout as it
 arrives, each fragment written in full before the next, with a line
 break between messages. Reasoning and tool output
-are not shown. With `--json`, stdout carries only the event stream. In
+are not shown. Each call is reported on stderr in the interactive
+session's words: a command or search when it starts, such as `Running
+cargo test`, and every call when it ends, such as `Read notes.txt`,
+`Edited notes.txt +1 −1` or `Ran cargo test · done in 4.2 s`. A call
+that fails has its message, or a command the last five lines of its
+result, indented below. A refused call has only its refusal line. When
+stdout is a terminal, an answer line still open there ends first, so a
+row never runs into it. With `--json` nothing is added and stderr stays
+as before. With `--json`, stdout carries only the event stream. In
 both modes refusals and the final failure go to stderr, and a closed
 stdout ends the run quietly with exit code 1. Text bound for a terminal
 on stdout, and every stderr line, first passes through the interactive
@@ -2682,7 +2736,9 @@ line that Ctrl+C cut short is finished, never repeated.
 The [command tests](../tests/cli.rs) run the built executable in a
 private folder per test, with `AXIO_DIR` inside it, against the
 fixtures: a task that reads, edits, runs a command and summarises under
-rules that allow it, the same task refused by the defaults, chained and
+rules that allow it, with each call's row on stderr as text and none
+with `--json`, a failed read and command with the end of their output
+below their rows, the same task refused by the defaults, chained and
 denied commands, a read outside the workspace and a write into `.git`,
 the step limit, a closed stdout, a terminal on stdin, invalid variables
 and, on Unix, Ctrl+C during a command whose background child must be

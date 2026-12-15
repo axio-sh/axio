@@ -82,6 +82,25 @@ fn a_cut_never_splits_a_character() {
     assert_eq!(output.omitted_bytes(), 200 - 6);
 }
 
+#[test]
+fn the_latest_output_is_kept_across_the_start_and_the_end() {
+    let limits = Limits {
+        bytes: 8,
+        lines: 100,
+    };
+    let mut capture = Capture::new(limits);
+    let mut recent = Vec::new();
+    capture.push(b"ab");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (2, &b"ab"[..]));
+    capture.push(b"cdefgh");
+    capture.recent(3, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (8, &b"fgh"[..]));
+    capture.push(b"0123456789");
+    capture.recent(6, &mut recent);
+    assert_eq!((capture.written(), recent.as_slice()), (18, &b"6789"[..]));
+}
+
 /// A keeper that records what it is given.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<u8>>>);

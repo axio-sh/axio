@@ -33,6 +33,11 @@
 //!
 //! On Unix a descendant that starts a session or group of its own leaves
 //! the group and is not ended. Containment closes that gap later.
+//!
+//! [`Runtime::watch_process`] also shows the caller the latest output
+//! while the child runs, at most once an interval, on the caller's own
+//! thread, so how often it is told depends on the interval and not on
+//! how fast the child writes.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -77,6 +82,8 @@ const REAP: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 /// The most read from one pipe at a time.
 const READ: usize = 16 * 1024;
+/// The most output a [`Progress`] report holds.
+pub const RECENT: usize = 4 * 1024;
 
 /// What the child reads from standard input.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -237,6 +244,23 @@ pub struct Outcome {
     pub kept: Option<Kept>,
 }
 
+/// What a running child has written so far, as
+/// [`Runtime::watch_process`] reports it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Progress<'a> {
+    /// Since the call started the child.
+    pub elapsed: Duration,
+    /// Every byte the child has written so far, kept or not.
+    pub written: u64,
+    /// The latest output kept, at most [`RECENT`] bytes. It may begin
+    /// inside a line or a character.
+    pub recent: &'a [u8],
+}
+
+/// What [`Runtime::watch_process`] calls with each report.
+type Watcher<'w> = dyn FnMut(Progress<'_>) + 'w;
+
 #[derive(Debug)]
 pub enum StartError {
     /// The I/O thread has stopped.
@@ -271,7 +295,21 @@ impl Runtime {
     /// far and [`Cleanup::Pending`]; one cancelled before the child starts
     /// starts nothing.
     pub fn run_process(&self, spec: Spec, cancel: &Cancel) -> Result<Outcome, StartError> {
-        self.run_child(spec, None, cancel)
+        self.run_child(spec, None, cancel, None)
+    }
+
+    /// Runs a child as [`run_process`](Self::run_process) does, and calls
+    /// `watch` on this thread with the latest output whenever the child
+    /// has written more, at most once each `every`. Nothing it sees
+    /// changes the outcome.
+    pub fn watch_process(
+        &self,
+        spec: Spec,
+        cancel: &Cancel,
+        every: Duration,
+        watch: &mut dyn FnMut(Progress<'_>),
+    ) -> Result<Outcome, StartError> {
+        self.run_child(spec, None, cancel, Some((every, watch)))
     }
 
     /// Runs a child as [`Runtime::run_process`] does and, when its output
@@ -284,14 +322,15 @@ impl Runtime {
         keep: Box<dyn Keep>,
         cancel: &Cancel,
     ) -> Result<Outcome, StartError> {
-        self.run_child(spec, Some(keep), cancel)
+        self.run_child(spec, Some(keep), cancel, None)
     }
 
-    fn run_child(
+    pub(crate) fn run_child(
         &self,
         spec: Spec,
         keep: Option<Box<dyn Keep>>,
         cancel: &Cancel,
+        mut watch: Option<(Duration, &mut Watcher<'_>)>,
     ) -> Result<Outcome, StartError> {
         let started = Instant::now();
         let capture = match keep {
@@ -318,7 +357,40 @@ impl Runtime {
         };
         jobs.send(Work::Process(job))
             .map_err(|_| StartError::Closed)?;
-        match handoff.wait(cancel) {
+        let mut seen = 0;
+        let mut recent = Vec::new();
+        let mut next = None;
+        let waited = loop {
+            if let Some((every, _)) = &watch {
+                next = Some(next.unwrap_or(started) + *every);
+            }
+            if let Some(waited) = handoff.wait(cancel, next) {
+                break waited;
+            }
+            let Some((_, watch)) = &mut watch else {
+                continue;
+            };
+            let written = {
+                let capture = handoff.capture.lock().unwrap();
+                let written = capture.written();
+                if written > seen {
+                    capture.recent(RECENT, &mut recent);
+                }
+                written
+            };
+            if written > seen {
+                seen = written;
+                watch(Progress {
+                    elapsed: started.elapsed(),
+                    written,
+                    recent: &recent,
+                });
+                // The next report is an interval after this one, however
+                // long the watcher took.
+                next = Some(Instant::now());
+            }
+        };
+        match waited {
             Waited::Done(result) => {
                 let mut outcome = result.map_err(StartError::Os)?;
                 let keep = handoff.capture.lock().unwrap().take_keep();
@@ -392,20 +464,30 @@ impl Handoff {
     }
 
     /// Blocks until the result, cancellation or the I/O thread dropping
-    /// the job. A result already waiting wins over cancellation.
-    fn wait(&self, cancel: &Cancel) -> Waited {
+    /// the job, or returns `None` once `until` has passed. A result
+    /// already waiting wins over cancellation.
+    fn wait(&self, cancel: &Cancel, until: Option<Instant>) -> Option<Waited> {
         let mut slot = self.slot.lock().unwrap();
         loop {
             if let Some(result) = slot.result.take() {
-                return Waited::Done(result);
+                return Some(Waited::Done(result));
             }
             if cancel.is_cancelled() {
-                return Waited::Cancelled;
+                return Some(Waited::Cancelled);
             }
             if slot.gone {
-                return Waited::Gone;
+                return Some(Waited::Gone);
             }
-            slot = self.changed.wait(slot).unwrap();
+            slot = match until {
+                None => self.changed.wait(slot).unwrap(),
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    self.changed.wait_timeout(slot, left).unwrap().0
+                }
+            };
         }
     }
 
