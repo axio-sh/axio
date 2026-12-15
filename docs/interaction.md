@@ -138,21 +138,9 @@ editor, nothing is sent, and the closest known command is named. A first
 word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
-The built-in commands are:
-
-| Command | Does | While Axio works |
-| --- | --- | --- |
-| `/help` | Lists the commands | Runs |
-| `/model [ID]` | Opens the model picker, or chooses the model `ID` names | Waits |
-| `/new` | Starts a new session; the current one stays resumable | Waits |
-| `/compact [NOTE]` | Summarises older work, keeping what the note asks | Waits |
-| `/reasoning [LEVEL]` | Shows or changes the reasoning level | Waits |
-| `/resume` | Continues another session from this folder | Waits |
-| `/branch` | Goes back to before an earlier prompt | Waits |
-| `/permissions` | Lists the approval rules that apply | Runs |
-
-A command that waits stays in the editor with the reason, to send again
-when the turn ends.
+The [command reference](commands.txt) matches `/help`. During a turn,
+`/help` and `/permissions` run immediately. Other commands stay in the
+editor with a notice so you can submit them when the turn ends.
 
 **Choosing a model.** `/model` opens a picker of the models the model
 registry lists for the built-in providers and those your endpoints

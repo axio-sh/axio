@@ -91,17 +91,11 @@ fn help_lists_every_command_with_its_arguments_and_summary() {
     assert!(text.contains("/model [ID]"), "{text}");
 }
 
-/// The usage text and the interaction design name every command the
-/// registry has, so neither can fall behind it.
 #[test]
 fn the_usage_and_the_documentation_name_every_command() {
-    let documented = include_str!("../../../docs/interaction.md");
+    let documented = include_str!("../../../docs/commands.txt");
+    assert_eq!(documented, format!("{}\n", help()));
     for spec in &COMMANDS {
         assert!(crate::HELP.contains(spec.word), "usage lacks {}", spec.word);
-        assert!(
-            documented.contains(&format!("`{}", spec.word)),
-            "docs/interaction.md lacks {}",
-            spec.word
-        );
     }
 }

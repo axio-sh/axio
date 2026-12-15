@@ -699,8 +699,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `tests/cli/interactive/commands.rs`
   `unknown_commands_stay_local_and_name_the_closest` and
   `slash_opens_a_menu_that_filters_completes_and_runs_the_choice`).
-  Statement 3 holds for help, the usage text and the interaction design,
-  which a unit test checks against the registry
+  Statement 3 holds for help, the usage text and the
+  [command reference](../commands.txt), checked against the registry
   (`the_usage_and_the_documentation_name_every_command`); `/keys` and a
   generated reference are not built. Statement 1 is not measured. The
   list shows a description but no key or source, and user and project
