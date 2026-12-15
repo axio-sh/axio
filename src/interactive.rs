@@ -1091,6 +1091,10 @@ impl Session {
                 self.transcript.notice(Notice::Info, NO_MODEL);
             }
             Backend::Ready(model) => {
+                if let Log::Continue { spent, .. } = &model.log {
+                    self.usage_details = Some(crate::usage::details(None, spent, None));
+                    self.status.cost = spent.cost();
+                }
                 if let Some(notice) = View::of(&model.provider).notice() {
                     self.transcript.notice(Notice::Info, &notice);
                 }
@@ -2208,7 +2212,7 @@ impl Session {
             }
         };
         resumed(&mut self.transcript, &id, &branch, files.root());
-        self.usage_details = None;
+        self.usage_details = Some(crate::usage::details(None, &spent, None));
         self.status = status::Status {
             context: None,
             cost: spent.cost(),

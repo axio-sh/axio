@@ -1184,6 +1184,20 @@ fn the_turn_line_shows_context_use_against_the_window() {
     assert!(totals.contains("Session: 830 tokens in"), "{totals}");
     resumed.send(b"\x04");
     assert!(resumed.exit().success());
+    workspace.put("slow.json", r#"{"replies":[[{"pause_ms":20000}]]}"#);
+    let mut busy = Session::launch(
+        &workspace,
+        Some(&workspace.0.join("slow.json")),
+        &["--continue"],
+        &[],
+    );
+    busy.type_until(b"Wait\r", "Waiting for reply");
+    busy.type_until(b"/usage\r", "Usage");
+    let screen = busy.contents();
+    assert!(screen.contains("Session: 830 tokens in"), "{screen}");
+    busy.type_until(b"\x03", "Stopped.");
+    busy.send(b"\x04");
+    assert!(busy.exit().success());
     for _ in 0..2 {
         server.request();
         server.closed();
