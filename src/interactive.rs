@@ -155,6 +155,8 @@ struct Model {
     environment: Environment,
     /// The user's compaction threshold for the model, if any.
     threshold_setting: Option<u64>,
+    /// The most requests one turn may send.
+    max_steps: u32,
     log: Log,
 }
 
@@ -560,6 +562,7 @@ fn model(
     let limits = settings.limits();
     Model {
         threshold_setting: provider.threshold_setting(settings),
+        max_steps: settings.max_steps(),
         provider,
         store,
         found: context::load(files.root(), &start.places, limits),
@@ -1313,6 +1316,7 @@ impl Session {
                     model.environment = provider::environment(settings);
                     model.rules = Rules::new(settings.rules());
                     model.limits = settings.limits();
+                    model.max_steps = settings.max_steps();
                     model.found =
                         context::load(model.files.root(), &self.start.places, model.limits);
                     Backend::Ready(model)
@@ -2437,6 +2441,7 @@ impl Session {
             rules,
             environment,
             threshold_setting,
+            max_steps,
             log,
             ..
         } = model;
@@ -2508,6 +2513,7 @@ impl Session {
             instructions: context::instructions(&found, environment.as_deref()),
             spent,
             threshold_setting,
+            max_steps,
             context: None,
         };
         let thread = thread::Builder::new()

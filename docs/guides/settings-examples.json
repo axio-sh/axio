@@ -28,6 +28,18 @@
     "settings": {"permissions": {"allow": ["shell"]}}
   },
   {
+    "id": "longer-turns",
+    "layer": "user",
+    "valid": true,
+    "settings": {"turn": {"max_steps": 400}}
+  },
+  {
+    "id": "project-cannot-set-step-limit",
+    "layer": "project",
+    "valid": false,
+    "settings": {"turn": {"max_steps": 1000}}
+  },
+  {
     "id": "unknown-setting",
     "layer": "user",
     "valid": false,

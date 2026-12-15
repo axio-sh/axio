@@ -38,6 +38,7 @@ fn each_command_has_its_own_help() {
             "--reasoning LEVEL",
         ),
         (&["-p", "-h"], "Usage: axio ask", "A RULE names a tool"),
+        (&["ask", "-h"], "Usage: axio ask", "--max-steps N"),
         (&["auth", "--help"], "Usage: axio auth", "up to 4096 bytes"),
         (&["models", "--help"], "Usage: axio models", "WORDs keep"),
         (

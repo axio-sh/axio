@@ -925,26 +925,110 @@ fn the_run_is_recorded_as_a_session_in_the_data_folder() {
     assert_eq!(records.last().unwrap()["kind"], "commit");
 }
 
+/// A script whose every reply reads a file again, so a turn ends only at
+/// its step limit.
+fn looping(workspace: &Workspace, replies: usize) -> PathBuf {
+    workspace.put("work/notes.txt", "a draft\n");
+    let call = r#"[{"tool_call": {"id": "again", "name": "read_file", "arguments": {"path": "notes.txt"}}}]"#;
+    let replies = vec![call; replies].join(",");
+    workspace.put("loop.json", &format!(r#"{{"replies": [{replies}]}}"#));
+    workspace.0.join("loop.json")
+}
+
 #[test]
 fn reaching_the_step_limit_is_reported_and_fails() {
     let workspace = Workspace::new();
-    workspace.put("work/notes.txt", "a draft\n");
-    let call = r#"[{"tool_call": {"id": "again", "name": "read_file", "arguments": {"path": "notes.txt"}}}]"#;
-    let replies = vec![call; 60].join(",");
-    workspace.put("loop.json", &format!(r#"{{"replies": [{replies}]}}"#));
+    let script = looping(&workspace, 5);
     let output = ask(
         &workspace,
-        Some(&workspace.0.join("loop.json")),
-        &["--json", "Loop"],
+        Some(&script),
+        &["--json", "--max-steps", "3", "Loop"],
     );
     assert_eq!(output.status.code(), Some(1));
     let events = events(&output);
     let result = result(&events);
     assert_eq!(result["outcome"], "failed");
     assert_eq!(result["stop"], "step_limit");
-    assert_eq!(result["steps"], 50);
+    assert_eq!(result["steps"], 3);
+    assert_eq!(result["max_steps"], 3);
     assert_eq!(result["exit_code"], 1);
-    assert!(text(&output.stderr).contains("step limit"));
+    let message = "Reached the step limit of 3 requests; the last reply still called tools.";
+    assert_eq!(result["error"], message);
+    assert!(
+        text(&output.stderr).contains(message),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn a_turn_allows_200_requests_by_default() {
+    let workspace = Workspace::new();
+    let output = ask(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &["--json", "Say hello"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(result(&events(&output))["max_steps"], 200);
+}
+
+#[test]
+fn the_step_limit_comes_from_settings_and_the_flag_overrides_it() {
+    let workspace = Workspace::new();
+    let script = looping(&workspace, 6);
+    workspace.put("data/user-settings.json", r#"{"turn": {"max_steps": 4}}"#);
+    let output = ask(&workspace, Some(&script), &["--json", "Loop"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let found = events(&output);
+    assert_eq!(result(&found)["steps"], 4);
+    assert_eq!(result(&found)["max_steps"], 4);
+    assert!(text(&output.stderr).contains("step limit of 4 requests"));
+
+    let output = ask(
+        &workspace,
+        Some(&script),
+        &["--json", "--max-steps=2", "Loop"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let found = events(&output);
+    assert_eq!(result(&found)["steps"], 2);
+    assert_eq!(result(&found)["max_steps"], 2);
+    assert!(text(&output.stderr).contains("step limit of 2 requests"));
+}
+
+#[test]
+fn an_invalid_step_limit_is_refused() {
+    let workspace = Workspace::new();
+    for value in ["0", "1001", "ten", "-1", ""] {
+        let flag = format!("--max-steps={value}");
+        let output = ask(
+            &workspace,
+            Some(&fixture("answer.json")),
+            &[&flag, "Say hello"],
+        );
+        assert_eq!(output.status.code(), Some(2), "{value:?}");
+        assert_eq!(
+            text(&output.stderr),
+            "Invalid --max-steps: it is a whole number of requests from 1 to 1,000.\n",
+            "{value:?}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+    let output = ask(&workspace, Some(&fixture("answer.json")), &["--max-steps"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "--max-steps needs a number of requests, such as 100.\n"
+    );
+    workspace.put("data/user-settings.json", r#"{"turn": {"max_steps": 0}}"#);
+    let output = ask(&workspace, Some(&fixture("answer.json")), &["Say hello"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stderr).contains("Ignored turn.max_steps in "),
+        "{}",
+        text(&output.stderr)
+    );
 }
 
 #[test]
