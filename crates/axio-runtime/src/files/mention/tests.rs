@@ -235,3 +235,89 @@ fn querying_one_hundred_thousand_paths() {
         "p95 {milliseconds:.2} ms is above the {budget:.0} ms budget"
     );
 }
+
+fn odd() -> Index {
+    Index::from_listed(
+        vec![
+            ("my notes/café plan.md".into(), UNIX_EPOCH),
+            ("say \"hi\".txt".into(), UNIX_EPOCH),
+            ("a.txt".into(), UNIX_EPOCH),
+            ("a.txt:3".into(), UNIX_EPOCH),
+            ("日本/メモ.txt".into(), UNIX_EPOCH),
+        ],
+        None,
+    )
+}
+
+fn whole(path: &str) -> Spec {
+    Spec {
+        path: path.into(),
+        start: None,
+        end: None,
+    }
+}
+
+#[test]
+fn a_quoted_mention_names_a_path_with_spaces_quotes_or_a_colon() {
+    let index = odd();
+    let text = r#"see @"my notes/café plan.md":2-3 and @"say \"hi\".txt" then @日本/メモ.txt"#;
+    assert_eq!(
+        specs(text, &index),
+        [
+            Spec {
+                path: "my notes/café plan.md".into(),
+                start: Some(2),
+                end: Some(3),
+            },
+            whole("say \"hi\".txt"),
+            whole("日本/メモ.txt"),
+        ]
+    );
+    // Quoting decides between a file named `a.txt:3` and line 3 of `a.txt`.
+    assert_eq!(specs(r#"@"a.txt:3""#, &index), [whole("a.txt:3")]);
+    let line = Spec {
+        path: "a.txt".into(),
+        start: Some(3),
+        end: Some(3),
+    };
+    assert_eq!(specs(r#"@"a.txt":3"#, &index), [line]);
+    // An unquoted name keeps its earlier meaning: the exact file first.
+    assert_eq!(specs("@a.txt:3", &index), [whole("a.txt:3")]);
+    // An unfinished quote or a part of a spaced name attaches nothing.
+    assert!(specs(r#"@"my notes/café plan.md"#, &index).is_empty());
+    assert!(specs("@my notes/café plan.md", &index).is_empty());
+    // Each label reads back as the same selection.
+    for spec in [
+        whole("my notes/café plan.md"),
+        whole("say \"hi\".txt"),
+        whole("a.txt:3"),
+        whole("日本/メモ.txt"),
+    ] {
+        assert_eq!(
+            specs(&spec.label(), &index),
+            std::slice::from_ref(&spec),
+            "{}",
+            spec.label()
+        );
+    }
+    assert_eq!(whole("a.txt").label(), "@a.txt");
+    assert_eq!(whole("a.txt:3").label(), r#"@"a.txt:3""#);
+}
+
+#[test]
+fn the_cursor_token_can_be_quoted_and_unicode_queries_match() {
+    let text = r#"look @"my notes/caf":4 now"#;
+    let at = text.find("caf").unwrap() + 2;
+    let token = token_at(text, at).unwrap();
+    assert_eq!(token.query, "my notes/caf");
+    assert_eq!(token.suffix, ":4");
+    assert_eq!(&text[token.span.clone()], r#"@"my notes/caf":4"#);
+    // A quote still open runs to the cursor's end of the text.
+    let open = r#"@"my no"#;
+    let token = token_at(open, open.len()).unwrap();
+    assert_eq!(token.query, "my no");
+    assert_eq!(token.span, 0..open.len());
+    let index = odd();
+    assert_eq!(index.query("café", 8), ["my notes/café plan.md"]);
+    assert_eq!(index.query("メモ", 8), ["日本/メモ.txt"]);
+}

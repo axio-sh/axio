@@ -1416,7 +1416,7 @@ impl Session {
         }
         let query = self
             .mention_token()
-            .map(|token| token.query.to_owned())
+            .map(|token| token.query.into_owned())
             .unwrap_or_default();
         self.mentions.sync(&query);
         let files =
@@ -1479,7 +1479,7 @@ impl Session {
         };
         let hits: Vec<String> = self
             .index
-            .query(token.query, mention::HITS)
+            .query(&token.query, mention::HITS)
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -1487,8 +1487,10 @@ impl Session {
         let action = self.mentions.key(code, &token, &hits, &draft);
         match action {
             mentions::Action::Stay | mentions::Action::Hide => {}
-            mentions::Action::Insert { draft, cursor } => {
-                self.control.editor_mut().set_text_at(&draft, cursor);
+            mentions::Action::Insert { span, text } => {
+                // Only the token changes, so a large paste elsewhere in the
+                // draft keeps its placeholder and its content.
+                self.control.editor_mut().replace_range(span, &text);
             }
             mentions::Action::Send => {
                 let text = self.control.editor_mut().take();
@@ -2593,24 +2595,19 @@ impl Session {
         if self.approval.take().is_some() {
             self.control.close();
         }
-        self.restore_drafts(prompt);
+        self.restore_drafts(Some(prompt));
         match message {
             Some(message) => self.transcript.notice(Notice::Failure, &message),
             None => self.transcript.notice(Notice::Info, "Stopped."),
         };
     }
 
-    fn restore_drafts(&mut self, mut text: String) {
-        for queued in self.queued.drain(..) {
-            text.push('\n');
-            text.push_str(&queued);
-        }
-        let draft = self.control.editor().text();
-        if !draft.is_empty() {
-            text.push('\n');
-            text.push_str(draft);
-        }
-        self.control.editor_mut().set_text(&text);
+    /// Puts `prompt` and the queued drafts back ahead of the draft being
+    /// typed, one per line, each with its large pastes as placeholders.
+    fn restore_drafts(&mut self, prompt: Option<String>) {
+        let drafts: Vec<String> = prompt.into_iter().chain(self.queued.drain(..)).collect();
+        let drafts: Vec<&str> = drafts.iter().map(String::as_str).collect();
+        self.control.editor_mut().put_back(&drafts);
     }
 
     /// Ends the turn's rows and shows what its replies used and cost, and
@@ -2646,12 +2643,12 @@ impl Session {
         if self.queued.is_empty() || self.closing {
             return;
         }
-        let queued = std::mem::take(&mut self.queued);
         if outcome.is_ok() {
+            let queued = std::mem::take(&mut self.queued);
             self.submit(queued.join("\n\n"));
         } else {
             // A stopped turn sends nothing more: the drafts come back.
-            self.restore_drafts(queued.join("\n"));
+            self.restore_drafts(None);
         }
     }
 
@@ -2898,7 +2895,7 @@ impl Session {
             let draft = self.control.editor().text();
             let cursor = self.control.editor().cursor();
             if let Some(token) = mention::token_at(draft, cursor) {
-                let hits = self.index.query(token.query, mention::HITS);
+                let hits = self.index.query(&token.query, mention::HITS);
                 let picked = self.mentions.picked.min(hits.len().saturating_sub(1));
                 let exact = hits
                     .get(picked)

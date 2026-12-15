@@ -28,6 +28,8 @@ const PASTE_CHARS: usize = 1_000;
 const PASTE_LINES: usize = 20;
 /// Entries the kill ring keeps.
 const KILL_RING: usize = 16;
+/// Sent drafts with placeholders kept, so one that comes back keeps them.
+const SENT: usize = 16;
 /// Bytes of drafts the undo history keeps. The oldest steps go first.
 const UNDO_BYTES: usize = 1 << 20;
 /// Cells a tab takes in the editor.
@@ -125,6 +127,8 @@ pub struct Editor {
     width: usize,
     /// The draft Ctrl+C cleared, which Up restores.
     stash: Option<Snapshot>,
+    /// Recently taken drafts that had placeholders, the newest last.
+    sent: Vec<Snapshot>,
 }
 
 impl Default for Editor {
@@ -141,6 +145,7 @@ impl Default for Editor {
             goal: None,
             width: 78,
             stash: None,
+            sent: Vec::new(),
         }
     }
 }
@@ -323,9 +328,17 @@ impl Editor {
         }
         out.push_str(&self.text[at..]);
         let kills = std::mem::take(&mut self.kills);
+        let mut sent = std::mem::take(&mut self.sent);
+        if !self.placeholders.is_empty() {
+            if sent.len() == SENT {
+                sent.remove(0);
+            }
+            sent.push(self.snapshot());
+        }
         let width = self.width;
         *self = Editor {
             kills,
+            sent,
             width,
             ..Editor::default()
         };
@@ -333,7 +346,8 @@ impl Editor {
     }
 
     /// Replaces the draft, as when a queued message returns to the editor.
-    /// The cursor goes to the end.
+    /// The cursor goes to the end. A draft this editor sent recently comes
+    /// back with its large pastes as placeholders again.
     pub fn set_text(&mut self, text: &str) {
         self.set_text_at(text, usize::MAX);
     }
@@ -342,13 +356,85 @@ impl Editor {
     /// A cursor past the end, or not on a character boundary, goes to the end.
     pub fn set_text_at(&mut self, text: &str, cursor: usize) {
         self.checkpoint(false);
-        let text = sanitize(text);
-        self.replace(0..self.text.len(), &Fragment::text(&text));
-        if cursor <= self.text.len() && self.text.is_char_boundary(cursor) {
+        let fragment = self.recalled(text);
+        self.pastes = self.pastes.max(fragment.placeholders.len());
+        self.replace(0..self.text.len(), &fragment);
+        if cursor <= self.text.len() && self.text.is_char_boundary(cursor) && self.unit_edge(cursor)
+        {
             self.cursor = cursor;
         } else {
             self.cursor = self.text.len();
         }
+    }
+
+    /// Puts sent `drafts` back, one per line, ahead of the draft being
+    /// typed, which keeps its own placeholders. Each recently sent draft
+    /// gets its placeholders back. The cursor goes to the end.
+    pub fn put_back(&mut self, drafts: &[&str]) {
+        let mut joined = Fragment::default();
+        let current = self.fragment(0..self.text.len());
+        let parts = drafts
+            .iter()
+            .map(|draft| self.recalled(draft))
+            .chain((!current.text.is_empty()).then_some(current));
+        for (at, part) in parts.enumerate() {
+            if at > 0 {
+                joined.text.push('\n');
+            }
+            let by = joined.text.len() as isize;
+            joined
+                .placeholders
+                .extend(part.placeholders.iter().map(|p| p.shifted(by)));
+            joined.text.push_str(&part.text);
+        }
+        self.checkpoint(false);
+        self.pastes = self.pastes.max(joined.placeholders.len());
+        self.replace(0..self.text.len(), &joined);
+        self.cursor = self.text.len();
+    }
+
+    /// Replaces the bytes in `range` with `text` and puts the cursor after
+    /// it, keeping every placeholder outside the range. Returns false, and
+    /// changes nothing, when the range is not in the draft or touches a
+    /// placeholder.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        if range.start > range.end
+            || range.end > self.text.len()
+            || !self.text.is_char_boundary(range.start)
+            || !self.text.is_char_boundary(range.end)
+            || self
+                .placeholders
+                .iter()
+                .any(|p| p.range.start < range.end && range.start < p.range.end)
+        {
+            return false;
+        }
+        self.checkpoint(false);
+        let text = sanitize(text);
+        self.replace(range.clone(), &Fragment::text(&text));
+        self.cursor = range.start + text.len();
+        true
+    }
+
+    /// `text` as a fragment: a recently sent draft whose expansion is
+    /// exactly `text` keeps its placeholders, and other text is plain.
+    fn recalled(&self, text: &str) -> Fragment {
+        let found = self.sent.iter().rev().find(|sent| expands_to(sent, text));
+        match found {
+            Some(sent) => Fragment {
+                text: sent.text.clone(),
+                placeholders: sent.placeholders.clone(),
+            },
+            None => Fragment::text(&sanitize(text)),
+        }
+    }
+
+    /// Whether `at` is not inside a placeholder.
+    fn unit_edge(&self, at: usize) -> bool {
+        !self
+            .placeholders
+            .iter()
+            .any(|p| p.range.start < at && at < p.range.end)
     }
 
     /// Clears the draft and keeps it for [`restore`](Self::restore).
@@ -881,4 +967,21 @@ impl View {
     pub fn cursor(&self) -> Cursor {
         self.cursor
     }
+}
+
+/// Whether `snapshot` with its placeholders expanded is exactly `text`.
+fn expands_to(snapshot: &Snapshot, text: &str) -> bool {
+    let mut rest = text;
+    let mut at = 0;
+    for placeholder in &snapshot.placeholders {
+        let Some(after) = rest
+            .strip_prefix(&snapshot.text[at..placeholder.range.start])
+            .and_then(|rest| rest.strip_prefix(&*placeholder.content))
+        else {
+            return false;
+        };
+        rest = after;
+        at = placeholder.range.end;
+    }
+    rest == &snapshot.text[at..]
 }

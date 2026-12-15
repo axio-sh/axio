@@ -634,10 +634,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   for `axio-term`. Pastes also go to the draft while a prompt is open,
   which the interactive session's approvals rely on. A paste whose end
   never arrives keeps at most 1 MiB and gives way to Ctrl+C next to a
-  500 ms pause. Evidence:
+  500 ms pause. Completing a file mention replaces only its token, so a
+  placeholder elsewhere in the draft keeps its paste. A draft that comes
+  back after a refusal, a declined read or a stop gets its placeholders
+  back, ahead of the draft being typed, which keeps its own. Evidence:
   `crates/axio-term/src/editor/tests.rs`
   (`a_pasted_newline_is_a_line_break`,
-  `a_large_paste_is_one_placeholder_that_expands_on_take`),
+  `a_large_paste_is_one_placeholder_that_expands_on_take`,
+  `replacing_a_range_keeps_large_pastes_around_it`,
+  `a_sent_draft_comes_back_with_its_pastes_as_placeholders`),
   `crates/axio-term/src/input/tests.rs` (`bracketed_paste_is_literal_text`,
   `an_unterminated_paste_gives_way_to_ctrl_c_next_to_a_pause`,
   `a_paste_keeps_at_most_its_limit_and_still_finds_its_end`),
@@ -737,7 +742,18 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   the draft already names that path. On send, `@path` or `@path:10-40`
   is read through `read_file`, so an edit of a file that changed since
   is refused as stale. A prefix or a highlighted row that was not
-  inserted is not read. Statement 2 holds
+  inserted is not read. A path with whitespace, a leading quote or an
+  ending that reads as a line range is inserted quoted, as
+  `@"my notes/a.txt":2-3`, and a quoted path is only that exact file;
+  unquoted mentions keep their earlier meaning. Queries match accented
+  and non-Latin names
+  (`a_quoted_mention_names_a_path_with_spaces_quotes_or_a_colon`,
+  `the_cursor_token_can_be_quoted_and_unicode_queries_match`;
+  `src/interactive/mentions/tests.rs`
+  `a_path_that_needs_quotes_is_inserted_quoted_and_then_sends`;
+  `tests/cli/interactive/mentions.rs`
+  `a_spaced_unicode_path_is_quoted_and_a_large_paste_survives_completion`,
+  which checks the request bytes). Statement 2 holds
   (`crates/axio-runtime/src/files/mention/tests.rs`
   `the_index_lists_the_walk_and_withholds_ignored_and_denied_paths`).
   Statement 3 holds
