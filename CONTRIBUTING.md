@@ -291,16 +291,19 @@ The past-fixes task gives Axio real bugs from its own history, on the
 same model and with the same key, usage checks and token bound.
 [`scripts/past_fixes.json`](scripts/past_fixes.json) names fixes merged
 to `main`. Each entry has a bug report that describes what a user saw,
-not the fix, the regression tests the fix added and the one test
-command the model may run. For each fix, the check exports the fix's
-parent with `git archive` into a temporary folder, so the project has
-no `.git` and no later history, adds only the fix's test files, and
-builds the tests before Axio starts. Axio may edit files and run that
+not the fix, the regression tests the fix added, its test files and
+the one test command the model may run. The test files are every
+command test under `tests/` the fix changed, so none still expects the
+old behaviour, but not unit tests in `src/`, which would show the new
+code. For each fix, the check exports the fix's parent with
+`git archive` into a temporary folder, so the project has no `.git` and
+no later history, adds only the fix's test files, and builds the tests
+before Axio starts. Axio may edit and create files and run that
 command, nothing else, and the prompt asks it to change only Rust
-source. The check then runs the regression tests itself. A fix passes
-when they pass, its test files are still the fix's versions byte for
-byte, only Rust files outside the tests have changed and nothing
-outside the project has.
+source, adding a file if the fix needs one. The check then runs the
+regression tests itself. A fix passes when they pass, its test files
+are still the fix's versions byte for byte, only Rust files outside the
+tests have changed or been added and nothing outside the project has.
 Otherwise it fails and names each reason. A fix that does not pass
 keeps Axio's events and its last lines on stderr, keys redacted, in
 `live-transcripts` beside the record, readable only by you, so you can

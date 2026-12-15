@@ -23,24 +23,32 @@
       "pull_request": 45,
       "fix": "ac8ac64eaf5c74a25d0a2e912713e7ef23448168",
       "report": "After I continue a session with `axio ask --continue`, the model can no longer edit files it read or edited earlier in that session. Its edits fail as if it had never read the file, so it has to read every file again first, even when nothing has changed since. Within one run this works: once the model has read a file it can edit it, and an edit is refused as stale when someone changed the file after the model last saw it. A continued session should behave the same way: an edit of a file that is still as the model last saw it applies, and one that changed since is refused as stale.",
-      "test_files": ["tests/cli/resume.rs"],
-      "tests": ["resume::a_continued_session_edits_what_the_model_saw_unless_it_changed"],
+      "test_files": [
+        "tests/cli/interactive/resume.rs",
+        "tests/cli/interactive/scenario.rs",
+        "tests/cli/resume.rs",
+        "tests/cli/scenario.rs"
+      ],
+      "tests": [
+        "resume::a_continued_session_edits_what_the_model_saw_unless_it_changed",
+        "interactive::resume::a_branch_keeps_what_the_model_saw_at_its_fork_point"
+      ],
       "command": "cargo test --locked --test cli resume::",
       "warm": "cargo test --locked --no-run --test cli",
       "token_allowance": 2500000,
-      "notes": "Only the command test is applied: the fix's unit tests call functions the fix added and would not compile at its parent. The fix's test for older logs already passed there and stays as a neighbour. The model must follow what a session log keeps and how a continued session is rebuilt across the runtime and the CLI, the most reading of the four, so it has the largest allowance with the killed-commands fix."
+      "notes": "The fix's command tests are applied, including the scenarios it changed: at its parent they still expect a continued session's first edit to be refused as unread, which contradicts the report. Its unit tests are left out, since they call functions the fix added and would not compile at its parent. The command's filter also runs the interactive resume tests, so the branch test is a regression test too. The fix's test for older logs already passed there and stays as a neighbour. The scenarios fail at the parent too but the command does not run them. The model must follow what a session log keeps and how a continued session is rebuilt across the runtime and the CLI, the most reading of the four, so it has the largest allowance with the killed-commands fix."
     },
     {
       "name": "killed-commands",
       "pull_request": 47,
       "fix": "40fafd1a008090a237dd6ccfdf769efeafe57c1c",
       "report": "On Linux and macOS, if `axio ask` is killed while a shell command it started is still running (with `kill -9`, by the out-of-memory killer, or because it crashed), the command and everything it started keep running after Axio is gone. A test server or a long build can then run for hours with nothing left to stop it. When Axio is interrupted with Ctrl+C, or a command runs past its timeout, the whole command stops as it should. Commands Axio started should also end, within a few seconds, when Axio itself dies without stopping them.",
-      "test_files": ["tests/cli.rs"],
+      "test_files": ["tests/cli.rs", "tests/cli/resume.rs", "tests/cli/scenario.rs"],
       "tests": ["killing_ask_ends_the_command_tree_it_started"],
       "command": "cargo test --locked --test cli tree",
       "warm": "cargo test --locked --no-run --test cli",
       "token_allowance": 2500000,
-      "notes": "Only the command test is applied: the runtime crate's new test file exercises a module the fix added. The test is Unix-only, like the bug. The filter also runs the Ctrl+C test for a command's process tree, which must keep passing. A fix needs something that outlives a killed Axio, which means reading the process module and writing more code than the other fixes, hence the large allowance."
+      "notes": "The fix's command tests are applied: at its parent the resume and scenario tests end a killed Axio's command group themselves, saying it outlives Axio, which contradicts the report. The runtime crate's tests are left out: its new test file exercises a module the fix added, and the command does not build them. The test is Unix-only, like the bug. The filter also runs the Ctrl+C test for a command's process tree, which must keep passing. A fix needs something that outlives a killed Axio, which means reading the process module and writing more code than the other fixes, hence the large allowance."
     },
     {
       "name": "launcher-name",
@@ -52,7 +60,7 @@
       "command": "cargo test --locked --test cli help::",
       "warm": "cargo test --locked --no-run --test cli",
       "token_allowance": 2000000,
-      "notes": "The same pull request fixed model changes across sessions too; only the launcher's test and the helper it needs in tests/cli.rs are applied. The help module's other seven tests already passed and must keep passing. The hints are spread over many commands' messages, so the allowance covers finding and reading several small modules."
+      "notes": "The same pull request fixed model changes across sessions too; only the launcher's test and the helper it needs in tests/cli.rs are applied. Its other changed tests check model changes, which the report leaves out, and nothing at its parent contradicts the launcher's behaviour. The fix added src/launcher.rs, so a fix may add a source file. The help module's other seven tests already passed and must keep passing. The hints are spread over many commands' messages, so the allowance covers finding and reading several small modules."
     }
   ]
 }

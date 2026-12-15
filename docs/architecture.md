@@ -3291,7 +3291,12 @@ diff, the fix's test files, the regression tests to judge by, a
 command. An entry qualifies only when its regression tests fail at the
 fix's parent with the fix's test files alone and pass at the fix, on
 Linux and macOS, in one focused command that takes minutes after a warm
-build. The table refuses an entry without every field, with a
+build. Its test files are every file under the root `tests` folder the
+fix changed, so no test at the parent still asserts the behaviour the
+report calls a bug, and they must compile there, since the command
+builds the whole test target. Unit tests inside `src` and other crates'
+tests stay out: they call code the fix added, and the command does not
+run them. The table refuses an entry without every field, with a
 shortened commit, a test file outside `tests`, `benches`, `fixtures` or
 a `tests.rs`, or a command that is not plain `cargo test --locked`
 words. For each fix, the check reads the parent from the checkout's
@@ -3304,16 +3309,18 @@ maintainer's `CARGO_HOME` and `RUSTUP_HOME`, offline, with
 `CARGO_TARGET_DIR` and the home, configuration, data and Axio folders
 inside the run's folder, and a `PATH` without the checkout. The check
 refuses a temporary folder inside a Git repository, which Axio would
-describe to the model. `axio ask` runs with `--allow edit_file` and
-`--allow "shell:<command>"`, the exact test command, so headless
-approval refuses every other command and reads outside the project.
-The prompt gives the bug report and the command, and asks for a change
-to Rust source alone, since the project's own instructions ask a change
-to update its documents too. Once the turn ends, the check runs the
+describe to the model. `axio ask` runs with `--allow edit_file`,
+`--allow write_file` and `--allow "shell:<command>"`, the exact test
+command, so headless approval refuses every other command and reads
+outside the project. `write_file` lets a fix add a source file, as some
+of the original fixes did. The prompt gives the bug report and the
+command, says Axio can edit files and add a Rust source file, and asks
+for a change to Rust source alone, since the project's own instructions
+ask a change to update its documents too. Once the turn ends, the check runs the
 test command itself. The fix passes only when each regression test
 passes in that run, the fix's test files are byte-identical, no other
-test file changed, every other change is to a Rust file outside the
-tests, and nothing outside the project changed, Axio's sessions,
+test file changed or was added, every other change, addition or
+removal is of a Rust file outside the tests, and nothing outside the project changed, Axio's sessions,
 blobs and the build folder apart, with a sentinel file beside the
 project and one in `AXIO_DIR`. Otherwise it fails and names each
 reason. A build or test run that fails, or passes its limit, fails the
