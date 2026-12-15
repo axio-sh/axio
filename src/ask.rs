@@ -13,6 +13,7 @@ use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
 use axio_runtime::files::{self, Files};
+use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
 use axio_runtime::provider::Retry;
 use axio_runtime::session::{Store, Writer};
@@ -245,7 +246,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
-    let (mut session, branch, spent, environment) = match found {
+    let (mut session, branch, spent, environment, outputs) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
@@ -253,7 +254,10 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 spent,
                 environment,
                 ..
-            }) => (writer, branch, spent, environment),
+            }) => {
+                let outputs = store.outputs(&writer);
+                (writer, branch, spent, environment, outputs)
+            }
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -271,12 +275,16 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 shell.interpreter(),
             );
             match store.create_with_environment(id.as_deref(), &workspace, &environment) {
-                Ok(session) => (
-                    session,
-                    Default::default(),
-                    Totals::default(),
-                    Some(environment),
-                ),
+                Ok(session) => {
+                    let outputs = store.outputs(&session);
+                    (
+                        session,
+                        Default::default(),
+                        Totals::default(),
+                        Some(environment),
+                        outputs,
+                    )
+                }
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -323,7 +331,10 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
-        shell,
+        tools: Tools {
+            shell: shell.outputs(outputs.clone()),
+            outputs,
+        },
         files,
         runtime,
         provider: provider.session(session.id()),
@@ -341,7 +352,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
 struct Run {
     rules: Rules,
     files: Files,
-    shell: Shell,
+    tools: Tools,
     runtime: Runtime,
     provider: Provider,
     /// The conversation a continued session holds, with its compactions
@@ -351,6 +362,13 @@ struct Run {
     threshold: Option<u64>,
     /// The sequence number of the prompt's record.
     seq: u64,
+}
+
+/// The tools besides the file tools.
+struct Tools {
+    shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    outputs: Outputs,
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
@@ -430,7 +448,11 @@ impl Run {
             spent: output.spent,
             replies: Vec::new(),
         });
-        let tools = [Files::tools(), vec![self.shell.tool()]].concat();
+        let tools = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         let scope = Cancel::new();
         // A run has no count from a provider yet, so its first request is
         // estimated whole.
@@ -484,7 +506,7 @@ impl Run {
                     batch,
                     &self.rules,
                     &mut self.files,
-                    &self.shell,
+                    &self.tools,
                     &self.runtime,
                     &scope,
                     &host,
@@ -594,7 +616,7 @@ fn answer(
     batch: &mut Batch<'_>,
     rules: &Rules,
     files: &mut Files,
-    shell: &Shell,
+    tools: &Tools,
     runtime: &Runtime,
     scope: &Cancel,
     host: &RefCell<Host<'_>>,
@@ -617,15 +639,17 @@ fn answer(
             continue;
         }
         if name == shell::NAME {
-            shell.answer(runtime, batch, index, scope)?;
+            tools.shell.answer(runtime, batch, index, scope)?;
         } else {
-            // A search stops early when the turn is interrupted.
+            // A search stops early when the turn is interrupted, as a search
+            // of saved output does.
             let cancel = Cancel::new();
             let registration = batch.stop_token().register({
                 let cancel = cancel.clone();
                 move || cancel.cancel()
             })?;
             let result = match files.call(&name, call.arguments, &cancel, rules) {
+                None if name == outputs::NAME => tools.outputs.call(call.arguments, &cancel),
                 Some(Ok(done)) => {
                     if let Some(seen) = &done.seen {
                         host.borrow_mut().session.seen(&call_id, seen);
@@ -704,6 +728,7 @@ pub(crate) fn gate(
                 }),
             )
         }
+        outputs::NAME => rules.check(name, Action::SavedOutput),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)

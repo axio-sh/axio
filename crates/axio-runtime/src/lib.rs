@@ -50,6 +50,7 @@ pub mod instructions;
 mod lookup;
 mod mailbox;
 pub mod models;
+pub mod outputs;
 pub mod places;
 pub mod process;
 pub mod provider;

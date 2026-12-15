@@ -28,8 +28,8 @@ mod find;
 mod glob;
 mod ignore;
 mod ledger;
-mod search;
-mod text;
+pub(crate) mod search;
+pub(crate) mod text;
 pub mod walk;
 mod withheld;
 

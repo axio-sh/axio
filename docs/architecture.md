@@ -894,7 +894,9 @@ The runtime's [session store](../crates/axio-runtime/src/session/mod.rs)
 keeps one append-only log per session, `<id>.jsonl`, with a lock file
 `<id>.lock` beside it. `axio ask` and the interactive session record
 every turn, and both can [continue a session](#resuming-and-branching).
-Blobs and the session index are later work.
+Content-addressed blobs and the session index are later work; the
+whole output of a cut command result is [saved](#saved-output) beside
+the log.
 
 **Location.** When `AXIO_DIR` (a working name) is set, sessions live in
 `$AXIO_DIR/sessions`, and a relative value is an error. Otherwise they
@@ -1244,13 +1246,15 @@ elsewhere, and `cmd.exe /d /s /c "…"` from `ComSpec` on Windows. Neither
 reads startup files. Turn cancellation, through the batch's stop token,
 and the host's `Cancel` both stop the command. The result gives the
 exit code, signal, timeout or cancellation, the elapsed time and the
-output, with the number of lines and bytes cut from the middle and how
-to narrow the command. Any exit code but 0 makes a failed result.
+output, with the number of lines and bytes cut from the middle and,
+when the host gives the tool the session's [saved output](#saved-output),
+the handle that reads all of it, or otherwise how to narrow the
+command. Any exit code but 0 makes a failed result.
 Commands get Axio's environment without its provider credentials
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY`) unless the host allows one
 by name, and with `AXIO=1`. The CLI also withholds `AXIO_DEV_KEY` and
-the key variable of every endpoint in the user's settings. The full output is not kept yet. `axio ask`
-offers the tool.
+the key variable of every endpoint in the user's settings. Both hosts
+offer the tool.
 
 The [door tests](../crates/axio-runtime/tests/children/door.rs) build
 process trees from the test binary itself, whose helper records its
@@ -1270,6 +1274,68 @@ Tests that start children run in their own binary: on Unix a child
 holds copies of the parent's open files until it runs its program, and
 a copy of a locked session log would make the session tests see the
 log as locked.
+
+## Saved output
+
+A cut command result keeps its start and end in memory, and the
+[saved output](../crates/axio-runtime/src/outputs/mod.rs) of its
+session keeps all of it, so the model can read the middle without
+running the command again.
+
+- **Capture.** A caller of the process door can hand it a `Keep`, a
+  keeper of the whole output. The capture holds the output's start
+  until the output passes the byte cap, then gives the keeper that start
+  and every later read as it arrives, on the I/O thread. Output that
+  fits the caps is never kept, and output that only the line cap cuts
+  goes to the keeper once the child ends. The caller finishes the copy
+  on its own thread and the outcome says where it went. A cancelled
+  caller finishes it with what was read so far, and later output is not
+  kept. Memory stays within the caps, the held start and a 64 KiB
+  write buffer, however much the child writes.
+- **Storage.** `Store::outputs` names the folder `<id>.outputs` beside
+  the session's log, which is created as the log's folder is, 0700 on
+  Unix with 0600 files, and refused when it is a link or others can
+  change it. Only the holder of the session's lock saves there, so
+  every run and every branch of a session share one sequence of
+  handles: `out-1`, `out-2` and so on. A copy is written to
+  `out-N.partial`, synced, closed and renamed to `out-N` before the
+  result names it, so a handle never names part of a copy; the first
+  save of a run removes partial files a killed run left. A saved file
+  is never changed afterwards. One output saves at most 128 MiB and a
+  session 1 GiB, counting earlier runs; past either the result says
+  how much was kept or why nothing was. A copy that cannot be written
+  leaves nothing behind, and the result says why and how to narrow the
+  command instead. A session's saved output stays as long as its log.
+- **Reading.** The read-only `read_output` tool takes a handle, which
+  must be `out-` and a number, so it can name nothing outside the
+  folder, and a link in the folder is refused. Without a pattern it
+  returns numbered lines from `offset`, at most 2,000 and 64 KiB, with
+  a line over 2,000 bytes shortened, and says where to continue. With a
+  pattern, matched as `search_files` matches by the same
+  [matcher](#content-search), it lists matching lines from `offset` as
+  `N:line`, 100 by default and at most 500, and says where to continue.
+  A search reads the file a line at a time and looks at the first
+  64 KiB of each line, so memory stays bounded, and stopping the turn
+  stops it. A handle the session never saved is `missing`.
+- **Approval.** A call is judged as `Action::SavedOutput`: rules
+  without a pattern decide it, and by default it runs, since the
+  command that saved the output was allowed and the model saw its start
+  and end. A `read_output` rule can ask for or deny it.
+
+The [saved output tests](../crates/axio-runtime/src/outputs/tests.rs)
+save through a keeper and read back by range and search, check the
+bytes saved, handles after a reopen, partial files, both budgets, a
+folder that cannot be written, refused handles, privacy and links. The
+[capture tests](../crates/axio-runtime/src/process/tests.rs) check what
+reaches a keeper and the memory bound, the
+[session tests](../crates/axio-runtime/src/session/tests.rs) read saved
+output after a resume and on a branch, and the
+[shell tests](../crates/axio-runtime/tests/children/shell.rs) save a real
+command's output, a capped copy, a failed save and a cancelled
+command's output. The command tests run it through
+[`axio ask`](../tests/cli/outputs.rs), across `--continue` and under a
+deny rule, and through the
+[interactive session](../tests/cli/interactive/outputs.rs).
 
 ## Inline renderer
 
@@ -1950,8 +2016,8 @@ also wakes every 250 ms to notice a resize, a resume after a stop and
 the end of the exit warning. A [worker thread](../src/interactive/worker.rs)
 starts with the first prompt. It owns the file tools, whose ledger
 lasts the whole session and starts from the log's when it resumes one,
-the shell tool, the runtime and the session
-writer, the standing instructions and the conversation, runs one turn
+the shell tool and the session's [saved output](#saved-output), the
+runtime and the session writer, the standing instructions and the conversation, runs one turn
 or compaction at a time and sends owned updates back: text as it
 streams, call rows, approvals, compactions and the turn's end.
 
@@ -2233,8 +2299,8 @@ one stderr line, such as `gpt-5.1 has no reasoning level xhigh, so it
 uses high, the nearest it has.` Once the prompt is accepted, the
 run creates a session, finds the instruction files and records them,
 starts the runtime's I/O thread and runs `Turn::run_steps` in the
-current directory with the three file tools, the shell tool and Core's
-limit of 50 requests. A file that was cut or left out gets one stderr
+current directory with the file tools, the shell tool, `read_output`
+and Core's limit of 50 requests. A file that was cut or left out gets one stderr
 line, such as `Skipped AGENTS.md: it links outside its folder, which an
 instruction file may not.`
 
@@ -2298,9 +2364,10 @@ layer and from `--allow`, `--ask` and `--deny`, each naming a tool and
 an optional pattern, such as `edit_file`, `edit_file:src/**` or
 `"shell:cargo test *"`. Deny wins over ask and ask over allow, whatever
 their order or layer. A
-call no rule matches gets the default: reads inside the workspace run,
-and reads outside it, edits, writes and commands need approval. A
-headless run cannot ask, so it refuses those calls.
+call no rule matches gets the default: reads inside the workspace and
+reads of the session's [saved output](#saved-output) run, and reads
+outside it, edits, writes and commands need approval. A headless run
+cannot ask, so it refuses those calls.
 
 - **Paths.** A file call's path is resolved as the tools resolve it and
   through a final symbolic link, so `..`, absolute paths and links that

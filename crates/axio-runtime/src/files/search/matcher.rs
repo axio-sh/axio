@@ -26,7 +26,7 @@ const REGEX_BYTES: usize = 1 << 20;
 /// How much text a scan covers between checks for cancellation.
 pub(super) const CHECK_BYTES: usize = 64 << 10;
 
-pub(super) struct Matcher {
+pub(crate) struct Matcher {
     kind: Kind,
     ignore_case: bool,
 }
@@ -44,20 +44,20 @@ enum Kind {
 
 /// One matching line of a text.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Line {
+pub(crate) struct Line {
     /// The line's number, counting from 1.
-    pub(super) number: usize,
+    pub(crate) number: usize,
     /// Where the line starts in the text.
-    pub(super) start: usize,
+    pub(crate) start: usize,
     /// Where the line ends, before `\n` or `\r\n`.
-    pub(super) end: usize,
+    pub(crate) end: usize,
     /// The first match on the line, in the text.
-    pub(super) found: Range<usize>,
+    pub(crate) found: Range<usize>,
 }
 
 /// How a scan ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Scan {
+pub(crate) enum Scan {
     /// Every line was looked at.
     Done,
     /// The caller stopped it.
@@ -69,7 +69,7 @@ pub(super) enum Scan {
 impl Matcher {
     /// A matcher for `pattern`, as literal text or as a regular expression.
     /// Fails with a reason the model can act on.
-    pub(super) fn new(pattern: &str, literal: bool, ignore_case: bool) -> Result<Matcher, String> {
+    pub(crate) fn new(pattern: &str, literal: bool, ignore_case: bool) -> Result<Matcher, String> {
         if pattern.is_empty() {
             return Err("the pattern is empty".into());
         }
@@ -142,7 +142,7 @@ impl Matcher {
     /// and after each [`CHECK_BYTES`] of text a regular expression scans;
     /// once it says yes the scan ends. `folded` is scratch space for a text
     /// whose case is ignored.
-    pub(super) fn scan(
+    pub(crate) fn scan(
         &self,
         text: &str,
         folded: &mut String,

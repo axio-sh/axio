@@ -22,7 +22,7 @@ the target architecture.
 | TOOL-011 | File search by glob | ✓ | 04 | Implemented |
 | TOOL-012 | Search file contents | ✓ | 04 | Implemented |
 | TOOL-013 | Automatic search-binary provisioning |  | 13 | Deferred |
-| TOOL-014 | Shell command execution | ✓ | 04 | Partially implemented |
+| TOOL-014 | Shell command execution | ✓ | 04 | Implemented |
 | TOOL-015 | Shell timeouts and process-group kill | ✓ | 04 | Implemented |
 | TOOL-016 | Background and long-running processes | ✓ | 07 | Planned |
 | TOOL-017 | Notices for silent long commands |  | 13 | Planned |
@@ -500,19 +500,24 @@ the target architecture.
   4. The command starts in the session's working directory.
 - **Verification.** Unit test; scripted provider fixture; hosted
   benchmark
-- **Stage.** 04 · **Status.** Partially implemented: statements 1 and 4
-  hold, statement 3 holds in a test on each CI platform, and statement 2
-  holds without the handle. The tool in `crates/axio-runtime/src/shell`
-  runs through `Turn::run_steps` and returns the exit code, signal,
-  timeout or cancellation, the elapsed time and the output's head and
-  tail with a hint on what was cut. Its full output is not kept.
-  `axio ask` offers the tool behind its approval rules (`tests/cli.rs`
+- **Stage.** 04 · **Status.** Implemented: statements 1, 2 and 4
+  hold, and statement 3 holds in a test on each CI platform. The tool in
+  `crates/axio-runtime/src/shell` runs through `Turn::run_steps` and
+  returns the exit code, signal, timeout or cancellation, the elapsed
+  time and the output's head and tail with a hint on what was cut. When
+  the host gives it the session's saved output, as both hosts do, a cut
+  result names a handle to the whole output, which `read_output` reads
+  by line range or searches (RUN-018). The saved copy is a file of the
+  session, not yet a content-addressed blob (SES-005). `axio ask`
+  offers the tool behind its approval rules (`tests/cli.rs`
   `ask_runs_a_task_that_its_rules_allow`). Evidence:
   `crates/axio-runtime/tests/children/shell.rs`
   `a_turn_sees_the_exit_status_duration_and_output`,
   `commands_start_in_the_session_directory`,
-  `long_output_keeps_its_start_and_end_with_a_hint` and
-  `shell_overhead_stays_within_budget` ·
+  `long_output_keeps_its_start_and_end_with_a_hint`,
+  `cut_output_is_saved_whole_behind_a_handle` and
+  `shell_overhead_stays_within_budget`; `tests/cli/outputs.rs`
+  `cut_output_is_read_back_by_range_and_search_and_after_a_resume` ·
   **Docs.** [Targets for the agent](../performance.md#targets-for-the-agent),
   [Process door and shell tool](../architecture.md#process-door-and-shell-tool)
 
