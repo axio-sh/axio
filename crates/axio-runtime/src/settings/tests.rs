@@ -1471,3 +1471,28 @@ fn settings_list_the_user_endpoints_and_take_a_value_from_above() {
     let again = chosen.with(Entry::model("c", Layer::Flag));
     assert_eq!(again.model().unwrap().value, "c");
 }
+
+#[test]
+fn saving_the_model_preserves_unrelated_temporary_files() {
+    let scratch = Scratch::new();
+    let draft = "config/user-settings.json.draft.tmp";
+    scratch.put(draft, "unsaved changes");
+    super::save_model(&scratch.path("config"), "fixture-model").unwrap();
+    assert_eq!(
+        fs::read_to_string(scratch.path(draft)).unwrap(),
+        "unsaved changes"
+    );
+}
+
+#[test]
+fn saving_the_model_cannot_make_the_settings_too_large_to_read() {
+    let scratch = Scratch::new();
+    let text = json!({"other": "x".repeat(super::FILE_LIMIT as usize - 16)}).to_string();
+    assert!(text.len() as u64 <= super::FILE_LIMIT);
+    scratch.put("config/user-settings.json", &text);
+    assert!(super::save_model(&scratch.path("config"), "fixture-model").is_err());
+    assert_eq!(
+        fs::read_to_string(scratch.path("config/user-settings.json")).unwrap(),
+        text
+    );
+}

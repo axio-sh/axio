@@ -286,8 +286,18 @@ live is part of the open data-location decision under
   4. A file that does not parse is left untouched and reported.
 - **Verification.** Unit test
 - **Stage.** 07 · **Status.** Partially implemented. The trust
-  record has write protection. Settings and credential writes still
-  need their own implementation and tests. Eight writers, each with its own
+  record and saved default model have write protection. The model
+  picker locks the settings file update and replaces the file by
+  rename. It preserves other keys and refuses unreadable files or
+  changes that would exceed the settings size limit. See
+  `saving_the_model_keeps_every_other_setting_and_writes_privately`,
+  `saving_the_model_refuses_a_file_it_cannot_keep_whole` and
+  `saving_the_model_cannot_make_the_settings_too_large_to_read` in
+  `crates/axio-runtime/src/settings/tests.rs`. Concurrent changes to
+  different settings, crash tests for model saves and credential
+  writes remain open.
+
+  For trust records, eight writers, each with its own
   lock handle, record different folders at once and every decision
   persists. A write stopped after half the temporary file, after the
   synced temporary file and after the rename leaves the old record or

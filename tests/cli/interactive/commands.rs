@@ -303,3 +303,52 @@ fn without_a_model_configured_one_can_be_chosen_in_the_session() {
     assert!(session.exit().success());
     assert!(server.finish().is_empty());
 }
+
+#[test]
+fn changing_providers_keeps_the_conversation_and_sends_only_the_next_prompt() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![
+        Reply::stream(TEXT),
+        Reply::stream(super::MESSAGES_TEXT),
+    ]);
+    let url = server.url();
+    let messages = url.replace("/v1/responses", "/v1/messages");
+    let models = super::super::usage::catalogue();
+    let vars = [
+        (super::MODEL, "fixture-model"),
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (super::ANTHROPIC_ENDPOINT, messages.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"First question\r", "Hello, world.");
+    session.idle();
+    assert!(
+        request_parts(&server.request())
+            .0
+            .starts_with("post /v1/responses ")
+    );
+    server.closed();
+    session.type_until(
+        b"/model anthropic:fixture-model\r",
+        "Model: anthropic:fixture-model",
+    );
+    session.send(b"Second question\r");
+    session.until("the second answer", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    let (head, body) = request_parts(&server.request());
+    assert!(head.starts_with("post /v1/messages "));
+    let history = body["messages"].to_string();
+    for text in ["First question", "Hello, world.", "Second question"] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    assert!(!history.contains("/model"));
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+    assert_eq!(logs(&workspace).len(), 1);
+}

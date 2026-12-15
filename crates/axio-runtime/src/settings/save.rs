@@ -36,6 +36,12 @@ pub fn save_model(config: &Path, model: &str) -> io::Result<PathBuf> {
     let mut text =
         serde_json::to_string_pretty(&Value::Object(settings)).map_err(io::Error::other)?;
     text.push('\n');
+    if text.len() as u64 > FILE_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "saving the model would exceed 256 KiB, so the file was left unchanged",
+        ));
+    }
     let temporary = config.join(format!("{USER_FILE}.{}.tmp", storage::new_id()));
     let written = storage::open(&temporary, Access::New).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
@@ -94,7 +100,16 @@ fn sweep(config: &Path) {
         let name = entry.file_name();
         if name
             .to_str()
-            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".tmp"))
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".tmp"))
+            .and_then(|id| id.split_once('-'))
+            .is_some_and(|(time, nonce)| {
+                time.len() == 12
+                    && nonce.len() == 16
+                    && time
+                        .bytes()
+                        .chain(nonce.bytes())
+                        .all(|b| b.is_ascii_hexdigit())
+            })
         {
             let _ = fs::remove_file(entry.path());
         }
