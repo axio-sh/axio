@@ -137,6 +137,7 @@ separate owner approval.
 
 Update public behaviour, guides, examples, references and matching tests
 in the same change. Run `just check` and
+`python3 -B -m unittest discover -s .github/ci` and
 `python3 -B -m unittest discover -s scripts`. The current checks cover
 allowlist drift, guide file links, candidate heading, parser examples and
 command equality. Review anchors, installation steps, availability claims,

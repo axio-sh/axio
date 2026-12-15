@@ -9,9 +9,9 @@ doubt or error, runs full CI. Main checks the change in full once it
 merges, on the push or in the nightly run, which catches a change this
 classified wrongly.
 
-Documentation is a regular Markdown file that nothing built, tested or
-run in CI reads. `markdown_reads` finds a Rust or Python source that
-would read one, and a test keeps the repository free of them.
+Documentation is regular Markdown that no skipped step reads.
+The public guide checks run in the privacy step even on docs-only PRs.
+`markdown_reads` guards against reads outside that step.
 """
 
 import json
@@ -54,7 +54,7 @@ SKIPPED = {
     "Check formatting": "No Rust source changed.",
     "Lint": "No Rust source, manifest or lockfile changed.",
     "Test and check for leftover temporary files":
-        "No code, test or fixture changed, and no Rust or Python source reads Markdown.",
+        "No code, test or fixture changed. The privacy step checks public guides.",
     "Record executable sizes": "Nothing that is built changed, so each size equals the base's.",
     "Count allocations": "Nothing that runs changed, so each count equals the base's.",
     "Judge size and allocations": "Nothing was measured, so no gate applies.",
@@ -181,7 +181,8 @@ def markdown_reads(path, text):
             found.append(f"{path} reads `CARGO_PKG_README`, which names a Markdown file.")
         if PurePosixPath(path).name == "build.rs" and MARKDOWN.search(text):
             found.append(f"{path} is a build script that names Markdown.")
-    elif path.endswith(".py") and path not in CLASSIFIER and MARKDOWN.search(text):
+    elif (path.endswith(".py") and path not in CLASSIFIER
+          and path != ".github/ci/test_public_docs.py" and MARKDOWN.search(text)):
         found.append(f"{path} names a Markdown file.")
     return found
 

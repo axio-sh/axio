@@ -361,9 +361,18 @@ class MarkdownReadTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(changes.markdown_reads(path, text), [])
 
-    def test_no_rust_or_python_source_reads_markdown(self):
+    def test_only_the_always_checked_guide_test_may_read_public_markdown(self):
+        reader = 'Path("README.md").read_text()'
+        self.assertEqual(changes.markdown_reads(".github/ci/test_public_docs.py", reader), [])
+        self.assertTrue(changes.markdown_reads("scripts/test_public_docs.py", reader))
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Check repository privacy", 1)[1].split("- name:", 1)[0]
+        self.assertIn("env.DOCS_ONLY == 'true'", step)
+        self.assertIn("python3 -B -m unittest discover -s .github/ci", step)
+
+    def test_no_skipped_rust_or_python_source_reads_markdown(self):
         # A documentation-only change skips the build and tests only while
-        # nothing built or tested reads Markdown.
+        # nothing in those skipped steps reads Markdown.
         listed = subprocess.run(["git", "ls-files", "-z", "--", "*.rs", "*.py"], cwd=ROOT,
                                 check=True, capture_output=True).stdout
         paths = [p for p in listed.decode("utf-8", "surrogateescape").split("\0") if p]
