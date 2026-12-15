@@ -411,6 +411,16 @@ impl Picker {
         this
     }
 
+    /// Select the configured model without marking it as already in use.
+    pub(super) fn suggest(&mut self, spec: &str) {
+        if let Some(index) = self.rows.iter().position(|row| row.spec == spec) {
+            let name = self.rows[index].provider.clone();
+            self.remembered.insert(name.clone(), index);
+            self.refilter();
+            self.providers(&name);
+        }
+    }
+
     pub(super) fn providers(&mut self, name: &str) -> bool {
         self.models = false;
         if name.is_empty() {
@@ -682,19 +692,7 @@ impl Picker {
     /// The filter line: its text and the cell the cursor sits in.
     fn filter_line(&self, width: usize) -> (Line, usize) {
         let prefix = if width >= 16 { "Filter › " } else { "› " };
-        let room = width.saturating_sub(cells(prefix) + 1);
-        let mut shown = Vec::new();
-        let mut used = 0;
-        for c in self.query.chars().rev() {
-            let n = cells(c.encode_utf8(&mut [0; 4]));
-            if used + n > room {
-                break;
-            }
-            used += n;
-            shown.push(c);
-        }
-        let shown: String = shown.into_iter().rev().collect();
-        let column = (cells(prefix) + used).min(width.saturating_sub(1));
+        let (shown, column) = super::query_tail(prefix, &self.query, width);
         let mut line = vec![(prefix.to_owned(), DIM), (shown, Style::PLAIN)];
         if self.query.is_empty() {
             line.push(("type to filter".into(), DIM));

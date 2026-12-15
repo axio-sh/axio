@@ -73,6 +73,7 @@ summarises older work, and a turn near a known model's context limit
 does so first. /reasoning [LEVEL] shows or changes reasoning and
 /permissions lists the approval rules. /status shows the workspace and
 resume command, /usage shows totals, and /exit closes the session.
+/config lists effective settings. Ctrl+G opens providers with a draft.
 
 Run axio COMMAND --help or axio help COMMAND for options and examples.
 

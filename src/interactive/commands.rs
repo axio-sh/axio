@@ -23,6 +23,7 @@ pub(super) enum Name {
     Status,
     Usage,
     Exit,
+    Config,
 }
 
 /// One command as the menu, `/help` and the dispatcher know it.
@@ -40,7 +41,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 13] = [
+pub(super) const COMMANDS: [Spec; 14] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -133,6 +134,13 @@ pub(super) const COMMANDS: [Spec; 13] = [
         args: "",
         summary: "Close this session and return to the shell",
         busy: Some("Wait for the turn to end or press Ctrl+C to stop it before /exit."),
+    },
+    Spec {
+        name: Name::Config,
+        word: "/config",
+        args: "",
+        summary: "Inspect settings and their sources",
+        busy: None,
     },
 ];
 

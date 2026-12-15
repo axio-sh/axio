@@ -143,15 +143,21 @@ fn applied(loaded: &Loaded) -> Settings {
     loaded.settings(loaded.trusted())
 }
 
-/// The plain report, one line each, for `axio config` and for showing
-/// the same in a session.
-pub(crate) fn lines(loaded: &Loaded) -> Vec<String> {
-    let settings = applied(loaded);
+pub(crate) fn effective(settings: &Settings) -> Vec<String> {
     let precedence: Vec<&str> = LAYERS.iter().map(|layer| layer_name(*layer)).collect();
     let mut lines = vec![format!(
         "Precedence, highest first: {}.",
         precedence.join(", ")
     )];
+    lines.extend(KEYS.iter().map(|key| line(&setting(settings, key))));
+    lines
+}
+
+/// The plain report, one line each, for `axio config` and for showing
+/// the same in a session.
+pub(crate) fn lines(loaded: &Loaded) -> Vec<String> {
+    let settings = applied(loaded);
+    let mut lines = effective(&settings);
     lines.push(match &loaded.found.user {
         Some(file) => format!("User settings: {}", file.name),
         None => "User settings: none".into(),
@@ -167,7 +173,6 @@ pub(crate) fn lines(loaded: &Loaded) -> Vec<String> {
         false => format!("Project settings: {}", project.join(", ")),
     });
     lines.push(format!("Project trust: {}", trust_name(loaded)));
-    lines.extend(KEYS.iter().map(|key| line(&setting(&settings, key))));
     lines.extend(loaded.untrusted());
     lines.extend(loaded.notices.iter().cloned());
     lines

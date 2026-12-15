@@ -95,7 +95,7 @@ use wording::Shade;
 use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
 const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
-                        Add a key with /provider here or axio auth set PROVIDER in your shell.\n\
+                        Enter starts /provider · Ctrl+G opens it with a draft · axio auth set PROVIDER.\n\
                         /help lists providers and commands · Ctrl+D exits.";
 const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
@@ -453,10 +453,13 @@ fn setup(
     session_id: &mut Option<String>,
     waiting: &mut Option<Box<Waiting>>,
 ) -> Result<Backend, (u8, String)> {
-    let provider = match provider::choose(settings) {
+    let provider = match provider::select(settings) {
         Ok(provider) => provider,
-        Err(message) if message == provider::NO_MODEL => return Ok(Backend::None),
-        Err(message) => return Err((2, message)),
+        Err(provider::SelectionError::MissingKey(_, _)) => return Ok(Backend::None),
+        Err(provider::SelectionError::Other(message)) if message == provider::NO_MODEL => {
+            return Ok(Backend::None);
+        }
+        Err(provider::SelectionError::Other(message)) => return Err((2, message)),
     };
     let store = match Store::locate() {
         Ok(store) => store,
@@ -846,7 +849,9 @@ impl Session {
                 && !resumed
                 && events.is_empty()
                 && size == self.inline.size()
-                && matches!(&self.picker, Some(Picker::Models(picker)) if !picker.hidden())
+                && (matches!(&self.picker, Some(Picker::Models(picker)) if !picker.hidden())
+                    || (matches!(self.picker, Some(Picker::Search(_)))
+                        && self.control.work() == Work::Idle))
             {
                 redraw = false;
                 continue;
@@ -860,6 +865,19 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                if let Event::Key(key) = &event
+                    && self.control.work() == Work::Idle
+                    && !self.branching
+                    && self.approval.is_none()
+                    && self.picker.is_none()
+                    && (*key == axio_term::Key::ctrl('g')
+                        || (*key == axio_term::Key::plain(KeyCode::Enter)
+                            && self.control.editor().is_empty()
+                            && matches!(self.backend, Backend::None)))
+                {
+                    self.model_command("", "", true);
+                    continue;
+                }
                 // Allow typing while the log is read, but never submit to an
                 // uncertain branch. Enter must follow the acknowledgement.
                 if self.branching && matches!(&event, Event::Key(key) if key.code == KeyCode::Enter)
@@ -908,14 +926,8 @@ impl Session {
 
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
-            Command::Submit(text) => {
-                self.history.reset();
-                self.submit(text)
-            }
-            Command::Steer(text) | Command::Queue(text) => {
-                self.history.reset();
-                self.busy(text)
-            }
+            Command::Submit(text) => self.submit(text),
+            Command::Steer(text) | Command::Queue(text) => self.busy(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
                 if let Some(turn) = &self.turn {
@@ -971,6 +983,7 @@ impl Session {
             Command::Newer => {
                 self.history.newer(&self.prompts, self.control.editor_mut());
             }
+            Command::Search if self.branching => {}
             Command::Search => {
                 self.picker = Some(Picker::Search(history::Search::default()));
                 self.control.open_picker();
@@ -1102,6 +1115,25 @@ impl Session {
         self.welcome();
     }
 
+    fn missing_model(&self) -> Option<provider::Route<'_>> {
+        if !matches!(self.backend, Backend::None) {
+            return None;
+        }
+        let entry = self.settings.model()?;
+        provider::route(entry.value.as_str()?, &self.settings, "model").ok()
+    }
+
+    fn setup_hint(&self) -> String {
+        if let Some(route) = self.missing_model()
+            && let Some(key) = provider::key_variable(route.provider())
+        {
+            return format!(
+                "{key} is missing. Enter opens /provider to add a key or choose another model. Ctrl+G keeps your draft."
+            );
+        }
+        NO_MODEL.into()
+    }
+
     /// The notices of a session that is set up: no model, or the
     /// instruction files that loaded and any cut or left out.
     fn welcome(&mut self) {
@@ -1111,7 +1143,7 @@ impl Session {
         }
         match &self.backend {
             Backend::None => {
-                self.transcript.notice(Notice::Info, NO_MODEL);
+                self.transcript.notice(Notice::Info, &self.setup_hint());
             }
             Backend::Ready(model) => {
                 if let Log::Continue { spent, .. } = &model.log {
@@ -1293,6 +1325,7 @@ impl Session {
     /// Runs a draft sent while Axio is idle: a command, or a prompt as a
     /// turn. An unknown command stays in the editor.
     fn submit(&mut self, text: String) {
+        self.history.reset();
         if text.trim().is_empty() {
             self.control.editor_mut().set_text(&text);
             return;
@@ -1311,6 +1344,7 @@ impl Session {
     /// follow-up, a command that waits for nothing runs, and any other
     /// stays in the editor with the reason.
     fn busy(&mut self, text: String) {
+        self.history.reset();
         match commands::parse(&text) {
             Parsed::Prompt => self.queued.push(text),
             Parsed::Unknown { word, closest } => {
@@ -1353,6 +1387,20 @@ impl Session {
             Name::Branch => self.open_branches(),
             Name::Undo => self.undo_command(),
             Name::Permissions => self.show_permissions(),
+            Name::Config => {
+                let id = self.transcript.output("Configuration");
+                let lines = crate::config::effective(&self.settings);
+                self.transcript.append(id, &lines.join("\n"));
+                self.transcript.append(
+                    id,
+                    if self.start.trusted {
+                        "\nProject trusted"
+                    } else {
+                        "\nProject settings inactive"
+                    },
+                );
+                self.transcript.finish(id, Outcome::Done);
+            }
             Name::Status => self.show_status(),
             Name::Usage => self.show_usage(),
             Name::Exit => self.closing = true,
@@ -1362,6 +1410,10 @@ impl Session {
     /// Starts a turn for a prompt, or a compaction with its `note`, or
     /// keeps the draft and says why not.
     fn turn(&mut self, text: String, note: Option<String>) {
+        if matches!(self.backend, Backend::None) {
+            self.refuse(&text, Notice::Info, &self.setup_hint());
+            return;
+        }
         if note.is_none() && text.len() > crate::MAX_PROMPT {
             self.control.editor_mut().set_text(&text);
             self.transcript.notice(
@@ -1679,12 +1731,26 @@ impl Session {
         let rows = match rows {
             Ok(rows) => rows,
             Err(problem) => {
-                self.refuse(text, Notice::Failure, &problem);
+                if text.is_empty() {
+                    self.transcript.notice(Notice::Failure, &problem);
+                } else {
+                    self.refuse(text, Notice::Failure, &problem);
+                }
                 return;
             }
         };
         if browse || rest.is_empty() {
+            let mut rows = rows;
+            let missing = self.missing_model().map(|r| r.spec());
+            if let Some(spec) = &missing {
+                models::with_active(&mut rows, spec);
+            }
             let mut picker = models::Picker::new(rows, self.current_model());
+            if rest.is_empty()
+                && let Some(spec) = missing
+            {
+                picker.suggest(&spec);
+            }
             if browse && !picker.providers(rest) {
                 self.refuse(
                     text,
@@ -1864,7 +1930,7 @@ impl Session {
     fn new_session(&mut self) {
         match &self.backend {
             Backend::None => {
-                self.transcript.notice(Notice::Info, NO_MODEL);
+                self.transcript.notice(Notice::Info, &self.setup_hint());
                 return;
             }
             Backend::Broken(problem) => {
@@ -2003,7 +2069,7 @@ impl Session {
     /// on another thread.
     fn open_sessions(&mut self) {
         if matches!(self.backend, Backend::None) {
-            self.transcript.notice(Notice::Info, NO_MODEL);
+            self.transcript.notice(Notice::Info, &self.setup_hint());
             return;
         }
         let store = match Store::locate() {
@@ -2131,9 +2197,9 @@ impl Session {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
             Some(Picker::Search(search)) => {
-                let count = search.matches(&self.prompts).len();
                 match (key.code, key.mods) {
                     (KeyCode::Char('r'), Modifiers::CTRL) | (KeyCode::Up, _) => {
+                        let count = search.matches(&self.prompts).len();
                         search.picked = (search.picked + 1).min(count.saturating_sub(1));
                     }
                     (KeyCode::Down, _) => search.picked = search.picked.saturating_sub(1),
@@ -2142,8 +2208,10 @@ impl Session {
                         search.picked = 0;
                     }
                     (KeyCode::Char(c), Modifiers::NONE | Modifiers::SHIFT) => {
-                        search.query.push(c);
-                        search.picked = 0;
+                        if search.query.len() + c.len_utf8() <= 512 {
+                            search.query.push(c);
+                            search.picked = 0;
+                        }
                     }
                     (KeyCode::Enter, _) => {
                         let found = search.matches(&self.prompts).get(search.picked).copied();
@@ -2820,10 +2888,17 @@ impl Session {
                 DIM,
             )]);
         } else if let Some(Picker::Search(search)) = &self.picker {
-            above.push(vec![
-                ("Search prompts: ".into(), BOLD),
-                (search.query.clone(), Style::PLAIN),
-            ]);
+            let prefix = if cols >= 24 {
+                "Search prompts: "
+            } else {
+                "Find: "
+            };
+            let (visible, column) = query_tail(prefix, &search.query, cols);
+            focus_cursor = Some(Cursor {
+                row: above.len(),
+                column,
+            });
+            above.push(vec![(prefix.into(), BOLD), (visible, Style::PLAIN)]);
             let matches = search.matches(&self.prompts);
             if matches.is_empty() {
                 above.push(vec![("  No prompt matches.".into(), DIM)]);
@@ -2837,7 +2912,14 @@ impl Session {
                 } else {
                     Style::PLAIN
                 };
-                above.push(vec![(format!("  {first}"), style)]);
+                above.push(vec![(
+                    format!(
+                        "{}{}",
+                        if row == search.picked { "▸ " } else { "  " },
+                        first
+                    ),
+                    style,
+                )]);
             }
             above.push(vec![(
                 "Type to search · ↑ ↓ or Ctrl+R choose · Enter puts it in the draft · Esc cancels"
@@ -3124,4 +3206,23 @@ fn window(terminal: &Terminal) -> Size {
         Ok(size) if size.cols > 0 && size.rows > 0 => size,
         _ => Size { cols: 80, rows: 24 },
     }
+}
+
+/// Keep the end of a search and a cell for the cursor in view.
+fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
+    use axio_term::width as cells;
+    let room = width.saturating_sub(cells(prefix) + 1);
+    let mut shown = Vec::new();
+    let mut used = 0;
+    for c in query.chars().rev() {
+        let n = cells(c.encode_utf8(&mut [0; 4]));
+        if used + n > room {
+            break;
+        }
+        used += n;
+        shown.push(c);
+    }
+    let shown: String = shown.into_iter().rev().collect();
+    let column = (cells(prefix) + used).min(width.saturating_sub(1));
+    (shown, column)
 }

@@ -440,3 +440,140 @@ fn unmatched_paste_before_key_entry_stays_off_screen() {
     assert!(session.exit().success());
     assert!(!workspace.data().join("credentials/keys.json").exists());
 }
+
+#[test]
+fn setup_keeps_the_draft_and_waits_for_an_explicit_send() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models.json");
+    let vars = [
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    session.type_until(b"\r", "Filter ›");
+    session.type_until(b"\x1b", "Ask Axio");
+    session.type_until(b"Review my draft", "› Review my draft");
+    session.type_until(b"\x07", "Filter ›");
+    session.type_until(b"small-window", "Filter › small-window");
+    session.send(b"\x1b[C\r");
+    session.shows("for this session only");
+    session.shows("› Review my draft");
+    assert!(!workspace.data().join("sessions").exists());
+    session.type_until(b"\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "small-window-model");
+    assert_eq!(body["input"][0]["content"], "Review my draft");
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn setup_recovers_a_missing_builtin_key_locally() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(
+        &workspace,
+        None,
+        &["--model", "opencode-go:deepseek-v4.1-flash"],
+        &[],
+    );
+    session.shows("OPENCODE_GO_API_KEY");
+    session.type_until(b"\r", "Enter add key");
+    session.type_until(b"\r", "input hidden");
+    session.send(b"synthetic-onboarding-only\r");
+    session.shows("Enter use");
+    session.send(b"\r");
+    shows_wrapped(
+        &mut session,
+        "Model: opencode-go:deepseek-v4.1-flash from the next request, for this session only.",
+    );
+    assert!(!session.contents().contains("synthetic-onboarding-only"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
+fn setup_history_search_only_fills_the_draft_and_cancel_preserves_it() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"Summarise the file\r", "Hello from the script.");
+    session.idle();
+    session.type_until(b"New draft", "› New draft");
+    session.send(b"\x1b[A");
+    session.until("previous prompt in the editor", |s| {
+        s.trim_end()
+            .lines()
+            .rev()
+            .nth(1)
+            .is_some_and(|line| line.contains("› Summarise the file"))
+    });
+    session.type_until(b"\x1b[B", "› New draft");
+    session.type_until(b"\x12FILE", "Search prompts: FILE");
+    let screen = session.screen.screen();
+    assert!(!screen.hide_cursor());
+    assert_eq!(screen.cursor_position().1, 20);
+    session.send(b"\x1b");
+    session.until("original draft", |s| {
+        !s.contains("Search prompts:") && s.contains("› New draft")
+    });
+    session.type_until(b"\x12summ", "Search prompts: summ");
+    session.send(b"\r");
+    session.until("recalled draft", |s| {
+        !s.contains("Search prompts:")
+            && s.trim_end()
+                .lines()
+                .rev()
+                .nth(1)
+                .is_some_and(|line| line.contains("› Summarise the file"))
+    });
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    assert_eq!(
+        super::session_log(&workspace)
+            .iter()
+            .filter(|r| r["kind"] == "prompt")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn setup_config_shows_the_current_session_override_without_a_request() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(
+        &workspace,
+        None,
+        &["--model", "opencode-go:deepseek-v4.1-flash"],
+        &[("OPENCODE_GO_API_KEY", "synthetic-model-key")],
+    );
+    session.type_until(
+        b"/model opencode-go:deepseek-v4-pro\r",
+        "from the next request",
+    );
+    session.type_until(b"/config\r", "model: opencode-go:deepseek-v4-pro (flag)");
+    let screen = session.contents();
+    assert!(
+        screen.contains("Precedence") && !screen.contains("synthetic-model-key"),
+        "{screen}"
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
+fn setup_picker_error_keeps_the_draft() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(&workspace, None, &[], &[(MODELS, "no-such-catalogue.json")]);
+    session.type_until(b"Review my draft", "› Review my draft");
+    session.type_until(b"\x07", "must name a model catalogue");
+    assert!(session.contents().contains("› Review my draft"));
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
