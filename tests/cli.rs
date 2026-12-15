@@ -16,13 +16,19 @@ mod controls;
 mod endpoints;
 #[path = "cli/environment.rs"]
 mod environment;
+#[path = "cli/find.rs"]
+mod find;
 #[cfg(unix)]
 #[path = "cli/interactive.rs"]
 mod interactive;
+#[path = "cli/reasoning.rs"]
+mod reasoning;
 #[path = "cli/resume.rs"]
 mod resume;
 #[path = "cli/scenario.rs"]
 mod scenario;
+#[path = "cli/search.rs"]
+mod search;
 #[path = "cli/settings.rs"]
 mod settings;
 #[path = "cli/usage.rs"]

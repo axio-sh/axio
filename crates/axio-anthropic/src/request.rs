@@ -11,6 +11,9 @@ use super::{Error, Thinking, valid_id, valid_name};
 /// The largest encoded request body.
 pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 
+/// The smallest thinking budget the API accepts.
+pub const MIN_BUDGET: u32 = 1024;
+
 /// Request settings that stay the same for every step of a turn. Model
 /// approval belongs to the caller.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +23,22 @@ pub struct Options<'a> {
     pub system: Option<&'a str>,
     /// The most output tokens of one reply, thinking included. At least 1.
     pub max_tokens: u32,
+    /// How the model may think, when the request says. Only a setting the
+    /// model accepts.
+    pub reasoning: Option<Reasoning<'a>>,
+}
+
+/// A request's thinking settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reasoning<'a> {
+    /// `thinking: {type: "disabled"}`.
+    Off,
+    /// `thinking: {type: "adaptive"}` steered by `output_config.effort`,
+    /// one lowercase word such as `low` or `max`.
+    Adaptive { effort: &'a str },
+    /// `thinking: {type: "enabled", budget_tokens}`, from 1,024 tokens to
+    /// fewer than `max_tokens`.
+    Budget { tokens: u32 },
 }
 
 /// A tool the model may call. The input schema is a JSON Schema object.
@@ -80,6 +99,10 @@ pub fn encode(
     struct Body<'a> {
         model: &'a str,
         max_tokens: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingWire>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_config: Option<OutputConfig<'a>>,
         stream: bool,
         cache_control: Ephemeral,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,9 +120,38 @@ pub fn encode(
         cache_control: Ephemeral,
     }
 
+    #[derive(Serialize)]
+    struct ThinkingWire {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        budget_tokens: Option<u32>,
+    }
+
+    #[derive(Serialize)]
+    struct OutputConfig<'a> {
+        effort: &'a str,
+    }
+
+    let thinking = |kind, budget_tokens| {
+        Some(ThinkingWire {
+            kind,
+            budget_tokens,
+        })
+    };
+    let (thinking, output_config) = match options.reasoning {
+        None => (None, None),
+        Some(Reasoning::Off) => (thinking("disabled", None), None),
+        Some(Reasoning::Adaptive { effort }) => {
+            (thinking("adaptive", None), Some(OutputConfig { effort }))
+        }
+        Some(Reasoning::Budget { tokens }) => (thinking("enabled", Some(tokens)), None),
+    };
     let body = Body {
         model: options.model,
         max_tokens: options.max_tokens,
+        thinking,
+        output_config,
         stream: true,
         cache_control: Ephemeral,
         tools: (!tools.is_empty()).then_some(Tools {
@@ -134,6 +186,15 @@ fn check(options: &Options<'_>, tools: &[Tool<'_>], input: &[Input<'_>]) -> Resu
         && model.bytes().all(|b| b.is_ascii_graphic())
         && options.system.is_none_or(|text| !text.trim().is_empty())
         && options.max_tokens >= 1
+        && match options.reasoning {
+            None | Some(Reasoning::Off) => true,
+            Some(Reasoning::Adaptive { effort }) => {
+                !effort.is_empty() && effort.bytes().all(|byte| byte.is_ascii_lowercase())
+            }
+            Some(Reasoning::Budget { tokens }) => {
+                (MIN_BUDGET..options.max_tokens).contains(&tokens)
+            }
+        }
         && input.first().is_some_and(Input::user)
         && input.last().is_some_and(Input::user);
     if !fine {

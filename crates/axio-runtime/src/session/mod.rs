@@ -40,6 +40,7 @@ pub(crate) mod storage;
 mod tests;
 
 use crate::files::Seen;
+use crate::reasoning::Level;
 use crate::usage::Spent;
 use format::Entry;
 pub use history::{Branch, Ending, Point, SETTLED};
@@ -92,6 +93,8 @@ pub enum Body {
     Instructions(Vec<Listed>),
     /// Earlier prompts and items were compacted into a summary.
     Compaction(Checkpoint),
+    /// The reasoning level changed from the next request on.
+    Reasoning(Reasoning),
     /// One reply of a model: its purpose, usage and estimated cost. It
     /// belongs to the session, not the conversation: no branch rebuilds
     /// it, and the session's totals count it on every branch.
@@ -101,6 +104,17 @@ pub enum Body {
     Commit,
     /// A record this build does not understand, written by a newer Axio.
     Unknown { kind: String },
+}
+
+/// A reasoning level as a session records it. The default, with neither
+/// set, is what a branch without a record has: no level asked for and
+/// none sent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Reasoning {
+    /// The level a flag, setting or command asked for.
+    pub requested: Option<Level>,
+    /// The level requests carry, or `None` when the model uses its own.
+    pub level: Option<Level>,
 }
 
 /// One instruction file as a session lists it.
@@ -841,6 +855,12 @@ impl Writer {
     /// Lists the instruction files the session loaded and left out.
     pub fn instructions(&mut self, files: &[Listed]) -> Result<u64, Error> {
         self.append(&Entry::Instructions(files))
+    }
+
+    /// Records a change of reasoning level, which applies from the next
+    /// request.
+    pub fn reasoning(&mut self, reasoning: Reasoning) -> Result<u64, Error> {
+        self.append(&Entry::Reasoning(reasoning))
     }
 
     /// Appends a compaction checkpoint and returns its sequence number.

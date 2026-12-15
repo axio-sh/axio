@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
@@ -97,6 +98,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--reasoning" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => return Err("--reasoning needs a level, such as high.".into()),
+                        },
+                    };
+                    // The value is not repeated, in case it was meant as the
+                    // prompt.
+                    let level = reasoning::parse(&value).ok_or_else(|| {
+                        format!(
+                            "Invalid --reasoning: a level is one of {}.",
+                            reasoning::choices()
+                        )
+                    })?;
+                    options.flags.push(Entry::reasoning(level, Layer::Flag));
+                    continue;
+                }
                 "--allow" => Some(Decision::Allow),
                 "--ask" => Some(Decision::Ask),
                 "--deny" => Some(Decision::Deny),
@@ -178,6 +199,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
+    if let Some(notice) = View::of(&provider).notice() {
+        stdio::diagnostic(&notice);
+    }
     let store = match Store::locate() {
         Ok(store) => store,
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -285,14 +309,17 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    let seq = match session.prompt(&prompt) {
+    let mut latest = branch.reasoning;
+    let recorded = reasoning::record(&provider, &mut session, &mut latest)
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
         Ok(seq) => seq,
         Err(error) => {
             return abandon(turn, 1, &format!("Could not record the session: {error}."));
         }
     };
     let run = Run {
-        threshold: provider.threshold(&applied),
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
         shell,
@@ -581,14 +608,23 @@ fn answer(
         if name == shell::NAME {
             shell.answer(runtime, batch, index, scope)?;
         } else {
-            let result = match files.call(&name, call.arguments) {
+            // A search stops early when the turn is interrupted.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = match files.call(&name, call.arguments, &cancel, rules) {
                 Some(Ok(done)) => {
-                    host.borrow_mut().session.seen(&call_id, &done.seen);
+                    if let Some(seen) = &done.seen {
+                        host.borrow_mut().session.seen(&call_id, seen);
+                    }
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
+            drop(registration);
             batch.report(index, result)?;
         }
     }
@@ -622,8 +658,11 @@ pub(crate) fn gate(
                 return Ok(rules.check(name, Action::Other));
             };
             let resolved = files.locate(path).map_err(|failure| failure.to_string())?;
-            let absolute = slashes(&resolved);
-            let relative = resolved.strip_prefix(files.root()).ok().map(slashes);
+            let absolute = files::rule_path(&resolved);
+            let relative = resolved
+                .strip_prefix(files.root())
+                .ok()
+                .map(files::rule_path);
             let target = Target {
                 absolute: &absolute,
                 relative: relative.as_deref(),
@@ -633,6 +672,26 @@ pub(crate) fn gate(
             } else {
                 rules.check(name, Action::Change(target))
             }
+        }
+        // A search reads names, or lines, below one folder or of one file,
+        // so rules judge it as a read of that path; no path searches the
+        // working directory.
+        files::FIND | files::SEARCH => {
+            let path = text("path").unwrap_or("");
+            let folder = match name {
+                files::FIND => files.folder(path),
+                _ => files.searched(path),
+            }
+            .map_err(|failure| failure.to_string())?;
+            let absolute = files::rule_path(&folder);
+            let relative = folder.strip_prefix(files.root()).ok().map(files::rule_path);
+            rules.check(
+                name,
+                Action::Read(Target {
+                    absolute: &absolute,
+                    relative: relative.as_deref(),
+                }),
+            )
         }
         _ => rules.check(name, Action::Other),
     };
@@ -673,16 +732,6 @@ fn inside(root: &Path, folder: &str) -> bool {
     !searched
         && std::fs::canonicalize(root.join(folder))
             .is_ok_and(|resolved| resolved.is_dir() && resolved.starts_with(root))
-}
-
-/// A path as rules see it: `/` between folders and no Windows verbatim
-/// prefix.
-fn slashes(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    match text.strip_prefix("//?/") {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    }
 }
 
 impl Host<'_> {
@@ -905,6 +954,7 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
+            "reasoning": View::of(provider).json(),
             "usage": json::usage(self.turn.usage),
             "cost": json::cost(self.turn.cost()),
             "session_usage": json::usage(self.spent.usage),

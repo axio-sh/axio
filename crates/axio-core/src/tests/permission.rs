@@ -322,6 +322,51 @@ fn rules_for_other_tools_match_by_name_alone() {
     assert_eq!(decide(&named, "search", Action::Other), Decision::Ask);
 }
 
+#[test]
+fn deny_rules_say_which_paths_and_whole_folders_they_withhold() {
+    use Decision::{Allow, Ask, Deny};
+    let list = rules(&[
+        (Deny, "read_file:secret/**"),
+        (Deny, "read_file:**/.env"),
+        (Deny, "read_file:*/private/**"),
+        (Deny, "read_file:/etc/**"),
+        (Ask, "read_file:drafts/**"),
+        (Allow, "read_file"),
+        (Deny, "edit_file:src/**"),
+    ]);
+    assert!(list.denies("read_file", inside("secret/a.txt")));
+    assert!(list.denies("read_file", inside("app/.env")));
+    assert!(list.denies("read_file", outside("/etc/hosts")));
+    // Only deny rules for the tool withhold anything.
+    assert!(!list.denies("read_file", inside("drafts/a.txt")));
+    assert!(!list.denies("read_file", inside("src/main.rs")));
+    assert!(!list.denies("read_file", inside("secret")));
+
+    for (folder, whole) in [
+        (inside("secret"), true),
+        (inside("secret/nested"), true),
+        (inside("app/private"), true),
+        (outside("/etc"), true),
+        (outside("/etc/ssl"), true),
+        (inside("secrets"), false),
+        // `**/.env` covers some paths in every folder, not all of them.
+        (inside("app"), false),
+        (inside(""), false),
+        // Ask rules withhold nothing.
+        (inside("drafts"), false),
+    ] {
+        assert_eq!(list.denies_below("read_file", folder), whole, "{folder:?}");
+    }
+    assert!(!list.denies_below("read_file", inside("src")));
+    // A deny rule without a pattern, and `**`, cover the workspace itself.
+    for rule in ["read_file", "read_file:**", "read_file:**/**"] {
+        assert!(
+            rules(&[(Deny, rule)]).denies_below("read_file", inside("")),
+            "{rule}"
+        );
+    }
+}
+
 /// A host's answer for the folders of the tests below: `sub` and `my dir`
 /// inside the workspace, written relative or absolute, and nothing else.
 fn in_workspace(dir: &str) -> bool {

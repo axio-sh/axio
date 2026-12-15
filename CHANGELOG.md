@@ -41,6 +41,25 @@ names, such as `AXIO_DIR`, may change before the first release.
   tree ([#19](https://github.com/axio-sh/axio/pull/19),
   [#22](https://github.com/axio-sh/axio/pull/22),
   [#24](https://github.com/axio-sh/axio/pull/24)).
+- `find_files` finds files by glob without running a command. It skips
+  what `.gitignore` files and `.git/info/exclude` ignore, keeps hidden
+  files, stays inside the working directory, lists at most 500 paths and
+  says how many matched. It runs without approval, as a read does, and
+  `find_files:PATTERN` rules match the folder it searches. It never
+  names or counts a path that a `read_file` or `find_files` deny rule
+  matches, and skips a folder such a rule covers whole
+  ([#63](https://github.com/axio-sh/axio/pull/63)).
+- `search_files` searches file contents for literal text or a regular
+  expression without running a command, using the same walker as
+  `find_files` or searching one named file. It can list matching lines with
+  context, only file names or counts, pages with `limit` and `offset`,
+  and cuts long lines around the match. Binary files are skipped and
+  counted. It runs without approval, as a read does. A `read_file` or
+  `search_files` deny rule excludes files from matches and match totals.
+  Axio reports how many files and folders it withheld. A `read_file`
+  ask rule keeps the matching files unread. Regular
+  expressions use `regex-lite`, which adds about 50 KB
+  ([#65](https://github.com/axio-sh/axio/pull/65)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),
@@ -74,7 +93,7 @@ names, such as `AXIO_DIR`, may change before the first release.
   tree, with its configured hooks and filters switched off, as the trust
   question now says. The section is recorded when the session starts
   and sent unchanged after resume
-  ([#60](https://github.com/axio-sh/axio/pull/60)).
+  ([#66](https://github.com/axio-sh/axio/pull/66)).
 - Settings files set the model, approval rules and instruction size
   limits: `user-settings.json` beside the personal instruction file,
   then a project's `.axio/project-settings.json` and
@@ -130,6 +149,19 @@ names, such as `AXIO_DIR`, may change before the first release.
   workspace, then `&&`, needs no rule for the `cd`, in `axio ask` too;
   the commands after it are judged as usual
   ([#61](https://github.com/axio-sh/axio/pull/61)).
+- Reasoning levels from off to max, chosen with `axio ask --reasoning
+  LEVEL`, the `reasoning` setting, which a trusted project may set, or
+  `/reasoning LEVEL` in a session, where `/reasoning` shows the
+  model's levels and the one in effect. OpenAI models get
+  `reasoning.effort`, Anthropic models adaptive thinking with an effort
+  or a thinking budget, and endpoints that list their levels
+  `reasoning_effort`. A level the model lacks becomes the nearest it
+  has, with a notice, and none is sent where the bundled catalogue or
+  the endpoint does not list the model's levels. xhigh and max raise
+  the output limit, and automatic compaction starts earlier to leave
+  room for it, while a summary request reasons at high at most. The
+  JSON result gains `reasoning`, and session logs record each change
+  ([#64](https://github.com/axio-sh/axio/pull/64)).
 
 ### Removed
 

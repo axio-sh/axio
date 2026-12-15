@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "models": [
+    {
+      "provider": "openai", "id": "effort-model",
+      "context_window": 400000, "max_output": 50000, "input": ["text"],
+      "limits": {"source": "https://example.com/limits", "checked": "2026-01-01"},
+      "reasoning": {
+        "levels": ["off", "low", "medium", "high", "xhigh"], "default": "medium",
+        "source": "https://example.com/effort", "checked": "2026-01-01"
+      }
+    },
+    {
+      "provider": "openai", "id": "plain-model",
+      "reasoning": {"levels": [], "source": "https://example.com/plain", "checked": "2026-01-01"}
+    },
+    {"provider": "openai", "id": "unrecorded-model"},
+    {
+      "provider": "openai", "id": "window-model",
+      "context_window": 70000, "max_output": 128000, "input": ["text"],
+      "limits": {"source": "https://example.com/limits", "checked": "2026-01-01"},
+      "reasoning": {
+        "levels": ["low", "medium", "high", "xhigh", "max"], "default": "medium",
+        "source": "https://example.com/effort", "checked": "2026-01-01"
+      }
+    },
+    {
+      "provider": "anthropic", "id": "adaptive-model",
+      "context_window": 1000000, "max_output": 128000, "input": ["text"],
+      "limits": {"source": "https://example.com/limits", "checked": "2026-01-01"},
+      "reasoning": {
+        "levels": ["low", "medium", "high", "xhigh", "max"], "default": "high",
+        "thinking": "adaptive",
+        "source": "https://example.com/thinking", "checked": "2026-01-01"
+      }
+    },
+    {
+      "provider": "anthropic", "id": "budget-model",
+      "reasoning": {
+        "levels": ["off", "low", "medium", "high"], "default": "off",
+        "thinking": "budget",
+        "source": "https://example.com/thinking", "checked": "2026-01-01"
+      }
+    }
+  ]
+}

@@ -8,8 +8,9 @@ use axio_core::{Item, Reason, Status, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Body, Checkpoint, Damage, Error, Header, Listed, Record, Seen};
+use super::{Body, Checkpoint, Damage, Error, Header, Listed, Reasoning, Record, Seen};
 use crate::files::Digest;
+use crate::reasoning::Level;
 use crate::usage::{Spent, Usage};
 
 /// `,"crc":"` + eight hex digits + `"}`.
@@ -51,8 +52,15 @@ pub(super) enum Entry<'a> {
     Interrupted(Stop),
     Instructions(&'a [Listed]),
     Compaction(&'a Checkpoint),
+    Reasoning(Reasoning),
     Usage(&'a Spent),
     Commit,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Levels<T> {
+    requested: Option<T>,
+    level: Option<T>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -320,6 +328,7 @@ pub(super) fn encode(
         Entry::Interrupted(_) => "interrupted",
         Entry::Instructions(_) => "instructions",
         Entry::Compaction(_) => "compaction",
+        Entry::Reasoning(_) => "reasoning",
         Entry::Usage(_) => "usage",
         Entry::Commit => "commit",
     };
@@ -346,6 +355,13 @@ pub(super) fn encode(
         ),
         Entry::Instructions(files) => serde_json::to_writer(&mut *line, &Files { files }),
         Entry::Compaction(checkpoint) => serde_json::to_writer(&mut *line, checkpoint),
+        Entry::Reasoning(reasoning) => serde_json::to_writer(
+            &mut *line,
+            &Levels {
+                requested: reasoning.requested.map(Level::name),
+                level: reasoning.level.map(Level::name),
+            },
+        ),
         Entry::Usage(spent) => serde_json::to_writer(
             &mut *line,
             &SpentOut {
@@ -447,6 +463,21 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
         }
         "compaction" => {
             Body::Compaction(serde_json::from_value(envelope.body).map_err(|_| malformed)?)
+        }
+        "reasoning" => {
+            let levels: Levels<String> =
+                serde_json::from_value(envelope.body).map_err(|_| malformed)?;
+            let level = |name: Option<String>| match name {
+                None => Some(None),
+                Some(name) => Level::parse(&name).map(Some),
+            };
+            // A level this version does not know came from a newer Axio.
+            match (level(levels.requested), level(levels.level)) {
+                (Some(requested), Some(level)) => Body::Reasoning(Reasoning { requested, level }),
+                _ => Body::Unknown {
+                    kind: envelope.kind,
+                },
+            }
         }
         "usage" => Body::Usage(spent_in(envelope.body).ok_or(malformed)?),
         "commit" => Body::Commit,

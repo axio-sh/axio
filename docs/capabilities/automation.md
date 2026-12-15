@@ -239,11 +239,15 @@ permission modes keep working names until the first terminal release.
   With the development script, `provider` is `script` and `model` and
   `usage` are null. The result also has the turn's estimated `cost` and
   the session's `session_usage` and `session_cost` (RUN-040, RUN-041); a
-  cost the registry cannot estimate is null. Evidence: `tests/cli.rs`
+  cost the registry cannot estimate is null. `reasoning` gives the
+  reasoning level asked for, the level in effect and the model's levels
+  (PRV-012). Evidence: `tests/cli.rs`
   `json_events_are_keyed_by_item_and_end_with_a_result` and
   `the_json_result_names_the_model_and_sums_its_usage`,
   `tests/cli/usage.rs`
   `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`,
+  `tests/cli/reasoning.rs`
+  `a_level_the_model_lacks_becomes_the_nearest_with_a_notice`,
   and `tests/cli/endpoints.rs`
   `a_keyless_local_endpoint_edits_a_file_without_any_key` (statement 1),
   `interrupting_a_command_stops_its_process_tree_and_still_reports` and

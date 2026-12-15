@@ -45,6 +45,18 @@ never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
 endpoint's key. Without `key_variable` it sends no key. A project's
 settings can choose one of these models but cannot define an endpoint.
 
+### Reasoning level
+
+Choose how much the model reasons with `--reasoning LEVEL`, the
+`reasoning` setting or `/reasoning LEVEL` in a session: `off`,
+`minimal`, `low`, `medium`, `high`, `xhigh` or `max`, or `default` for
+the model's own. `/reasoning` shows the levels the model has and the
+one in effect. A level the model lacks becomes the nearest it has, with
+a notice. Axio sends a level only where its bundled model list, or an
+endpoint's `"reasoning"` list such as `["low", "medium", "high"]`, says
+which levels the model accepts; otherwise the model uses its default
+and a notice says so.
+
 ## Work in a session
 
 Run `axio` in a terminal to open an interactive session. Type a prompt
@@ -52,10 +64,10 @@ and press Enter. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. Esc stops a running command, Ctrl+C
 stops the turn, and Ctrl+D or Ctrl+C twice exits. `/resume` lists this
 folder's other sessions to continue one, `/branch` goes back to
-before an earlier prompt to revise it, and `/compact` summarises older
-work, with an optional note on what to keep. Near a known model's
-context limit, a turn summarises older work on its own before its next
-request and says so.
+before an earlier prompt to revise it, `/compact` summarises older
+work, with an optional note on what to keep, and `/reasoning` shows or
+changes the reasoning level. Near a known model's context limit, a turn
+summarises older work on its own before its next request and says so.
 
 ## Try it on real work
 
@@ -128,9 +140,10 @@ Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
 project's `.axio/project-settings.json` and `.axio/local-settings.json`
 apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model
-and add ask and deny rules, never allow rules or endpoints. Your own
-settings can also set `compaction.thresholds`, the context use in tokens
-at which a model's turns compact on their own. `AXIO_MODEL` and flags
+and reasoning level and add ask and deny rules, never allow rules or
+endpoints. Your own settings can also set `compaction.thresholds`, the
+context use in tokens at which a model's turns compact on their own.
+`AXIO_MODEL` and flags
 override every file. Requests also carry the project's `AGENTS.md`
 files, from the repository root to the working directory, and a short
 note of where the session started: the folder, operating system,

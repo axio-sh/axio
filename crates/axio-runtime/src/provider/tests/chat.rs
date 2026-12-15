@@ -116,7 +116,16 @@ fn a_keyless_local_server_runs_a_file_task_across_three_requests() {
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["read_file", "edit_file", "write_file"]);
+        assert_eq!(
+            names,
+            [
+                "read_file",
+                "edit_file",
+                "write_file",
+                "find_files",
+                "search_files"
+            ]
+        );
     }
     let messages = |n: usize| bodies[n]["messages"].as_array().unwrap().clone();
     assert_eq!(
