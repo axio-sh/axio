@@ -28,6 +28,9 @@ impl History {
         let at = match self.at {
             Some(at) if at >= prompts.len() => {
                 self.at = None;
+                if let Some(draft) = self.draft.take() {
+                    editor.set_draft(draft);
+                }
                 return false;
             }
             Some(0) => return false,

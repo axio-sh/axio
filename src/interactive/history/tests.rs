@@ -47,8 +47,10 @@ fn a_shorter_history_after_a_switch_stops_browsing() {
     let prompts = prompts();
     let mut history = History::default();
     let mut editor = Editor::new();
+    editor.set_text("original");
     history.older(&prompts, &mut editor);
     assert!(!history.older(&prompts[..1], &mut editor));
+    assert_eq!(editor.text(), "original");
     assert!(!history.browsing());
 }
 

@@ -167,6 +167,7 @@ struct Start {
     workspace: PathBuf,
     /// Whether its project is trusted, so Git may read its working tree.
     trusted: bool,
+    trust_label: &'static str,
 }
 
 /// The session log the worker will record into.
@@ -311,6 +312,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         places,
         workspace,
         trusted: loaded.trusted(),
+        trust_label: crate::config::trust_name(&loaded),
     };
     let mut prompts = Vec::new();
     let mut session_id = None;
@@ -1218,7 +1220,7 @@ impl Session {
     /// trusted, sets the session up again with its settings. `None`
     /// records nothing, so the next session asks again.
     fn decide(&mut self, answer: Option<Answer>) {
-        let Some(loaded) = self.trust.take() else {
+        let Some(mut loaded) = self.trust.take() else {
             return;
         };
         let Some(answer) = answer else {
@@ -1249,11 +1251,13 @@ impl Session {
                 &format!("{problem}. It holds for this session only."),
             );
         }
-        let waiting = permissions::waiting(if trusted {
+        loaded.standing = if trusted {
             Standing::Trusted
         } else {
             Standing::Declined
-        });
+        };
+        self.start.trust_label = crate::config::trust_name(&loaded);
+        let waiting = permissions::waiting(loaded.standing);
         self.unapplied = permissions::unapplied(&loaded.found.project, waiting);
         if trusted {
             let files: Vec<&str> = loaded
@@ -1391,14 +1395,8 @@ impl Session {
                 let id = self.transcript.output("Configuration");
                 let lines = crate::config::effective(&self.settings);
                 self.transcript.append(id, &lines.join("\n"));
-                self.transcript.append(
-                    id,
-                    if self.start.trusted {
-                        "\nProject trusted"
-                    } else {
-                        "\nProject settings inactive"
-                    },
-                );
+                self.transcript
+                    .append(id, &format!("\nProject trust: {}", self.start.trust_label));
                 self.transcript.finish(id, Outcome::Done);
             }
             Name::Status => self.show_status(),
@@ -2198,11 +2196,11 @@ impl Session {
             Some(Picker::Branch(row)) => *row,
             Some(Picker::Search(search)) => {
                 match (key.code, key.mods) {
-                    (KeyCode::Char('r'), Modifiers::CTRL) | (KeyCode::Up, _) => {
+                    (KeyCode::Char('r'), Modifiers::CTRL) | (KeyCode::Down, _) => {
                         let count = search.matches(&self.prompts).len();
                         search.picked = (search.picked + 1).min(count.saturating_sub(1));
                     }
-                    (KeyCode::Down, _) => search.picked = search.picked.saturating_sub(1),
+                    (KeyCode::Up, _) => search.picked = search.picked.saturating_sub(1),
                     (KeyCode::Backspace, _) => {
                         search.query.pop();
                         search.picked = 0;

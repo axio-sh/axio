@@ -557,6 +557,7 @@ fn setup_config_shows_the_current_session_override_without_a_request() {
         "from the next request",
     );
     session.type_until(b"/config\r", "model: opencode-go:deepseek-v4-pro (flag)");
+    session.shows("Project trust: no project settings");
     let screen = session.contents();
     assert!(
         screen.contains("Precedence") && !screen.contains("synthetic-model-key"),
@@ -575,5 +576,27 @@ fn setup_picker_error_keeps_the_draft() {
     session.type_until(b"\x07", "must name a model catalogue");
     assert!(session.contents().contains("› Review my draft"));
     session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn setup_search_arrows_follow_the_visible_rows() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "two.json",
+        &json!({"replies":[[{"text":"First reply"}],[{"text":"Second reply"}]]}).to_string(),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("two.json")));
+    session.type_until(b"Earlier prompt\r", "First reply");
+    session.idle();
+    session.type_until(b"Later prompt\r", "Second reply");
+    session.idle();
+    session.type_until(b"\x12", "▸ Later prompt");
+    session.type_until(b"\x1b[B", "▸ Earlier prompt");
+    session.type_until(b"\x1b[A", "▸ Later prompt");
+    session.type_until(b"\x12", "▸ Earlier prompt");
+    session.send(b"\x1b");
+    session.until("search dismissed", |s| !s.contains("Search prompts:"));
+    session.send(b"\x04");
     assert!(session.exit().success());
 }

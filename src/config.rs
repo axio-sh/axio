@@ -57,7 +57,7 @@ fn layer_name(layer: Layer) -> &'static str {
     }
 }
 
-fn trust_name(loaded: &Loaded) -> &'static str {
+pub(crate) fn trust_name(loaded: &Loaded) -> &'static str {
     if loaded.found.waiting().next().is_none() {
         return "no project settings";
     }

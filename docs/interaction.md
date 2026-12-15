@@ -107,6 +107,7 @@ line-editing keys, a kill ring and undo (Ctrl+_).
 | Enter | Send. While Axio works, steer the current turn |
 | Alt+Enter | While Axio works, queue a follow-up for after the turn |
 | Shift+Enter, Ctrl+J, or `\` then Enter | New line |
+| Ctrl+G | Open providers while idle, keeping the draft |
 | Up, Down, Ctrl+R | Move between lines, then through history; search history |
 | `@` / `/` at the start | Pick a file / pick a command |
 | Ctrl+D | Exit when the draft is empty |
