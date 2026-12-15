@@ -1130,9 +1130,21 @@ fn an_overflow_compacts_and_the_request_is_sent_once_more_and_context_use_shows(
     session.type_until(b"Change one to two\r", "notes.txt now says two.");
     session.shows("Compacted 3 items automatically · ~");
     session.idle();
-    // The latest reply's 520 in and 9 out, not the turn's sum, and no
-    // share of a window the model does not have.
-    shows_wrapped(&mut session, "context 529 tokens (window unknown)");
+    // The latest reply's 520 in and 9 out, not the turn's sum, and
+    // neither the unknown cost nor the unknown window: `/usage` says so.
+    shows_wrapped(&mut session, "out · context 529 tokens");
+    assert!(!session.contents().contains("window unknown"));
+    session.type_until(b"/usage\r", "Usage");
+    session.idle();
+    let screen = session.contents();
+    assert!(
+        screen.contains("Turn:") && screen.contains("Session:"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Context: 529 tokens (window unknown)"),
+        "{screen}"
+    );
     session.send(b"\x04");
     assert!(session.exit().success());
     let mut requests = Vec::new();
@@ -1165,6 +1177,27 @@ fn the_turn_line_shows_context_use_against_the_window() {
     shows_wrapped(&mut session, "· context 529 of 2,000 tokens (26%)");
     session.send(b"\x04");
     assert!(session.exit().success());
+    let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);
+    resumed.type_until(b"/usage\r", "Usage");
+    resumed.idle();
+    let totals = resumed.contents();
+    assert!(totals.contains("Session: 830 tokens in"), "{totals}");
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    workspace.put("slow.json", r#"{"replies":[[{"pause_ms":20000}]]}"#);
+    let mut busy = Session::launch(
+        &workspace,
+        Some(&workspace.0.join("slow.json")),
+        &["--continue"],
+        &[],
+    );
+    busy.type_until(b"Wait\r", "Waiting for reply");
+    busy.type_until(b"/usage\r", "Usage");
+    let screen = busy.contents();
+    assert!(screen.contains("Session: 830 tokens in"), "{screen}");
+    busy.type_until(b"\x03", "Stopped.");
+    busy.send(b"\x04");
+    assert!(busy.exit().success());
     for _ in 0..2 {
         server.request();
         server.closed();
@@ -1762,9 +1795,78 @@ fn focused_reviews_and_pickers_replace_the_empty_composer() {
     });
     let screen = session.contents();
     assert!(screen.find("deepseek-v4.1-flash").unwrap() < screen.find("kimi-k3").unwrap());
-    session.type_until(b"flash", "Choose a model · flash");
+    session.type_until(b"flash", "Filter › flash");
+    let screen = session.screen.screen();
+    let (row, column) = screen.cursor_position();
+    let filter = screen.rows(0, COLS).nth(usize::from(row)).unwrap();
+    assert!(filter.starts_with("Filter › flash"), "{filter}");
+    assert_eq!(column, 14);
+    assert!(!screen.hide_cursor());
     session.shows("deepseek-v4.1-flash");
     session.type_until(b"\x1b", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn daily_menus_keep_the_workspace_and_prompt_in_view() {
+    let workspace = Workspace::new();
+    workspace.put("work/example.txt", "file");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    for (keys, item) in [("/", "List the commands"), ("@ex", "example.txt")] {
+        session.type_until(keys.as_bytes(), item);
+        let screen = session.contents();
+        assert!(
+            screen.contains("New session") && screen.contains("work"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("──") && screen.contains(&format!("› {keys}")),
+            "{screen}"
+        );
+        session.send(b"\x1b");
+        session.until("menu dismissed", |screen| {
+            !screen.contains(item) && screen.contains(&format!("› {keys}"))
+        });
+        session.type_until(b"\x15", "Ask Axio");
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn daily_status_usage_and_exit_are_local_and_leave_the_session_resumable() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/status\r", "Workspace:");
+    session.shows("Offline script");
+    session.shows("/permissions");
+    session.type_until(b"/usage\r", "No usage reported");
+    session.type_until(b"Say hello\r", "Hello from the script.");
+    session.idle();
+    session.type_until(b"/status\r", "Resume with");
+    session.send(b"/exit\r");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert_eq!(records.iter().filter(|r| r["kind"] == "prompt").count(), 1);
+    assert_eq!(records[1]["body"]["text"], "Say hello");
+}
+
+#[test]
+fn daily_home_workspace_is_explicit() {
+    let workspace = Workspace::new();
+    let dir = fs::canonicalize(workspace.work()).unwrap();
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &[],
+        &[("HOME", dir.to_str().unwrap())],
+    );
+    let screen = session.contents();
+    assert!(
+        screen.contains("home folder") && screen.contains(" · ~ · "),
+        "{screen}"
+    );
     session.send(b"\x04");
     assert!(session.exit().success());
 }

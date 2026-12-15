@@ -1991,7 +1991,9 @@ compare the request's context use with the model's threshold, and
   (420 cached) · 49 out · ~$0.0016 · context 529 of 2,000 tokens
   (26%)`, `context ~1,204 of 2,000 tokens (60%, estimated)`, or
   `context 529 tokens (window unknown)` for a model whose window is
-  unknown, which shows no share. The line shows only after a reply
+  unknown, which shows no share. The interactive line keeps the count
+  and estimate marker, leaving the detailed labels to `/usage`.
+  The line shows only after a reply
   reported usage, so a turn that fails first still says why in one
   line; the JSON result always carries the value, estimated if need be.
   The script has no model and reports none. The worker passes context and session cost to
@@ -2512,8 +2514,10 @@ the terminal.
 · 49 out · ~$0.0016`, and adds the session's cost, such as `· session
 ~$0.0018`, once earlier replies count. Cache reads and writes are shown
 when a reply reported any. A compaction's row adds its tokens and cost,
-and the session total counts it. A cost Axio cannot estimate reads
-`cost unknown`, never `$0`. Under a dollar, costs show four decimal
+and the session total counts it. The short turn line omits unknown
+prices. `/usage` reads the latest worker summary or the opened log's
+totals before the first resumed turn. It and the exit summary report
+`cost unknown` for missing prices. Under a dollar, costs show four decimal
 places, or `<$0.0001`. Before the resume line, the exit prints the
 session's total, such as `This session used 854 tokens in (420 cached)
 · 61 out · ~$0.0018`, counting replies from before a resume. A turn in

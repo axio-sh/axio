@@ -129,6 +129,8 @@ fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
     session.shows("Needs a key");
     session.type_until(b"anthropic", "needs ANTHROPIC_API_KEY");
     session.type_until(b"\x15small", "8K window · $2 in, $8 out per 1M tokens");
+    // The filter has its own line.
+    session.shows("Filter › small");
     session.until("the filtered picker", |contents| {
         !contents.contains("unpriced-model")
     });

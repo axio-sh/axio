@@ -15,6 +15,23 @@ adds its entry under Unreleased.
   Run it in the original folder or confirm the change interactively
   with `axio --session ID` ([#81](https://github.com/axio-sh/axio/pull/81)).
 
+### Added
+
+- Use `/status` to check the workspace, model and resume command,
+  `/usage` to inspect turn and session totals and `/exit` to leave
+  an idle session ([#82](https://github.com/axio-sh/axio/pull/82)).
+
+### Changed
+
+- The model picker shows where typing goes and which pane has focus.
+  Command and file menus keep the workspace visible when space allows.
+  Starting at home or the filesystem root explains the scope of reads
+  ([#82](https://github.com/axio-sh/axio/pull/82)).
+- Replies wrap prose at up to 100 columns and keep code lines intact.
+  Interactive turn summaries omit unknown prices and window sizes.
+  `/usage` gives the full breakdown. Headless output is unchanged
+  ([#82](https://github.com/axio-sh/axio/pull/82)).
+
 ### Fixed
 
 - File completion keeps large pastes intact. Quote paths with spaces

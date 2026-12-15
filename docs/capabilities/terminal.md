@@ -55,7 +55,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
 | TUI-045 | Status line | ✓ | 05 | Partially implemented |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
-| TUI-047 | Session status summary |  | 13 | Planned |
+| TUI-047 | Session status summary |  | 13 | Partially implemented |
 | TUI-048 | Settings picker | ✓ | 07 | Planned |
 | TUI-049 | Exit line with resume command | ✓ | 06 | Implemented |
 | TUI-050 | Terminal title |  | 07 | Planned |
@@ -438,7 +438,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   resize never moves it above the live region. Statement 2 needs the
   manual input method check, which has not been done. Evidence:
   `crates/axio-term/src/inline/tests.rs`
-  (`the_cursor_rests_at_the_edit_point_between_frames`,
+  (`the_cursor_shows_only_at_an_edit_point_and_after_leaving`,
+  `a_cursor_in_a_folded_footer_row_is_hidden`,
+  `the_cursor_rests_at_the_edit_point_between_frames`,
   `a_cursor_in_a_folded_footer_row_rests_at_the_region_start`,
   `a_resize_with_the_cursor_in_the_footer_never_moves_above_the_region`)
   and `crates/axio-term/src/editor/tests.rs`
@@ -841,8 +843,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   session renders assistant text as Markdown as it streams. Headings,
   emphasis, inline code, lists, task lists, quotes, rules, fenced code
   and tables render; a link shows its label, then its target. Prose
-  wraps between words at the width of the moment, with list and quote
-  marks beside every row. Code lines stay whole in scrollback, so the
+  wraps between words at up to 100 columns, including list and quote
+  marks. See `crates/axio-term/src/inline/tests.rs`
+  (`live_prose_matches_what_commits_at_every_width`,
+  `wide_windows_keep_code_and_tables_at_full_width`). Code lines stay whole in scrollback, so the
   terminal wraps them and they copy intact. A table narrows its widest
   columns, keeping each column's longest word whole where the width
   allows, and wraps cells within them; a window too narrow for one cell
@@ -1187,7 +1191,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   and pickers take focus. Permission mode, sandbox status, pending count
   and field preferences remain open. See `src/interactive/status.rs` and
   `tests/cli/interactive.rs` (`first_frame_shows_active_model_and_folder_without_a_request`,
-  `focused_reviews_and_pickers_replace_the_empty_composer`).
+  `focused_reviews_and_pickers_replace_the_empty_composer`,
+  `daily_menus_keep_the_workspace_and_prompt_in_view`,
+  `daily_home_workspace_is_explicit`).
   · **Docs.** [Status line](../interaction.md#showing-work)
 
 ## TUI-046 · Startup header and hints
@@ -1213,15 +1219,21 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Behaviour.** A command prints a read-only inline summary of the
   current session. It reads only local state and makes no network
   request.
-- **Scope.** Not included: editing; rules are changed with
-  `/permissions`.
+- **Scope.** Read-only. `/permissions` lists the rules and their origins.
 - **Depends on.** TUI-024
 - **Acceptance.**
   1. The summary lists session id, model, workspace, permission mode,
      active rules and connected tool servers.
   2. Producing it opens no connection.
 - **Verification.** PTY script.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+- **Stage.** 13 · **Status.** Partially implemented. `/status` reports the
+  workspace, model, reasoning and resume command when available.
+  `/permissions` lists active rules separately. Permission modes and
+  connected servers remain open. `/usage` reports the latest available
+  breakdown. See `tests/cli/interactive.rs`
+  (`daily_status_usage_and_exit_are_local_and_leave_the_session_resumable`,
+  `the_turn_line_shows_context_use_against_the_window`).
+  · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
 
 ## TUI-048 · Settings picker
 

@@ -97,9 +97,10 @@ allows, context use, estimated spend and the folder. A running
 command shows its latest lines and how long it has run. Esc stops a
 running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
 finished call, including its bounded result, and Ctrl+D or Ctrl+C
-twice exits. Type `/` for the
-commands, which run in Axio and never reach the model; `/help` lists
-them. Type `@` to pick a file in this folder. Sending `@path` or
+twice exits. Type `/` for local commands. `/status` shows the workspace,
+model and resume command. `/usage` shows the latest breakdown and
+session totals. `/exit` closes an idle session. Type `@` to pick a file
+in this folder. Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read.
 Quote paths with spaces, as in `@"my notes/plan.md":10-40`.
 `/provider` opens
@@ -177,14 +178,16 @@ to stderr, and its `--json` events carry the same counts and costs.
 Estimates use prices bundled with Axio for the OpenAI and Anthropic
 models it knows, each recorded with its source page and the date it was
 checked; your provider's bill is authoritative. A model without bundled
-prices, such as one at your own endpoint, shows `cost unknown`, never
-`$0`.
+prices has no cost estimate. The interactive turn line omits missing
+prices. Check `/usage`, the exit summary or `axio ask` for an explicit
+`cost unknown`.
 
 The line ends with how much of the model's context window the
 conversation fills, from the latest reply's count, such as `context
-529 of 2,000 tokens (26%)`. An estimate starts with `~` and says
-`estimated`, and a model whose window Axio does not know shows
-`window unknown`. With `--json` the result's `context` carries the same
+529 of 2,000 tokens (26%)`. An estimate starts with `~`. When the window
+is unknown, the interactive line shows only the token count.
+`/usage` and `axio ask` spell out `estimated` and `window unknown` when
+applicable. With `--json` the result's `context` carries the same
 value. When a provider refuses a request as too long for the model
 before replying, Axio compacts the conversation once, says so, and
 sends the request again; if it is still too long, the turn ends.

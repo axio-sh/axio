@@ -372,6 +372,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         pending_prompt: None,
         running_model: None,
         status: status::Status::default(),
+        usage_details: None,
         turn_started: Instant::now(),
     };
     let result = session.run();
@@ -737,6 +738,7 @@ struct Session {
     /// The model of the worker's provider, once it has started.
     running_model: Option<String>,
     status: status::Status,
+    usage_details: Option<String>,
     turn_started: Instant,
 }
 
@@ -775,6 +777,7 @@ impl Session {
         thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || read_input(&input))?;
+        self.warn_scope();
         self.reindex();
         if self.trust.is_some() {
             self.ask_trust();
@@ -885,7 +888,7 @@ impl Session {
                         self.refresh_menu();
                     }
                 }
-                if exit {
+                if exit || self.closing {
                     return Ok(());
                 }
             }
@@ -1088,6 +1091,10 @@ impl Session {
                 self.transcript.notice(Notice::Info, NO_MODEL);
             }
             Backend::Ready(model) => {
+                if let Log::Continue { spent, .. } = &model.log {
+                    self.usage_details = Some(crate::usage::details(None, spent, None));
+                    self.status.cost = spent.cost();
+                }
                 if let Some(notice) = View::of(&model.provider).notice() {
                     self.transcript.notice(Notice::Info, &notice);
                 }
@@ -1323,6 +1330,9 @@ impl Session {
             Name::Branch => self.open_branches(),
             Name::Undo => self.undo_command(),
             Name::Permissions => self.show_permissions(),
+            Name::Status => self.show_status(),
+            Name::Usage => self.show_usage(),
+            Name::Exit => self.closing = true,
         }
     }
 
@@ -1896,6 +1906,7 @@ impl Session {
             None => "Started a new session.".to_owned(),
         };
         self.status = status::Status::default();
+        self.usage_details = None;
         self.prompts.clear();
         self.details.clear();
         self.approved = Arc::default();
@@ -2201,6 +2212,7 @@ impl Session {
             }
         };
         resumed(&mut self.transcript, &id, &branch, files.root());
+        self.usage_details = Some(crate::usage::details(None, &spent, None));
         self.status = status::Status {
             context: None,
             cost: spent.cost(),
@@ -2460,7 +2472,13 @@ impl Session {
                 outcome,
                 failure,
                 usage,
-            } => self.ended(outcome, failure, usage),
+                details,
+            } => {
+                if details.is_some() {
+                    self.usage_details = details;
+                }
+                self.ended(outcome, failure, usage);
+            }
             Update::Closed {
                 lingering,
                 failure,
@@ -2717,12 +2735,18 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
+        let mut focus_cursor = None;
         if self.branching {
             above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
         } else if let Some(Picker::Models(picker)) = &self.picker {
             let space =
                 half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
-            above.extend(picker.lines_within(space, cols));
+            let (lines, cursor) = picker.render(space, cols);
+            focus_cursor = cursor.map(|(row, column)| Cursor {
+                row: above.len() + row,
+                column,
+            });
+            above.extend(lines);
         } else if let Some(Picker::Undo(conflict)) = &self.picker {
             let space = half.saturating_sub(above.len() + 1);
             above.extend(conflict.rows(space));
@@ -2869,8 +2893,17 @@ impl Session {
                 )]),
             }
         }
+        // Reserve the editor and its workspace line before sizing the list.
+        let frame = self.approval.is_none() && self.picker.is_none();
+        let status = frame && half >= above.len() + 4 && cols >= 24;
+        let divider = status && half >= above.len() + 5 && cols >= 36;
+        let room_for_menu =
+            half.saturating_sub(above.len() + 1 + usize::from(status) + usize::from(divider));
+        if divider {
+            above.push(vec![("─".repeat(cols.saturating_sub(1)), DIM)]);
+        }
         if let Some(specs) = self.menu() {
-            let room = half.saturating_sub(above.len() + 2).max(1);
+            let room = room_for_menu.saturating_sub(1).max(1);
             let picked = self.menu.picked.min(specs.len() - 1);
             let first = picked.saturating_sub(room - 1);
             let width = specs
@@ -2885,11 +2918,23 @@ impl Session {
                     Style::PLAIN
                 };
                 above.push(vec![
-                    (format!("  {:width$}", commands::usage(spec)), style),
+                    (
+                        format!(
+                            "{}{:width$}",
+                            if place == picked { "▸ " } else { "  " },
+                            commands::usage(spec)
+                        ),
+                        style,
+                    ),
                     (format!("  {}", spec.summary), DIM),
                 ]);
             }
-            above.push(vec![(MENU_HINT.into(), DIM)]);
+            let hint = if cols >= MENU_HINT.chars().count() {
+                MENU_HINT
+            } else {
+                "↑↓ pick · Enter run · Esc hide"
+            };
+            above.push(vec![(hint.into(), DIM)]);
         } else if self.mention_token().is_some() && !self.mentions.hidden {
             let draft = self.control.editor().text();
             let cursor = self.control.editor().cursor();
@@ -2899,7 +2944,7 @@ impl Session {
                 let exact = hits
                     .get(picked)
                     .is_some_and(|path| mentions::sends(&token, path));
-                let room = half.saturating_sub(above.len() + 1).max(1);
+                let room = room_for_menu.max(1);
                 above.extend(mentions::rows(
                     self.mentions.picked,
                     &hits,
@@ -2917,15 +2962,7 @@ impl Session {
         let reviewing = self.approval.is_some();
         let focused = reviewing || self.picker.is_some();
         let show_editor = !focused || !self.control.editor().is_empty();
-        let quiet = !reviewing
-            && self.picker.is_none()
-            && self.menu().is_none()
-            && self.mention_token().is_none();
-        let status =
-            (quiet && half >= above.len() + 3 && cols >= 24).then(|| self.status_row(cols));
-        if status.is_some() && half >= above.len() + 5 && cols >= 36 {
-            above.push(vec![("─".repeat(cols.saturating_sub(1)), DIM)]);
-        }
+        let status = (status && half >= above.len() + 2).then(|| self.status_row(cols));
         let editor_rows = half
             .saturating_sub(above.len() + usize::from(status.is_some()))
             .max(1);
@@ -2953,10 +2990,14 @@ impl Session {
         let rows: Vec<&[Span]> = footer.iter().map(Vec::as_slice).collect();
         self.inline.set_footer(&rows);
         let cursor = view.cursor();
-        self.inline.set_cursor(show_editor.then_some(Cursor {
-            row: offset + cursor.row,
-            column: cursor.column,
-        }));
+        self.inline.set_cursor(if focused {
+            focus_cursor
+        } else {
+            Some(Cursor {
+                row: offset + cursor.row,
+                column: cursor.column,
+            })
+        });
         self.draw_frame()
     }
 

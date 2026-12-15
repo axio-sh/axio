@@ -214,7 +214,8 @@ fn the_picker_filters_as_you_type_and_enter_or_ctrl_s_choose() {
 fn the_picker_shows_the_query_the_rows_and_the_keys() {
     let mut picker = Picker::new(sample(), Some("openai:gpt-wide".into()));
     let lines = texts(&picker.lines(30));
-    assert_eq!(lines[0], "Choose a model · type to filter");
+    assert_eq!(lines[0], "Choose a model · 6 models");
+    assert_eq!(lines[1], "Filter › type to filter");
     assert!(
         lines
             .iter()
@@ -359,9 +360,14 @@ fn a_narrow_picker_keeps_rows_within_the_width() {
     }
     let narrow = texts(&picker.lines_within(30, 40));
     assert!(
-        narrow
-            .iter()
-            .any(|l| l.contains("openai:gpt-wide  current"))
+        narrow.iter().any(|l| l == "› gpt-wide  current"),
+        "{narrow:#?}"
+    );
+    // Without room for the provider label, a narrow row names its provider.
+    let short = texts(&picker.lines_within(6, 40));
+    assert!(
+        short.iter().any(|l| l == "› openai:gpt-wide  current"),
+        "{short:#?}"
     );
     assert_eq!(
         narrow.last().unwrap(),
@@ -383,7 +389,7 @@ fn compact_rows_keep_the_current_and_missing_key_labels_whole() {
     rows[3].spec = "opencode-go:deepseek-v4.1-flash".into();
     let current = rows[3].spec.clone();
     let mut picker = Picker::new(rows, Some(current));
-    let shown = texts(&picker.lines_within(30, 40));
+    let shown = texts(&picker.lines_within(7, 40));
     assert!(shown.iter().any(|l| l.ends_with("in use")), "{shown:#?}");
     picker.key(Key::plain(KeyCode::Left));
     let shown = texts(&picker.lines_within(30, 40));
@@ -454,4 +460,87 @@ fn narrow_hints_keep_key_setup_and_navigation_actionable() {
         lines.iter().any(|s| s.contains("Ctrl+U clear")),
         "{lines:#?}"
     );
+}
+
+#[test]
+fn the_filter_has_its_own_line_with_the_cursor_after_the_query() {
+    let mut picker = Picker::new(sample(), Some("openai:gpt-wide".into()));
+    let lines = texts(&picker.lines_within(14, 92));
+    assert!(
+        lines[0].starts_with("Choose a model · 6 models"),
+        "{lines:#?}"
+    );
+    let (row, col) = picker.cursor_within(14, 92).unwrap();
+    assert_eq!(lines[row], "Filter › type to filter");
+    assert_eq!(col, axio_term::width("Filter › "));
+    picker.paste("wide");
+    let lines = texts(&picker.lines_within(14, 92));
+    assert!(lines[0].contains("2 of 6 models"), "{lines:#?}");
+    let (row, col) = picker.cursor_within(14, 92).unwrap();
+    assert!(lines[row].starts_with("Filter › wide"), "{lines:#?}");
+    assert_eq!(col, axio_term::width("Filter › wide"));
+    // A long query keeps its end and the cursor in view.
+    picker.paste(&"x".repeat(60));
+    let (row, col) = picker.cursor_within(14, 30).unwrap();
+    let lines = texts(&picker.lines_within(14, 30));
+    assert!(col < 30 && lines[row].ends_with('x'), "{lines:#?}");
+    // Every height that shows the filter places the cursor on it.
+    for height in 0..16 {
+        let lines = texts(&picker.lines_within(height, 40));
+        if let Some((row, col)) = picker.cursor_within(height, 40) {
+            assert!(row < lines.len() && col < 40, "{height} {lines:#?}");
+            assert!(lines[row].contains("x"), "{height} {lines:#?}");
+        }
+    }
+    assert!(picker.cursor_within(3, 40).is_some());
+}
+
+#[test]
+fn hidden_key_entry_has_no_filter_cursor() {
+    let mut picker = Picker::new(sample(), None);
+    assert!(picker.providers("anthropic"));
+    picker.blocked = Some("Key entry timed out. Nothing was saved.");
+    assert_eq!(picker.cursor_within(14, 92), None);
+}
+
+#[test]
+fn only_the_focused_pane_marks_its_choice_and_names_read_as_people_write_them() {
+    let mut picker = Picker::new(sample(), Some("openai:gpt-wide".into()));
+    let lines = texts(&picker.lines_within(14, 92));
+    let screen = lines.join("\n");
+    assert_eq!(screen.matches('›').count(), 2, "{screen}");
+    assert!(screen.contains("OpenAI models · 1 of 2"), "{screen}");
+    assert!(
+        lines.iter().any(|l| l.contains("› gpt-wide  current")),
+        "{screen}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("› OpenAI")), "{screen}");
+    picker.key(Key::plain(KeyCode::Left));
+    let lines = texts(&picker.lines_within(14, 92));
+    assert!(lines.iter().any(|l| l.contains("› OpenAI")), "{lines:#?}");
+    assert!(
+        !lines.iter().any(|l| l.contains("› gpt-wide")),
+        "{lines:#?}"
+    );
+    assert!(lines.last().unwrap().contains("Enter models"), "{lines:#?}");
+    // A narrow pane names models by id under a label naming the provider.
+    picker.key(Key::plain(KeyCode::Right));
+    let narrow = texts(&picker.lines_within(14, 40));
+    assert!(
+        narrow.iter().any(|l| l.starts_with("OpenAI models")),
+        "{narrow:#?}"
+    );
+    assert!(
+        narrow.iter().any(|l| l == "› gpt-wide  current"),
+        "{narrow:#?}"
+    );
+}
+
+#[test]
+fn filtering_offers_a_way_to_clear_it() {
+    let mut picker = Picker::new(sample(), Some("openai:gpt-wide".into()));
+    picker.paste("mini");
+    let lines = texts(&picker.lines_within(14, 92));
+    let (row, _) = picker.cursor_within(14, 92).unwrap();
+    assert!(lines[row].ends_with("Ctrl+U clear"), "{lines:#?}");
 }

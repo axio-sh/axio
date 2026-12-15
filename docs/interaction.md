@@ -149,13 +149,24 @@ word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help` and `/permissions` run immediately. Other commands stay in the
-editor with a notice so you can submit them when the turn ends.
+`/help`, `/status`, `/usage` and `/permissions` run immediately. Other
+commands, including `/exit`, wait in the editor for you to submit again.
+The command and file menus keep the divider, prompt and workspace row
+when space permits. At home the workspace reads `~`. Starting there or
+at the filesystem root explains the scope of file reads.
+
+`/status` reports the workspace, model, reasoning when available and
+how to resume a recorded session. `/usage` shows the last completed
+turn and session totals. After resume or manual compaction it shows
+session totals until another turn completes. Missing prices and limits
+are explicit here and omitted from the short turn line.
 
 **Choosing a model.** Open `/provider [NAME]` to browse providers or
 `/model` to start at the active model, even if unlisted. At 60 columns
 or more, moving down the provider list updates the models alongside it.
-Narrow terminals show the focused pane. Tab switches panes. Left goes
+Narrow terminals show the focused pane. Only the focused pane has a
+selection arrow. The current model keeps its own label. The cursor sits
+in the filter and disappears during hidden key entry. Tab switches panes. Left goes
 to providers and Right to models. Type to filter across providers,
 Ctrl+U to clear, Esc to close. Window, price and reasoning details
 appear when known.
