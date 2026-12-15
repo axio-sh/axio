@@ -3169,3 +3169,10 @@ progress, unchanged queued byte counts, a deliberately missed wake,
 terminal modes and the original diagnostic or exit code. Unix checks readiness and descriptor flags. Windows checks
 pending I/O and verifies the console has only the fixture process before
 sending Ctrl+C. A watchdog kill fails the test.
+
+## Public documentation
+
+The [public content contract](public-docs.md) defines what consumers
+may import at an exact source revision. Runtime parsers, command
+registries and synthetic tests own the behaviour. Rendering and
+deployment are independent of the executable and release workflow.

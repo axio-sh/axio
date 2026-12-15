@@ -12,6 +12,9 @@ Build it from this repository with `cargo build --release --locked` and
 run `target/release/axio`. `ax` is the intended shortcut; this
 repository does not install it or replace an existing executable.
 
+Start with [your first task](docs/guides/first-task.md) or
+[troubleshooting](docs/guides/troubleshooting.md).
+
 ## Choose a model
 
 Set a model with `--model ID`, the `AXIO_MODEL` variable or a settings
@@ -56,7 +59,8 @@ gateway or a model server on your machine. Define it in
 
 An endpoint must use HTTPS unless it is marked `"local": true`. A local
 endpoint may use plain HTTP, connects only to loopback addresses and
-never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another
+never receives `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENCODE_GO_API_KEY` or another
 endpoint's key. Without `key_variable` it sends no key. A project's
 settings can choose one of these models but cannot define an endpoint.
 Give a model its context window with `"context_windows": {"coder":
@@ -84,7 +88,7 @@ show where they go. Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. A running
 command shows its latest lines and how long it has run. Esc stops a
 running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
-finished call, such as a command's whole output, and Ctrl+D or Ctrl+C
+finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for the
 commands, which run in Axio and never reach the model; `/help` lists
 them. Type `@` to pick a file in this folder. Sending `@path` or
@@ -107,7 +111,7 @@ the version you use stays put while the code changes. From a checkout:
 ```sh
 git worktree add --detach ../axio-eval origin/main
 cd ../axio-eval
-just build   # or: cargo build --locked --release
+just build
 ```
 
 `target/release/axio --version` then names the commit it was built
@@ -215,7 +219,7 @@ filters switched off, to summarise the working tree.
 model's key still needs; words after it narrow the list. `axio doctor`
 checks the folders, settings files, project trust, default model, its
 key and your endpoints, and gives a fix for each problem. Both read
-only local settings and the environment, never print a key and make no
+settings, the environment and saved credentials, never print a key and make no
 request, and `--json` writes one object per line.
 
 Run `axio --help` for the full usage.

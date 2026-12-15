@@ -54,3 +54,9 @@ evidence. The rehearsal does not install a shortcut or modify PATH.
   the release ID, exact tag, commit, versioned release notes and verified
   asset list. On withdrawal remove download offers and leave earlier
   installations and data untouched. Never move the tag.
+- Verify the [public content contract](public-docs.md) and every source
+  in [the allowlist](public.json) at the exact release commit. Run
+  `just check` and `python3 -B -m unittest discover -s scripts`.
+  Check the guide on clean hosts, review migration and rollback steps
+  and confirm the release channel and signed asset inventory. Keep
+  prereleases out of stable feeds. Website rollout is a separate review.

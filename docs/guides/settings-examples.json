@@ -1,0 +1,36 @@
+[
+  {
+    "id": "local-model",
+    "layer": "user",
+    "valid": true,
+    "settings": {
+      "model": "local:coder",
+      "endpoints": {
+        "local": {
+          "base_url": "http://127.0.0.1:8080/v1",
+          "models": ["coder"],
+          "local": true,
+          "context_windows": {"coder": 32768}
+        }
+      }
+    }
+  },
+  {
+    "id": "deny-shell",
+    "layer": "project",
+    "valid": true,
+    "settings": {"permissions": {"deny": ["shell"]}}
+  },
+  {
+    "id": "project-cannot-grant",
+    "layer": "project",
+    "valid": false,
+    "settings": {"permissions": {"allow": ["shell"]}}
+  },
+  {
+    "id": "unknown-setting",
+    "layer": "user",
+    "valid": false,
+    "settings": {"unknown_field": true}
+  }
+]

@@ -1569,3 +1569,28 @@ fn process_rules_do_not_accept_patterns_they_could_never_match() {
         }
     }
 }
+
+#[test]
+fn public_settings_examples_match_the_parser() {
+    let examples = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides/settings-examples.json"),
+    )
+    .unwrap();
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&examples).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let layer = match case["layer"].as_str().unwrap() {
+            "user" => Layer::User,
+            "project" => Layer::Project,
+            _ => panic!("unknown settings layer"),
+        };
+        let file = File::parse(&case["settings"].to_string(), "example.json", layer);
+        assert_eq!(
+            file.problems.is_empty() && file.user_only.is_empty(),
+            case["valid"].as_bool().unwrap(),
+            "{case}: {:?}, user only: {:?}",
+            file.problems,
+            file.user_only
+        );
+    }
+}

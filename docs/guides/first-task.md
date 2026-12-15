@@ -1,0 +1,67 @@
+# Your first task
+
+This series is available from source. No installer, shortcut or desktop
+app ships with the candidate. Keep your old executable, settings and
+sessions. The new CLI does not migrate earlier data from `~/.axio` or
+`AXIO_HOME`. A project's `.axio` folder is separate from that home folder.
+
+## Build and identify your copy
+
+Use Git, Rust through rustup (the checkout pins the toolchain), and a
+native linker. On macOS install the command line tools. On Linux install
+a C toolchain, pkg-config and OpenSSL development headers. On Windows
+use Visual Studio Build Tools with C++ and a Windows SDK. The rehearsal
+targets Apple silicon, Linux x86-64 with glibc and Windows x86-64 with
+MSVC. Windows interactive use is still being tested.
+
+In a fresh checkout of the reviewed revision, run:
+
+```sh
+git rev-parse HEAD
+cargo build --release --locked
+./target/release/axio --version
+```
+
+In PowerShell use `.\target\release\axio.exe --version` for the last
+step. Keep the Git revision alongside the version. Plain Cargo builds
+can omit the revision. On a clean checkout with Bash and just, `just
+build` embeds a short revision. Check `type -a axio` or PowerShell's
+`Get-Command axio -All` to identify older installations. Use the absolute
+path of the new executable wherever this guide says `axio`.
+
+## Choose a model
+
+For an isolated trial, point `AXIO_DIR` at a new, private, absolute
+folder outside your project. Keep using the same folder to resume.
+In a disposable project with a `notes.txt` containing the word `draft`,
+run `axio models`. Pick a model your provider allows. For example:
+
+```sh
+axio auth set opencode-go
+axio auth list
+axio --model opencode-go:kimi-k3
+```
+
+Enter the key only at the hidden prompt. Use the [provider table](../../README.md)
+for other providers, environment overrides and storage details.
+`axio doctor` checks local configuration without validating a key online.
+A launch flag lasts for that session. To save a default, use Ctrl+S in
+`/model`. To try a single task on Windows, use
+`axio ask --model opencode-go:kimi-k3 "Summarise notes.txt"`.
+
+## Review the work
+
+Sending a prompt can incur charges and send project context to your
+provider. Review any project trust question before accepting. Start
+with “Read notes.txt and explain what it says.” Then ask “Change draft
+to final in notes.txt using edit_file.” Inspect the path and diff.
+Decline if the proposal changes anything else. Ask for a revision or
+approve the intended change and inspect the file yourself. For a shell
+proposal check the entire command and its working directory. Declining
+a call leaves that operation unperformed. `/undo` covers file tools and
+cannot reverse a shell command.
+
+Exit with Ctrl+D while idle. In the same folder, `axio --continue`
+reopens the latest session. Use `/resume` to choose another or `/branch`
+to revise an earlier prompt. See [local commands](../commands.txt) and
+[troubleshooting](troubleshooting.md).

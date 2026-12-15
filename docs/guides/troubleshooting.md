@@ -1,0 +1,21 @@
+# Troubleshooting
+
+Start with `axio --version` and `axio doctor`. The latter checks local
+setup. It cannot confirm service access, network reachability or billing.
+
+| Symptom | What to check | Recovery |
+| --- | --- | --- |
+| Unexpected version or unknown command | An older executable may come first on PATH. Compare the absolute path with [the build instructions](first-task.md). | Invoke the build directly. Keep the previous install in place. |
+| Missing key or rejected request | Check provider spelling and `auth list`. An environment key overrides the saved one. | Correct the variable or remove the override and use `auth set PROVIDER`. Verify account access with the provider. |
+| Model missing or unsupported | Compare `models` with the selected provider, endpoint model list and account access. | Pick an available provider-qualified id with `/model`. A catalogue entry alone does not grant access. |
+| Settings ignored | Check `doctor` for JSON errors, unknown fields, the settings folder and overrides. | Fix each diagnostic. Compare the [example cases](settings-examples.json). Use only the inner `settings` object from a valid case. |
+| Project settings inactive or call refused | Check project trust and `/permissions`. Deny wins over ask, then allow. Headless runs cannot approve prompts. | Inspect the project settings and request a narrower action. Use an interactive terminal for approval. |
+| No interactive editor | Check that input and output are terminals on a supported host. | Run in a terminal or use `axio ask "Summarise notes.txt"`. |
+| Context still too long | A large prompt or attachment may not fit even after one recovery attempt. | Reduce input, use a line range, try `/compact` on older work or start `/new`. |
+| Session missing, damaged or busy | Check the working folder, data directory and `axio sessions`. Another process may own the session. | Close its writer normally. Preserve damaged logs and use a compatible build for newer formats. Start a fresh session if needed. |
+| Endpoint or connection failed | Check the configured URL, HTTPS certificate, service availability and loopback restriction for local endpoints. | Correct the endpoint or restart the local server. Inspect prior effects before retrying commands. |
+
+When reporting a problem, include the version, revision, OS, terminal,
+a minimal synthetic input, expected result and sanitised error.
+Exclude keys, account details, private paths, source, settings, raw
+session logs and tool output. Review even redacted exports before sharing.

@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "sources": {
+    "overview": "README.md",
+    "changes": "CHANGELOG.md",
+    "commands": "docs/commands.txt",
+    "first-task": "docs/guides/first-task.md",
+    "troubleshooting": "docs/guides/troubleshooting.md",
+    "settings-examples": "docs/guides/settings-examples.json"
+  }
+}

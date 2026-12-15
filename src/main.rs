@@ -73,11 +73,11 @@ SESSION chooses the session to record into, for axio and axio ask:
   -p, --print      Same options as ask. Without a prompt argument, read
                    all of stdin as one prompt, up to 65536 bytes
     --json         Write events as JSON Lines (experimental)
-    --model ID     Answer with this model instead of AXIO_MODEL. An
-                   OpenAI model takes its key from OPENAI_API_KEY. Prefix
-                   anthropic: for an Anthropic model, whose key comes
-                   from ANTHROPIC_API_KEY, or NAME: for a model of the
-                   endpoint NAME in your user settings
+    --model ID     Answer with this model instead of AXIO_MODEL.
+                   Use openai:ID, anthropic:ID, opencode-go:ID or
+                   NAME:ID for a configured endpoint. Built-in providers
+                   use OPENAI_API_KEY, ANTHROPIC_API_KEY or
+                   OPENCODE_GO_API_KEY before a saved key.
     --reasoning LEVEL
                    Reason at LEVEL: off, minimal, low, medium, high,
                    xhigh or max, or default for the model's own. A level
