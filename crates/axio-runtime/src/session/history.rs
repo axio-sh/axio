@@ -55,6 +55,8 @@ pub struct Branch {
 /// this prompt follows `parent`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Point {
+    /// UTF-8 bytes typed before any attachments in the model prompt.
+    pub draft_bytes: usize,
     pub seq: u64,
     pub parent: u64,
 }
@@ -130,14 +132,18 @@ fn project(chain: &[&Record]) -> Branch {
         match &record.body {
             Body::Prompt {
                 text,
+                attachments,
                 reads: attached,
             } => {
                 for read in attached {
                     reads.seen.insert(&read.path, read.digest);
                 }
                 close(&mut branch.history);
-                branch.history.push(record.seq, Entry::Prompt(text.clone()));
+                branch
+                    .history
+                    .push(record.seq, Entry::Prompt(text.clone() + attachments));
                 branch.prompts.push(Point {
+                    draft_bytes: text.len(),
                     seq: record.seq,
                     parent: record.parent.unwrap_or(0),
                 });

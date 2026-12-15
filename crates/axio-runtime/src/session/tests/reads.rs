@@ -549,7 +549,7 @@ fn mention_reads_precede_edits_in_the_same_turn_after_resume() {
     let a = seen(root, "a.txt", "before");
     let b = seen(root, "b.txt", "unchanged");
     writer
-        .prompt_with_reads("Read @a.txt @b.txt", &[a, b.clone()])
+        .prompt_with_reads("Read @a.txt @b.txt", "\n\nattached text", &[a, b.clone()])
         .unwrap();
     let edited = seen(root, "a.txt", "after");
     writer

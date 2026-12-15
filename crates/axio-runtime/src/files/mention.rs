@@ -264,11 +264,12 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token<'_>> {
 /// out and is not read.
 pub fn specs(text: &str, index: &Index) -> Vec<Spec> {
     let mut found = Vec::new();
+    let mut unique = std::collections::HashSet::new();
     for token in tokens(text) {
         let Some(body) = token.strip_prefix('@') else {
             continue;
         };
-        if body.is_empty() {
+        if body.is_empty() || !unique.insert(body) {
             continue;
         }
         if index.contains(body) {

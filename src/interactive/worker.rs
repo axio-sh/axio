@@ -255,7 +255,7 @@ impl Worker {
                     turn,
                 } => match self.attach(&turn, &prompt, &reads) {
                     Ok((model_prompt, attached)) => {
-                        self.turn(model_prompt, attached, turn, &declared)
+                        self.turn(model_prompt, prompt.len(), attached, turn, &declared)
                     }
                     Err(AttachError::Stopped) => {
                         let _ = turn.reject();
@@ -385,6 +385,7 @@ impl Worker {
     fn turn(
         &mut self,
         prompt: String,
+        draft_bytes: usize,
         attached: Vec<Attached>,
         turn: Turn,
         declared: &[Tool],
@@ -404,7 +405,8 @@ impl Worker {
         }
         let parent = self.session.head();
         let reads: Vec<_> = attached.into_iter().map(|read| read.seen).collect();
-        let seq = match self.session.prompt_with_reads(&prompt, &reads) {
+        let (draft, attachments) = prompt.split_at(draft_bytes);
+        let seq = match self.session.prompt_with_reads(draft, attachments, &reads) {
             Ok(seq) => seq,
             Err(error) => {
                 let stop = turn.reject();
@@ -525,7 +527,11 @@ impl Worker {
         for (item, seq) in items.skip(synced) {
             branch.history.push(*seq, Entry::Item(item));
         }
-        branch.prompts.push(Point { seq, parent });
+        branch.prompts.push(Point {
+            seq,
+            parent,
+            draft_bytes,
+        });
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,

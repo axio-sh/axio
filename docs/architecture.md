@@ -816,8 +816,11 @@ temporary write and the rename, and run scripted turns that read and
 edit a file, including one where the file changes between the two, and
 one that finds a file and reads it by the path it was given.
 
-A file mention contributes its selected text once to the prompt. The
-prompt record also stores each attached file’s resolved path and digest
+Each distinct file mention contributes its selected text once. A prompt
+record keeps the typed `text` separate from the optional `attachments`
+suffix. Model history uses both. The session list, resumed transcript
+and branch editor use only the typed text. Sending a revised draft
+reads the files again under current permissions. The record also stores each attached file’s resolved path and digest
 in an optional `reads` array. Resume applies these reads before the
 turn’s tool results, so an edit made during that turn remains the last
 known version. Earlier prompts without attachments omit the array.
