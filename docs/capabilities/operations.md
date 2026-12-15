@@ -10,7 +10,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
 | OPS-001 | Cross-platform CI | | 03 | Implemented |
-| OPS-002 | Guards on CI configuration | | 04 | Planned |
+| OPS-002 | Guards on CI configuration | | 04 | Partially implemented |
 | OPS-003 | Dependency checks | | 03 | Partially implemented |
 | OPS-004 | Isolated test environment | | 04 | Partially implemented |
 | OPS-005 | Scripted offline provider | | 03 | Partially implemented |
@@ -60,7 +60,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   scripts on Linux and lists in each job summary what it skipped. A push
   to main does the same, unless the same tree on the same runner images
   already passed in full, or only documentation was added to such a
-  tree. A nightly run then checks main's head in full.
+  tree. A nightly run then checks main's head in full. A first attempt
+  that fails only because hosted runners never acquired some of its
+  jobs re-runs those jobs once.
 - **Scope.** Routine CI. Benchmarks are separate (OPS-019).
 - **Depends on.** —
 - **Acceptance.**
@@ -78,6 +80,11 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      such a run's tree only in documentation counts too, and is never
      itself evidence. Any doubt runs everything, and main's head gets a
      full run of its own each night unless it has one.
+  7. A CI or Resume timing run whose first attempt failed only because
+     hosted runners never acquired some jobs re-runs those jobs once,
+     while CI's run still has its pull request's or branch's head. A job
+     that started, a later attempt, a run started by hand or any doubt
+     re-runs nothing.
 - **Verification.** Manual check of the hosted CI run.
 - **Stage.** 03 · **Status.** Implemented. Commit `8723714`: the `check`
   job in `.github/workflows/ci.yml` runs on `ubuntu-latest`,
@@ -92,7 +99,13 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   cover what counts as full platform evidence, its cross-checks against
   the API and runner logs, jobs carried over from an earlier attempt
   when failed jobs are re-run, the image comparison, documentation on top
-  of a verified commit, the nightly run and the fallback to full CI. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
+  of a verified commit, the nightly run and the fallback to full CI.
+  Statement 7: `.github/workflows/rerun.yml` runs `.github/ci/rerun.py`
+  when a run completes. Tests in `.github/ci/test_rerun.py` cover a job
+  never acquired, one beside a job that started and failed or was
+  cancelled, a queued job that a newer run cancelled, later attempts,
+  runs that did not fail or were started by hand, superseded heads, API
+  errors and Resume timing. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## OPS-002 · Guards on CI configuration
 
@@ -101,7 +114,8 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
 - **Behaviour.** A test compares the commands in the local check script
   with those in the workflow. Workflow changes need a maintainer's
   review. Instruction and documentation files have size limits checked
-  in CI.
+  in CI. Tests keep every action pinned to a commit and caching off, and
+  only the re-run workflow may write, and only to Actions.
 - **Scope.** Workflow files, local check scripts and instruction files.
 - **Depends on.** OPS-001
 - **Acceptance.**
@@ -109,8 +123,16 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      fails CI.
   2. A workflow change cannot merge without a maintainer's approval.
   3. An instruction file over its size limit fails CI.
+  4. A workflow file outside the guards, an action not pinned to a
+     commit, a cache, or any write permission but the re-run workflow's
+     `actions: write` fails CI.
 - **Verification.** Unit test; manual check.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
+- **Stage.** 04 · **Status.** Partially implemented. Statement 4 holds:
+  `WorkflowTests` in `.github/ci/test_rerun.py` require every workflow
+  file to be one of `ci.yml`, `resume.yml` and `rerun.yml`, with pinned
+  actions and no cache, and check the re-run workflow's trigger,
+  checkout and permissions. `.github/ci/test_resume.py` keeps CI and
+  Resume timing read-only. · **Docs.** [Local checks](../../CONTRIBUTING.md#local-checks)
 
 ## OPS-003 · Dependency checks
 
