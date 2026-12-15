@@ -7,6 +7,23 @@ unsigned archive locally. No archive or binary is uploaded. Only the
 check results and build logs are visible on GitHub. The workflow cannot
 tag or publish. A private candidate is separate from a public release.
 
+## What remains for alpha.1
+
+The source build and unsigned package rehearsal are available. Use the
+[performance ledger](performance.md#ledger) for measurements tied to a
+specific revision. A previous run cannot validate a later candidate.
+
+| Area | Evidence still needed for publication |
+| --- | --- |
+| Candidate | All three jobs pass together on the chosen commit. Review release notes, migration steps and public guides at that revision. |
+| Installation | Clean-host install, coexistence with earlier commands, interrupted update, rollback and removal on supported systems. |
+| Daily use | Record real tasks with an approved provider and track the [Stage 07 evaluation](roadmap.md#07--first-usable). |
+| Distribution | Approve signing identities, verify signed packages and the manifest, then approve the prerelease tag and publication. |
+
+See [Before publication](#before-publication) for the checks and approvals.
+The [longer roadmap](roadmap.md#current-position) also includes work for
+later releases.
+
 ## Rehearse on main
 
 1. Check that the intended features are merged. Run **Alpha rehearsal**

@@ -159,10 +159,10 @@ see [target architecture](../target-architecture.md#distribution).
   3. A build that would change the lockfile fails.
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 3
-  hold: the platform jobs in `.github/workflows/ci.yml` runs
+  hold. The platform jobs in `.github/workflows/ci.yml` run
   `cargo test --locked --workspace` on three platforms with the
-  toolchain pinned in `rust-toolchain.toml` for every change except a
-  documentation-only pull request, which builds nothing. No install
+  toolchain pinned in `rust-toolchain.toml` on code PRs and nightly on
+  main. Documentation-only PRs skip the build. No install
   command is documented. · **Docs.** [Development setup](../../CONTRIBUTING.md#development-setup)
 
 ## DST-008 · Build without the terminal interface
@@ -235,10 +235,10 @@ see [target architecture](../target-architecture.md#distribution).
      libraries.
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 07 · **Status.** Partially implemented. Statement 1 holds:
-  the `check` job in `.github/workflows/ci.yml` runs on
-  `ubuntu-latest` (x86-64) and `macos-latest` (arm64) for every change
-  except a documentation-only pull request, which runs on Linux and
-  builds nothing. No release builds exist. · **Docs.** [Baseline](../performance.md#baseline--12-december-2026-utc)
+  `.github/workflows/ci.yml` runs on `ubuntu-latest` (x86-64) and
+  `macos-latest` (arm64) for code PRs and nightly on main. Both run
+  in [rehearsal](../alpha.md). Linux arm64, Intel macOS and older Linux
+  compatibility still need verification. · **Docs.** [Baseline](../performance.md#baseline--12-december-2026-utc)
 
 ## DST-012 · Native Windows
 
@@ -260,8 +260,8 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check of the hosted CI run; pseudo-terminal
   script; manual check.
 - **Stage.** 07 · **Status.** Partially implemented. Statements 1 and 2
-  hold: `.github/workflows/ci.yml` runs on `windows-latest` for every
-  change except a documentation-only pull request, and
+  hold: `.github/workflows/ci.yml` runs on `windows-latest` for code
+  PRs and nightly on main, and
   `interrupt_terminal_without_another_key_or_mode_change` in
   `src/interrupt/stdio.rs` checks the console mode, using
   `src/stdio/windows.rs`. · **Docs.** [Accessibility and terminal compatibility](../interaction.md#accessibility-and-terminal-compatibility)

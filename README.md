@@ -1,22 +1,26 @@
 # Axio
 
 Axio is a terminal coding agent in development at Umbral. It reads your
-code, proposes edits and commands, asks before it changes anything, and
-records every session so you can continue it later.
+code, proposes edits and commands, and records sessions for later use.
+By default it asks before changing files or running commands. Your
+permission rules can allow or deny those actions in advance.
 
 This rewrite starts a new version series. `0.1.0-alpha.1` identifies a
 [rehearsal candidate](docs/alpha.md). There is no published build of
 this series. Earlier sessions and settings are not migrated. Working
 names in the documentation may still change.
 Build it from this repository with `cargo build --release --locked` and
-run `target/release/axio`. `ax` is the intended shortcut; this
+run `target/release/axio`. Keep the output of `git rev-parse HEAD` for
+bug reports. Use [`just build`](#try-it-on-real-work) to embed the
+revision in `--version`. `ax` is the intended shortcut. This
 repository does not install it or replace an existing executable.
 
 Start with [your first task](docs/guides/first-task.md) or
 [troubleshooting](docs/guides/troubleshooting.md).
 
 Run `axio --help` for common tasks or `axio COMMAND --help` for
-examples and options, such as `axio sessions export --help`.
+examples and options, such as `axio sessions export --help`. You can
+also look up a topic with `axio help auth set`.
 
 ## Choose a model
 
@@ -91,7 +95,7 @@ and a notice says so.
 Run `axio` in a terminal to open an interactive session. Type a prompt
 and press Enter. Answers render as Markdown as they stream, with
 headings, lists, code and tables fitted to the window, and links that
-show where they go. Axio asks before changing files or running commands,
+show where they go. By default, Axio asks before changing files or running commands,
 showing each edit as a diff and each command it would run. Keys typed
 as a review opens go into the draft. Backspace removes them.
 The status row shows the active model and, when available and space
@@ -260,8 +264,6 @@ key and your endpoints, and gives a fix for each problem. All three read
 settings, the environment and saved credentials without printing keys
 or making requests. `--json` writes one object per line.
 
-Run `axio --help` to get started or `axio help auth set` for a specific topic.
-
 ## Development
 
 Start with the [architecture](docs/architecture.md), [roadmap](docs/roadmap.md)
@@ -277,6 +279,9 @@ its providers, tools and session store, one package per wire format and
 the inline terminal renderer.
 GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
+Code changes require Linux and Windows to pass. The macOS check is
+advisory for merges. Documentation-only changes get a shorter Linux
+check. [Release rehearsal](docs/alpha.md) requires all three platforms.
 The [development setup](CONTRIBUTING.md#development-setup) covers
 prerequisites, the optional `just` helpers, local checks, worktrees and
 T3 Code.

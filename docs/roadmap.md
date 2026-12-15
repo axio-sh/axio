@@ -1,5 +1,23 @@
 # Roadmap
 
+## Current position
+
+The [alpha candidate](alpha.md) can be built from source. The
+[publication checklist](alpha.md#before-publication) covers what remains
+before a public prerelease. Stage 07 has scripted coverage. Its
+[two-week evaluation](#07--first-usable) still needs evidence.
+
+| Work | Implemented | Still open |
+| --- | --- | --- |
+| [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, strict automation | External file changes and attachment compaction |
+| [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and streaming latency coverage |
+| [47](#47--from-first-launch-to-a-second-day) | Guided setup, offline key sources, settings inspection, active-branch history | Settings writes, repository history and task controls |
+| [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Measure streaming input and process wakeups, investigate slow starts |
+| [49–50](#4950--distribution-and-extension) | Unsigned archives and synthetic side-by-side recovery | Clean installations, upgrades, rollback, signing and extended workflows |
+
+The stages below describe the longer plan. Their proposed features
+extend beyond the first prerelease.
+
 ## Completed
 
 | Stage | Evidence |
@@ -8,7 +26,7 @@
 | 02 · Runtime | [One offline turn](architecture.md) streams a fragment, stops on interruption and releases its resources. |
 | 02.1 · Measurements | [Hosted baselines](performance.md) cover launch, first output, interruption, idle CPU, memory, size and cleanup on three platforms. |
 | 03.1 · Interruption | The [offline CLI](architecture.md#interruption) handles interrupted input and blocked output. |
-| 03.2 · Dependencies | The [hosted comparison](https://github.com/axio-sh/axio/actions/runs/49039728787) measures two HTTPS candidates. Transport selection remains open. |
+| 03.2 · Dependencies | The [hosted comparison](https://github.com/axio-sh/axio/actions/runs/49039728787) measures two HTTPS candidates. The [runtime transport](architecture.md#https-transport) now uses Tokio and platform TLS. |
 | 03.3 · Wire codec | The [private adapter](architecture.md#offline-responses-codec) encodes and replays one bounded text response offline. |
 
 ## Plan
@@ -275,7 +293,7 @@ The directions in the [vision](vision.md#directions-beyond-the-baseline):
 the change ledger as a review surface, verification as a first-class
 result, isolated parallel work, editable context and replayable sessions.
 
-## Next pull requests
+## Implementation history and planned changes
 
 The first sixteen pull requests are merged, completing Stage 07's
 scripted scenario. They brought the engine, tools, transport, session log,
@@ -327,9 +345,8 @@ work does not overlap.
 
 ### Stage 08 · Providers and context
 
-The first Stage 08 pull requests follow
-[decisions 18 and 19](decisions.md#18--live-check-budget). Later ones
-are refined when they start: file mentions, skills and
+The first Stage 08 pull requests followed
+[decisions 18 and 19](decisions.md#18--live-check-budget). File mentions have since landed. Later work includes skills,
 prompt templates, images, the context view and Gemini.
 
 | # | Pull request | Outcome | After |
