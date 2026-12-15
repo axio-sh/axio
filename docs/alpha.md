@@ -1,29 +1,42 @@
-# First alpha rehearsal
+# First alpha
 
-The candidate version is `0.1.0-alpha.1`. No release is implied by the
-version in Cargo. The manual [workflow](../.github/workflows/rehearse.yml)
-can read repository contents. Each hosted runner builds and tests an
-unsigned archive locally. No archive or binary is uploaded. Only the
-check results and build logs are visible on GitHub. The workflow cannot
-tag or publish. A private candidate is separate from a public release.
+The first alpha is `0.1.0-alpha.1`. It ships as an opt-in GitHub
+prerelease of unsigned archives with published SHA-256 checksums
+([decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
+Signing and notarisation follow in a [later release](#later-releases).
+The version in Cargo implies no release. Only the owner publishes one.
+
+Two manual workflows build the same archives with the same checks.
+[Alpha rehearsal](../.github/workflows/rehearse.yml) can only read
+repository contents. Each hosted runner builds and tests an unsigned
+archive locally, then discards it. Only the check results and build
+logs are visible on GitHub, and the workflow cannot tag or publish.
+[Alpha release](../.github/workflows/release.yml) repeats those builds
+and checks and keeps each archive as a workflow artifact for seven
+days. Anyone signed in to GitHub can download those from the run until
+they expire. Its final job, the only one that can write to the
+repository, creates a draft prerelease from them. It never tags or
+publishes. The owner publishes the draft by hand.
 
 ## What remains for alpha.1
 
-The source build and unsigned package rehearsal are available. Use the
+The source build, the unsigned package rehearsal and the release
+workflow are available. Use the
 [performance ledger](performance.md#ledger) for measurements tied to a
 specific revision. A previous run cannot validate a later candidate.
 
 On 15 December 2026 UTC, [rehearsal 49602696187, attempt 1](https://github.com/axio-sh/axio/actions/runs/49602696187/attempts/1)
 passed on all three targets at `f6f2a77`. Each job tested the extracted
 unsigned executable and recorded its digest. The runners discarded the
-archives. Repeat the rehearsal on the commit selected for release.
+archives. The release run repeats the rehearsal on the commit selected
+for release.
 
 | Area | Evidence still needed for publication |
 | --- | --- |
 | Candidate | All three jobs pass together on the chosen commit. Review release notes, migration steps and public guides at that revision. |
 | Installation | Clean-host install, coexistence with earlier commands, interrupted update, rollback and removal on supported systems. |
-| Daily use | Record real tasks with an approved provider and track the [Stage 07 evaluation](roadmap.md#07--first-usable). |
-| Distribution | Approve signing identities, verify signed packages and the manifest, then approve the prerelease tag and publication. |
+| Daily use | Record [Stage 07](roadmap.md#07--first-usable) acceptance on the evidence [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha) sets out. |
+| Distribution | Run **Alpha release** on the chosen commit, review the draft, its notes and checksums, and publish it with the owner's approval. Signing and notarisation follow in a later release. |
 
 See [Before publication](#before-publication) for the checks and approvals.
 The [longer roadmap](roadmap.md#current-position) also includes work for
@@ -76,8 +89,9 @@ later releases.
    describe only that run and cannot authenticate downloads. Confirm
    all three jobs succeeded for the same commit and attempt. On
    failure, fix the cause and rerun all jobs on the intended commit.
-   The runners discard the files. The optional local index command
-   requires a complete set of archives and is not run by the workflow.
+   The rehearsal's runners discard the files. The release workflow
+   keeps them and runs the index command, which requires a complete
+   set of archives ([release a draft](#release-a-draft)).
 
 | Runner | Target | Contents |
 | --- | --- | --- |
@@ -97,28 +111,143 @@ cross-version rollback, a real earlier executable or shell aliases.
 
 ## Before publication
 
-- Record clean-machine results, including a pre-existing `axio` and
-  `ax`. Follow [decisions 8 and 15](decisions.md). Leave earlier data
-  alone. Describe any executable replacement and obtain consent first.
-- Record real-task acceptance separately after provider approval.
-  Scripted results alone do not establish live reliability.
-- Review the changelog section for this exact version with breaking
-  changes first. Check the README, command help and migration notes
-  against the release commit.
-- Obtain owner approval for signing identities and the verification
-  key distributed independently of the downloads. Sign and notarise the
-  macOS build. Package the final signed executables, repeat the tests,
-  recompute archive digests and verify a signed manifest. Do not promote
-  a rehearsal checksum or claim a signature based on a hash alone.
-- Obtain explicit approval for tagging and publishing a GitHub
-  prerelease at `v0.1.0-alpha.1`. Keep Web promotion separate. Give Web
-  the release ID, exact tag, commit, versioned release notes and verified
-  asset list. On withdrawal remove download offers and leave earlier
-  installations and data untouched. Never move the tag.
-- Verify the [public content contract](public-docs.md) and every source
-  in [the allowlist](public.json) at the exact release commit. Run
-  `just check`, `python3 -B -m unittest discover -s .github/ci` and
-  `python3 -B -m unittest discover -s scripts`.
-  Check the guide on clean hosts, review migration and rollback steps
-  and confirm the release channel and signed asset inventory. Keep
-  prereleases out of stable feeds. Website rollout is a separate review.
+Publish `v0.1.0-alpha.1` only when all of these hold:
+
+- The release run's three build jobs, which run the rehearsal's checks,
+  pass together in one attempt on the commit the draft targets. Publish
+  only the checksums that run computed from its own archives, never
+  those of an earlier rehearsal, and never claim a signature based on a
+  hash alone.
+- `CHANGELOG.md` has a finished section for this exact version, with
+  breaking changes first. The release workflow refuses a section whose
+  heading still says unreleased.
+- The README, command help and migration notes match the release
+  commit, including [Install the alpha](../README.md#install-the-alpha).
+- Clean-machine results are recorded, including a pre-existing `axio`
+  and `ax`. Follow [decisions 8 and 15](decisions.md). Leave earlier
+  data alone. The alpha installs as `axio-alpha` and replaces nothing.
+- [Stage 07](roadmap.md#07--first-usable) acceptance is recorded on the
+  evidence [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+  sets out. Scripted results alone do not establish live reliability.
+- The [public content contract](public-docs.md) and every source in
+  [the allowlist](public.json) are verified at the exact release
+  commit. Run `just check`,
+  `python3 -B -m unittest discover -s .github/ci` and
+  `python3 -B -m unittest discover -s scripts`. Check the guide on clean
+  hosts, review migration and rollback steps and confirm the release
+  channel and asset inventory. Keep prereleases out of stable feeds.
+- The owner explicitly approves publishing the draft, at the time.
+  Never move the tag.
+
+Keep Web promotion separate. [Web's release review](public-docs.md#release-review)
+requires signature evidence for each asset it offers, so it does not
+offer the unsigned alpha. Give Web the release ID, exact tag, commit,
+versioned release notes and verified asset list. On withdrawal remove
+download offers and leave earlier installations and data untouched.
+Website rollout is a separate review.
+
+## Release a draft
+
+1. Run **Alpha release** from main with the tag `v0.1.0-alpha.1`, from
+   the Actions tab or with
+   `gh workflow run release.yml --ref main -f tag=v0.1.0-alpha.1`.
+   Running a workflow needs write access to the repository.
+2. The first job checks the request before anything is built. It
+   refuses a run from any other branch or tag, a tag other than `v`
+   followed by the version in Cargo, a checkout that is not the
+   dispatched commit, a changelog section that is missing, empty,
+   marked unreleased or without breaking changes first, and a tag or
+   release that already exists. Its token can only read, so it cannot
+   see drafts.
+3. The three build jobs are the rehearsal's, step for step. Each also
+   keeps its archive and build record as the artifact
+   `axio-TARGET-attempt-N`.
+4. The final job runs only once all three have passed. It downloads the
+   artifacts from its own attempt, recomputes each archive's size and
+   SHA-256 against its build record, which must name the same commit,
+   and writes `SHA256SUMS` in the format `sha256sum --check` reads. It
+   repeats the first job's checks with write access, which also finds
+   drafts. It then creates a draft prerelease that targets the full
+   commit, with the three archives and `SHA256SUMS`. The notes are the
+   changelog section, with repository links pinned to that commit,
+   followed by a short section that says the archives are unsigned and
+   what the checksums show.
+5. Review the draft. Its target is the run's commit and it has four
+   assets. Download them, check them as [Verify a download](#verify-a-download)
+   describes, and compare each archive's SHA-256 with the last line of
+   its build job's packaging step. Read the notes.
+6. With the owner's explicit approval, publish the draft as a
+   prerelease, not as the latest release. Publishing creates the tag at
+   the draft's commit.
+
+If a job fails, fix the cause and run all jobs again, never only the
+failed ones: the final job accepts archives only from its own attempt.
+If the run created a draft, delete it before running the workflow
+again, since the check refuses any existing release, draft or not.
+Never move or reuse a published tag.
+
+## Verify a download
+
+The alpha's archives are unsigned. The macOS build has no Developer ID
+signature and is not notarised, and the Windows build has no
+Authenticode signature. Each release lists the SHA-256 of every archive
+in `SHA256SUMS`. A matching checksum shows that your download is the
+file the release published, undamaged. It does not show who built it:
+the checksums come from the same release page as the archives, so
+anyone able to replace one could replace the other.
+
+Download your platform's archive and `SHA256SUMS` into one folder and
+check them there. On Linux:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+On macOS:
+
+```sh
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+Each prints `OK` beside the archive and exits 0 when it matches. On
+Windows, in PowerShell, this prints `True` when it matches:
+
+```powershell
+$name = "axio-0.1.0-alpha.1-x86_64-pc-windows-msvc.zip"
+$expected = (Select-String -Path SHA256SUMS -SimpleMatch "  $name").Line.Split(" ")[0]
+(Get-FileHash $name -Algorithm SHA256).Hash -eq $expected
+```
+
+### The macOS quarantine flag
+
+A browser marks what it downloads with the `com.apple.quarantine` flag,
+and extracting the archive can carry the flag over to `axio`.
+Gatekeeper then refuses to open the unsigned binary. Files downloaded
+with `curl` have no flag. If macOS refuses to open the alpha, check its
+checksum first, then clear the flag from that one installed file:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/bin/axio-alpha
+```
+
+This switches off macOS's own check for that file, so the checksum is
+the only check left, and it shows only that the file is the one the
+release published, not who built it. Never clear the flag recursively
+or from a file whose checksum you have not checked. `xattr -l FILE`
+lists a file's flags. `xattr -d` reports `No such xattr` when the flag
+is absent.
+
+## Later releases
+
+Signing and notarisation move to a later release. Before the first
+signed release:
+
+- Obtain owner approval for signing identities and the verification key
+  distributed independently of the downloads
+  ([DST-017](capabilities/distribution.md#dst-017--verified-updates)).
+- Sign and notarise the macOS build
+  ([DST-018](capabilities/distribution.md#dst-018--signed-and-notarised-macos-builds)).
+  Package the final signed executables, repeat the tests, recompute
+  archive digests and verify a signed manifest.
+- Do not promote a rehearsal checksum or claim a signature based on a
+  hash alone.

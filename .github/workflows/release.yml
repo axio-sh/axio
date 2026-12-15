@@ -1,0 +1,104 @@
+name: Alpha release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag for the draft prerelease, v followed by the version in Cargo.toml
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the branch, tag, release and notes
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py check
+
+  build:
+    needs: preflight
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check repository privacy
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s .github/ci
+          python3 -B .github/ci/privacy.py
+      - name: Verify workspace
+        run: python -B .github/ci/verify.py
+      - name: Package and test the extracted executable offline
+        env:
+          EXPECTED_TARGET: ${{ matrix.target }}
+        run: python -B scripts/rehearse.py build candidate
+      - name: Keep the archive and its build record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The attempt in the name keeps a partial re-run from mixing builds.
+          name: axio-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download this attempt's archives and build records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: axio-*-attempt-${{ github.run_attempt }}
+          path: candidate
+          merge-multiple: true
+      - name: Check each archive against its build record and write SHA256SUMS
+        run: python3 -B scripts/rehearse.py index candidate
+      - name: Check the tag and release again and write the notes
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py check --notes "$RUNNER_TEMP/notes"
+      - name: Create a draft prerelease of this commit
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Axio ${TAG#v}" --notes-file "$RUNNER_TEMP/notes" \
+            candidate/axio-*.tar.gz candidate/axio-*.zip candidate/SHA256SUMS

@@ -1,6 +1,8 @@
 """Synthetic archives only. Hosted jobs exercise the actual binaries."""
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -38,6 +40,19 @@ class Rehearsal(unittest.TestCase):
         for line in (self.out / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split()
             self.assertEqual(digest, rehearse.digest(self.out / name))
+
+    def test_checksums_are_in_the_sha256sum_format(self):
+        for target in rehearse.TARGETS:
+            self.package(target)
+        rehearse.index(self.out, self.sha)
+        names = [rehearse.filename(target) for target in rehearse.TARGETS]
+        expected = "".join(f"{rehearse.digest(self.out / name)}  {name}\n" for name in names)
+        self.assertEqual((self.out / "SHA256SUMS").read_bytes(), expected.encode("ascii"))
+        tool = shutil.which("sha256sum") or shutil.which("shasum")
+        if tool:
+            algorithm = ["-a", "256"] if Path(tool).stem == "shasum" else []
+            subprocess.run([tool, *algorithm, "--check", "SHA256SUMS"], cwd=self.out,
+                           check=True, capture_output=True)
 
     def smoke(self, target, fault=None):
         calls = []

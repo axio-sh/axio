@@ -5,14 +5,15 @@ code, proposes edits and commands, and records sessions for later use.
 By default it asks before changing files or running commands. Your
 permission rules can allow or deny those actions in advance.
 
-This rewrite starts a new version series. `0.1.0-alpha.1` identifies a
-[rehearsal candidate](docs/alpha.md). There is no published build of
-this series. Earlier sessions and settings are not migrated. Working
-names in the documentation may still change.
-Build it from this repository with `cargo build --release --locked` and
-run `target/release/axio`. Keep the output of `git rev-parse HEAD` for
-bug reports. Use [`just build`](#try-it-on-real-work) to embed the
-revision in `--version`. `ax` is the intended shortcut. This
+This rewrite starts a new version series. Its first alpha,
+`0.1.0-alpha.1`, ships as an opt-in, unsigned prerelease that installs
+beside earlier releases ([install the alpha](#install-the-alpha)).
+Earlier sessions and settings are not migrated. Working names in the
+documentation may still change.
+To build from source, run `cargo build --release --locked` in this
+repository and run `target/release/axio`. Keep the output of
+`git rev-parse HEAD` for bug reports. Use [`just build`](#try-it-on-real-work)
+to embed the revision in `--version`. `ax` is the intended shortcut. This
 repository does not install it or replace an existing executable.
 
 Start with [your first task](docs/guides/first-task.md) or
@@ -21,6 +22,73 @@ Start with [your first task](docs/guides/first-task.md) or
 Run `axio --help` for common tasks or `axio COMMAND --help` for
 examples and options, such as `axio sessions export --help`. You can
 also look up a topic with `axio help auth set`.
+
+## Install the alpha
+
+The first alpha ships on the [releases page](https://github.com/umbral-au/axio/releases)
+as an opt-in prerelease for macOS on Apple silicon, Linux on x86-64
+and Windows on x86-64. Its archives are unsigned. Check each download
+against the release's `SHA256SUMS`, which shows that the file is the
+one the release published, not who built it
+([verify a download](docs/alpha.md#verify-a-download)).
+
+Install it as `axio-alpha`, beside any `axio` or `ax` from an earlier
+release, which it never replaces. On macOS or Linux:
+
+```sh
+version=0.1.0-alpha.1
+target=aarch64-apple-darwin   # on Linux: x86_64-unknown-linux-gnu
+url="https://github.com/umbral-au/axio/releases/download/v$version"
+curl -fLO "$url/axio-$version-$target.tar.gz"
+curl -fLO "$url/SHA256SUMS"
+shasum -a 256 --check --ignore-missing SHA256SUMS   # on Linux: sha256sum
+mkdir -p alpha ~/.local/bin
+tar -xzf "axio-$version-$target.tar.gz" -C alpha
+mv alpha/axio ~/.local/bin/axio-alpha
+```
+
+`~/.local/bin` must be on your `PATH`. Give the alpha its own
+`AXIO_DIR`, so its settings, keys and sessions stay apart from any
+other build, by adding this line to your shell's startup file, such as
+`~/.zshrc` or `~/.bashrc`:
+
+```sh
+alias axio-alpha='AXIO_DIR="$HOME/.local/share/axio-alpha" axio-alpha'
+```
+
+If macOS refuses to open `axio-alpha`, a browser download has marked it
+as quarantined. [The macOS quarantine flag](docs/alpha.md#the-macos-quarantine-flag)
+explains how to clear it and what that gives up.
+
+On Windows, in PowerShell:
+
+```powershell
+$version = "0.1.0-alpha.1"
+$name = "axio-$version-x86_64-pc-windows-msvc.zip"
+$url = "https://github.com/umbral-au/axio/releases/download/v$version"
+Invoke-WebRequest "$url/$name" -OutFile $name
+Invoke-WebRequest "$url/SHA256SUMS" -OutFile SHA256SUMS
+$expected = (Select-String -Path SHA256SUMS -SimpleMatch "  $name").Line.Split(" ")[0]
+if ((Get-FileHash $name -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch" }
+Expand-Archive $name -DestinationPath alpha
+$bin = "$env:LOCALAPPDATA\Programs\axio-alpha"
+New-Item -ItemType Directory -Force $bin | Out-Null
+Move-Item -Force alpha\axio.exe "$bin\axio-alpha.exe"
+```
+
+Then add this function to your PowerShell profile (`notepad $PROFILE`),
+which gives the alpha its own `AXIO_DIR` for each run:
+
+```powershell
+function axio-alpha {
+    $env:AXIO_DIR = "$env:LOCALAPPDATA\axio-alpha"
+    try { & "$env:LOCALAPPDATA\Programs\axio-alpha\axio-alpha.exe" @args }
+    finally { Remove-Item Env:AXIO_DIR }
+}
+```
+
+Use `axio-alpha` in place of `axio` in every example. Its help and
+resume commands already say `axio-alpha`.
 
 ## Choose a model
 
@@ -288,7 +356,8 @@ GitHub Actions runs the [checks](.github/workflows/ci.yml) on Linux,
 macOS and Windows with the [pinned Rust toolchain](rust-toolchain.toml).
 Code changes require Linux and Windows to pass. The macOS check is
 advisory for merges. Documentation-only changes get a shorter Linux
-check. [Release rehearsal](docs/alpha.md) requires all three platforms.
+check. [Release rehearsal and the alpha release](docs/alpha.md) require
+all three platforms.
 The [development setup](CONTRIBUTING.md#development-setup) covers
 prerequisites, the optional `just` helpers, local checks, worktrees and
 T3 Code.

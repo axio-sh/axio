@@ -25,7 +25,7 @@ see [target architecture](../target-architecture.md#distribution).
 | DST-016 | Release channels | | 13 | Planned |
 | DST-017 | Verified updates | ✓ | 12 | Planned |
 | DST-018 | Signed and notarised macOS builds | | 12 | Planned |
-| DST-019 | Releases from a changelog | | 12 | Planned |
+| DST-019 | Releases from a changelog | | 12 | Partially implemented |
 | DST-020 | What changed after an update | | 13 | Planned |
 | DST-021 | Nightly release rehearsal | | 12 | Partially implemented |
 | DST-022 | One version for all packages | | 12 | Partially implemented |
@@ -356,7 +356,9 @@ see [target architecture](../target-architecture.md#distribution).
   1. The system's signature check accepts each macOS release.
   2. The signing job cannot run without approval.
 - **Verification.** Manual check.
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
+- **Stage.** 12 · **Status.** Planned. `v0.1.0-alpha.1` ships unsigned
+  ([decision 28](../decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
+  · **Docs.** [Roadmap stage 12](../roadmap.md#12--distribution)
 
 ## DST-019 · Releases from a changelog
 
@@ -370,7 +372,15 @@ see [target architecture](../target-architecture.md#distribution).
      version.
   2. Breaking changes appear in their own section.
 - **Verification.** Unit test of the release script; manual check.
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Changelog](../../CHANGELOG.md), [Pull requests](../../CONTRIBUTING.md#pull-requests)
+- **Stage.** 12 · **Status.** Partially implemented. Statement 1 holds
+  for the [release workflow](../alpha.md#release-a-draft), which creates
+  a draft only from a finished changelog section for the Cargo version.
+  The tag follows when the owner publishes the draft. `scripts/release.py`
+  refuses a missing, repeated, empty or unreleased section and a
+  Breaking section that is not first. See
+  `test_a_missing_unreleased_repeated_or_empty_section_is_refused` in
+  `scripts/test_release.py`. Nothing yet checks that every breaking
+  change is listed under Breaking. · **Docs.** [Changelog](../../CHANGELOG.md), [Pull requests](../../CONTRIBUTING.md#pull-requests)
 
 ## DST-020 · What changed after an update
 
@@ -454,8 +464,11 @@ see [target architecture](../target-architecture.md#distribution).
 - **Verification.** Manual check of the hosted CI run; manual check.
 - **Stage.** 12 · **Status.** Partially implemented. Statements 1 and 2
   hold. `.github/ci/verify.py` passes `--locked` to Clippy and tests.
-  All three workflows pin their only action, `actions/checkout`, to a
-  full commit. Dependabot proposes weekly updates as configured in
+  Every workflow pins each action to a full commit: `actions/checkout`
+  in all four, and `actions/upload-artifact` and
+  `actions/download-artifact` in the release workflow. See
+  `test_workflows_are_pinned_uncached_and_only_the_release_job_writes`
+  in `.github/ci/test_workflows.py`. Dependabot proposes weekly updates as configured in
   `.github/dependabot.yml`. · **Docs.** [Verification](../../CONTRIBUTING.md#verification)
 
 ## DST-024 · Try Axio in a browser

@@ -12,5 +12,5 @@ sessions, private code and personal paths out of the report.
 For an accidental disclosure, identify the affected commit or run and
 the kind of information involved. Do not paste the exposed value.
 
-Axio is in development. Reports currently apply to the code on `main`.
-There is no published build of this codebase.
+Axio is in development. Reports apply to the code on `main` and to
+published alpha prereleases.
