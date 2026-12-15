@@ -374,8 +374,30 @@ restored until you choose:
     Kept src/term.rs: changed since Axio edited it. Nothing was restored.
     r restores the other 2 files · d shows the difference · Esc cancels
 
-Restores are atomic. Files changed by shell commands are listed as
-untracked and never restored automatically.
+Use `/undo list` to browse outstanding changes. Selecting the undo
+command from a partial match in the slash menu opens the same list.
+Move with ↑ and ↓, Page Up and Page Down, Home or End. Enter opens
+a review and Esc cancels. Neither browsing nor opening a review writes
+files.
+
+Use `/undo 1` to review the latest change set before restoring it, or
+`/undo 2` to review the one before that. Numbers count outstanding
+change sets on this branch, newest first, including command-only sets.
+A numbered review separates files to restore from created files to
+remove. The header keeps the removal count visible even when those
+files are off screen. Use ↑ and ↓, Page Up and Page Down, or Home and
+End to scroll.
+Long paths wrap. If the review cannot show a header, one line and the
+controls, enlarge the terminal before confirming. Press `r` to apply the listed operations to unchanged files,
+or Esc to cancel. A newer change to any target path or an incomplete
+newer command scan blocks the earlier restore.
+
+Each file is checked again and restored atomically. Skipped and failed
+edits stay available for retry, including after resume. Restoring a
+whole change set removes it from the count only if no command changes
+remain. Shell changes are listed as untracked and never restored.
+After restoring the file edits in a mixed turn, its command paths and
+any incomplete scan still count when reviewing earlier changes.
 
 ## Several agents in one terminal
 

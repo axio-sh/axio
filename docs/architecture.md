@@ -1070,7 +1070,10 @@ private content-addressed files under `blobs/<sha256>` (0700 directory,
 0600 files, no symlinks) beside `sessions/`. Resuming never opens blob
 files, and `/undo` verifies each blob's SHA-256 before restoring it.
 A partial undo removes only the edits it restored. Skipped files and
-failed writes remain eligible for retry, including after resume. A crash
+failed writes remain eligible for retry, including after resume.
+A turn that also recorded shell changes keeps its command paths and
+incomplete scan flag even after the last file edit is undone. Both
+the worker and log replay retain those turns for overlap checks. A crash
 between restoring a file and committing the undo record can leave that
 file listed as changed outside Axio. The hash check still applies.
 
@@ -2655,7 +2658,15 @@ request holds the read again in full and no summary. The [first usable
 fixture](../tests/cli/interactive/scenario.rs) runs the headless
 fixture's task interactively, approving each diff with `y`, stopping
 the tests with Ctrl+C and finishing it after `axio --continue`.
-[Undo tests](../tests/cli/interactive/undo.rs) verify sequential `/undo`
+[Undo tests](../tests/cli/interactive/undo.rs) check that numbered reviews
+preserve newer changes across resume and recheck files at confirmation.
+At 40, 80, 120 and 220 columns with eight rows and colour disabled,
+a resumed session shows the selected set in reverse video, keeps
+the removal count visible during scrolling and returns the cursor
+to the editor after cancellation.
+The worker resolves the number on the active branch and uses the selected
+turn's prompt sequence for the existing undo record. Tests also verify
+sequential `/undo`
 with byte-exact BOM, CRLF and permission preservation, removing created
 files, refusing to overwrite manual edits until the user chooses (`d`
 for unified diffs, `Esc` to cancel, `r` to restore only unchanged

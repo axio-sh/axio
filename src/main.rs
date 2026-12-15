@@ -69,7 +69,7 @@ In an interactive session (no arguments, stdin and stdout terminals):
 SESSION is --continue, --session ID or --new-session ID; see axio help
 ask. Ctrl+O opens the details of a finished call. /new and /resume start
 or reopen sessions, /branch revises an earlier prompt, /undo reverts the
-latest turn's file changes after checking their hashes, /compact
+latest file changes, /undo list browses sets and /undo N reviews one. /compact
 summarises older work, and a turn near a known model's context limit
 does so first. /reasoning [LEVEL] shows or changes reasoning and
 /permissions lists the approval rules. /status shows the workspace and

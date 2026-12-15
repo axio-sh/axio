@@ -86,6 +86,8 @@ pub struct TurnChanges {
 
 impl UndoRecord {
     /// A partial restore leaves skipped and failed edits available for retry.
+    /// A false result clears only the file edits. Command changes still count
+    /// when checking later turns for overlap.
     pub fn retain_changes(&self, turn: u64, files: &mut Vec<FileEdit>) -> bool {
         if self.turn != turn {
             return true;
@@ -394,8 +396,11 @@ impl Changes {
     }
 
     fn undo(&mut self, undo: &UndoRecord) {
-        self.turns
-            .retain_mut(|entry| undo.retain_changes(entry.turn, &mut entry.files));
+        self.turns.retain_mut(|entry| {
+            undo.retain_changes(entry.turn, &mut entry.files)
+                || !entry.command_paths.is_empty()
+                || entry.command_incomplete
+        });
     }
 
     fn finish(self) -> Vec<TurnChanges> {

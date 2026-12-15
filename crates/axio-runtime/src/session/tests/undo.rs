@@ -591,3 +591,48 @@ fn partial_undo_keeps_unrestored_edits_on_resume() {
     assert_eq!(branch.changes[0].files.len(), 1);
     assert_eq!(branch.changes[0].files[0].path, root.join("b.txt"));
 }
+
+#[test]
+fn undo_keeps_command_paths_and_incomplete_scans_on_resume() {
+    let scratch = Scratch::new();
+    let root = work(&scratch, &[("a.txt", b"old")]);
+    let store = scratch.store();
+    let mut writer = store.create(&root.to_string_lossy()).unwrap();
+    let id = writer.id().to_owned();
+    for incomplete in [false, true] {
+        let turn = writer.prompt("Mixed edits").unwrap();
+        writer
+            .file_change(&FileChange {
+                call_id: "edit".into(),
+                path: root.join("a.txt"),
+                before: Some(files::digest(b"old")),
+                after: files::digest(b"new"),
+            })
+            .unwrap();
+        writer
+            .command_changes(&CommandChanges {
+                call_id: "command".into(),
+                paths: if incomplete {
+                    vec![]
+                } else {
+                    vec![root.join("cmd.txt")]
+                },
+                incomplete,
+            })
+            .unwrap();
+        writer
+            .undo(&UndoRecord {
+                turn,
+                restored: vec![root.join("a.txt")],
+                kept: vec![],
+            })
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    drop(writer);
+    let changes = store.read(&id).unwrap().branch().changes;
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|set| set.files.is_empty()));
+    assert_eq!(changes[0].command_paths, [root.join("cmd.txt")]);
+    assert!(changes[1].command_incomplete);
+}

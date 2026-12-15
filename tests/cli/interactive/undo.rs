@@ -76,6 +76,10 @@ fn undo_restores_edited_and_created_files_byte_exact_and_sequentially() {
     );
     assert_eq!(workspace.get("work/c.txt"), "created\n");
 
+    // A later edit to a.txt blocks this entire earlier change set.
+    session.type_until(b"/undo 2\r", "A newer change set also touched a.txt");
+    assert_eq!(workspace.get("work/c.txt"), "created\n");
+
     // First /undo reverts Turn 2 only.
     session.type_until(b"/undo\r", "Restored");
     shows_wrapped(&mut session, "a.txt");
@@ -262,6 +266,11 @@ fn undo_lists_files_changed_by_commands_as_untracked_and_never_restores_them() {
     shows_wrapped(&mut session, "Untracked");
     assert_eq!(workspace.get("work/only_cmd.txt"), "only\n");
 
+    session.type_until(b"/undo 1\r", "Review change set 1");
+    session.shows("Untracked command change: only_cmd.txt");
+    session.shows("Nothing to restore");
+    session.type_until(b"rd\x1b", "Undo cancelled.");
+    assert_eq!(workspace.get("work/only_cmd.txt"), "only\n");
     session.send(b"\x04");
     assert!(session.exit().success());
 }
@@ -400,4 +409,278 @@ fn undo_with_no_clean_files_offers_diff_and_cancel_only() {
     assert_eq!(workspace.get("work/only.txt"), "manual\n");
     session.send(b"\x04");
     assert!(session.exit().success());
+}
+
+#[test]
+fn numbered_undo_reviews_an_earlier_change_and_keeps_the_latest_for_retry() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["write_file"]}}"#,
+    );
+    let script = script_file(
+        &workspace,
+        "numbered.json",
+        json!([
+            [write_call("a","a.txt","first\n")], [{"text":"First done.\n"}],
+            [write_call("b","b.txt","second\n")], [{"text":"Second done.\n"}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"First\r", "First done.");
+    session.idle();
+    session.type_until(b"Second\r", "Second done.");
+    session.idle();
+    workspace.put("work/b.txt", "manual\n");
+    session.type_until(b"/undo\r", "Kept b.txt");
+    session.type_until(b"\x1b", "Undo cancelled.");
+    session.type_until(b"/undo 2\r", "Review change set 2");
+    session.shows("a.txt");
+    session.shows("Remove created files: a.txt");
+    session.shows("r confirms");
+    assert_eq!(workspace.get("work/a.txt"), "first\n");
+    session.type_until(b"r", "Restored 1 file");
+    assert!(!workspace.work().join("a.txt").exists());
+    assert_eq!(workspace.get("work/b.txt"), "manual\n");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    workspace.put("work/b.txt", "second\n");
+    let mut resumed = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    resumed.type_until(b"/undo 2\r", "Only 1 change set");
+    assert_eq!(workspace.get("work/b.txt"), "second\n");
+    resumed.type_until(b"/undo\r", "Restored 1 file");
+    assert!(!workspace.work().join("b.txt").exists());
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+}
+
+#[test]
+fn numbered_undo_can_be_cancelled_and_rechecks_files_after_review() {
+    let workspace = Workspace::new();
+    workspace.put("work/a.txt", "before\n");
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["edit_file"]}}"#,
+    );
+    let script = script_file(
+        &workspace,
+        "review.json",
+        json!([
+            [read_call("read", "a.txt")], [edit_call("edit","a.txt","before","after")],
+            [{"text":"Edit done.\n"}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Edit\r", "Edit done.");
+    session.idle();
+    session.type_until(b"/undo 1\r", "Restore previous contents: a.txt");
+    session.type_until(b"\x1b", "Undo cancelled.");
+    assert_eq!(workspace.get("work/a.txt"), "after\n");
+    session.type_until(b"/undo 1\r", "Restore previous contents: a.txt");
+    workspace.put("work/a.txt", "manual\n");
+    session.type_until(b"r", "Nothing was restored");
+    shows_wrapped(&mut session, "Repeat the same undo command to retry.");
+    assert_eq!(workspace.get("work/a.txt"), "manual\n");
+    workspace.put("work/a.txt", "after\n");
+    session.type_until(b"/undo 1\r", "r confirms");
+    session.type_until(b"r", "Restored 1 file");
+    assert_eq!(workspace.get("work/a.txt"), "before\n");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn numbered_undo_scrolls_to_the_last_path_and_cancels_without_writing() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["write_file"]}}"#,
+    );
+    let calls: Vec<_> = (1..=12)
+        .map(|i| write_call(&format!("w{i}"), &format!("file-{i:02}.txt"), "keep\n"))
+        .collect();
+    let script = script_file(
+        &workspace,
+        "many.json",
+        json!([calls,[{"text":"All files created.\n"}]]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Create files\r", "All files created.");
+    session.idle();
+    session.resize(40, 16);
+    session.type_until(b"/undo 1\r", "Review change set 1");
+    session.shows("Remove created files: file-01.txt");
+    session.type_until(b"\x1b[F", "Remove created files: file-12.txt");
+    session.shows("r confirms 12");
+    session.resize(40, 4);
+    session.shows("Esc · enlarge to review");
+    session.resize(40, 16);
+    session.shows("r confirms 12");
+    session.type_until(b"\x1b[H", "Remove created files: file-01.txt");
+    session.type_until(b"\x1b", "Undo cancelled.");
+    for i in 1..=12 {
+        assert_eq!(workspace.get(&format!("work/file-{i:02}.txt")), "keep\n");
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn undo_keeps_a_newer_command_overlap_live_and_after_resume() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["write_file","shell"]}}"#,
+    );
+    workspace.put("rewrite.sh", "printf 'shell' > a.txt\n");
+    let script = script_file(
+        &workspace,
+        "mixed.json",
+        json!([
+            [write_call("w1","a.txt","first")],
+            [{"text":"First done."}],
+            [write_call("w2","b.txt","second"), shell_call("s","sh ../rewrite.sh")],
+            [{"text":"Second done."}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"First\r", "First done.");
+    session.idle();
+    session.type_until(b"Second\r", "Second done.");
+    session.idle();
+    assert_eq!(workspace.get("work/a.txt"), "shell");
+    session.type_until(b"/undo\r", "Restored 1 file");
+    assert!(!workspace.work().join("b.txt").exists());
+    // Even matching bytes cannot prove an older write is still the latest.
+    workspace.put("work/a.txt", "first");
+    for resume in [false, true] {
+        if resume {
+            session = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+        }
+        session.type_until(b"/undo 2\r", "A newer change set also touched a.txt");
+        session.type_until(b"/undo\r", "Use /undo 2");
+        assert_eq!(workspace.get("work/a.txt"), "first");
+        session.send(b"\x04");
+        assert!(session.exit().success());
+    }
+}
+
+#[test]
+fn undo_list_browses_without_writing_and_opens_the_selected_review() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["write_file"]}}"#,
+    );
+    let script = script_file(
+        &workspace,
+        "browse.json",
+        json!([
+            [write_call("one","first.txt","one")], [{"text":"First done."}],
+            [write_call("two","second.txt","two")], [{"text":"Second done."}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"First\r", "First done.");
+    session.idle();
+    session.type_until(b"Second\r", "Second done.");
+    session.idle();
+    // Accepting a partial menu match must never perform an immediate restore.
+    session.type_until(b"/und\r", "Change sets · newest first");
+    session.type_until(b"\x1b", "Undo cancelled.");
+    assert_eq!(workspace.get("work/second.txt"), "two");
+    session.type_until(b"/undo list\r", "Change sets · newest first");
+    session.shows("› 1  second.txt");
+    session.shows("2  first.txt");
+    session.type_until(b"r\x1b[B", "› 2  first.txt");
+    session.type_until(b"\r", "Review change set 2");
+    session.shows("Remove created files: first.txt");
+    assert_eq!(workspace.get("work/first.txt"), "one");
+    assert_eq!(workspace.get("work/second.txt"), "two");
+    session.type_until(b"r", "Restored 1 file");
+    assert!(!workspace.work().join("first.txt").exists());
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut resumed = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    resumed.type_until(b"/undo list\r", "› 1  second.txt");
+    resumed.type_until(b"\x1b", "Undo cancelled.");
+    assert_eq!(workspace.get("work/second.txt"), "two");
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+}
+
+#[test]
+fn monochrome_review_keeps_removal_count_and_returns_the_cursor_to_the_editor() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["write_file"]}}"#,
+    );
+    let script = script_file(
+        &workspace,
+        "colourless.json",
+        json!([
+            [write_call("a","a.txt","a"), write_call("b","b.txt","b"), write_call("c","c.txt","c")],
+            [{"text":"First done."}],
+            [write_call("d","d.txt","d")], [{"text":"Second done."}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"First\r", "First done.");
+    session.idle();
+    session.type_until(b"Second\r", "Second done.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    workspace.put("work/a.txt", "manual");
+
+    for cols in [40, 80, 120, 220] {
+        let mut session = Session::launch(
+            &workspace,
+            Some(&script),
+            &["--continue"],
+            &[("NO_COLOR", "1")],
+        );
+        session.resize(cols, 8);
+        session.type_until(b"/undo list\r", "› 1  d.txt");
+        session.type_until(b"\x1b[B", "› 2  a.txt +2");
+        let screen = session.screen.screen();
+        assert!(screen.hide_cursor());
+        let row = screen
+            .rows(0, cols)
+            .position(|line| line.contains("› 2  a.txt"))
+            .unwrap() as u16;
+        let cell = screen.cell(row, 0).unwrap();
+        assert!(cell.inverse());
+        assert_eq!(cell.fgcolor(), vt100::Color::Default);
+        assert_eq!(cell.bgcolor(), vt100::Color::Default);
+        session.type_until(b"\r", "r confirms 2");
+        assert!(session.screen.screen().hide_cursor());
+        assert!(
+            session.visible().contains("remove 2"),
+            "{}",
+            session.visible()
+        );
+        session.type_until(b"\x1b[F", "Remove created files: c.txt");
+        assert!(session.visible().contains("remove 2"));
+        session.type_until(b"\x1b", "Undo cancelled.");
+        session.type_until(b"draft", "› draft");
+        let screen = session.screen.screen();
+        assert!(!screen.hide_cursor());
+        let (row, col) = screen.cursor_position();
+        assert!(
+            screen
+                .rows(0, cols)
+                .nth(usize::from(row))
+                .unwrap()
+                .starts_with("› draft")
+        );
+        assert_eq!(col, 7);
+        session.send(b"\x03\x04");
+        assert!(session.exit().success());
+    }
+    assert_eq!(workspace.get("work/a.txt"), "manual");
+    assert_eq!(workspace.get("work/b.txt"), "b");
+    assert_eq!(workspace.get("work/c.txt"), "c");
 }

@@ -14,6 +14,7 @@ setup. It cannot confirm service access, network reachability or billing.
 | No interactive editor | Check that input and output are terminals on a supported host. | Run in a terminal or use `axio ask "Summarise notes.txt"`. |
 | Context still too long | A large prompt or attachment may not fit even after one recovery attempt. | Reduce input, use a line range, try `/compact` on older work or start `/new`. |
 | Session missing, damaged or busy | Check the original working folder, `AXIO_DIR` and `axio sessions`. Another process may own the session. | Close its writer normally. Preserve damaged logs and use a compatible build for newer formats. Start a fresh session if needed. |
+| Undo keeps a file or stops at a command | Open `/undo list` to see which changes remain. A manual edit, a newer change to the same path or an incomplete command scan can prevent a restore. | Press Esc to leave files untouched. Review an independent set with Enter. If the review offers `d`, use it to inspect conflicts. Shell changes require manual review. |
 | Endpoint or connection failed | Check the configured URL, HTTPS certificate, service availability and loopback restriction for local endpoints. | Correct the endpoint or restart the local server. Inspect prior effects before retrying commands. |
 
 When reporting a problem, include the version, revision, OS, terminal,

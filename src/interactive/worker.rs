@@ -91,9 +91,8 @@ pub(super) enum Job {
         provider: Box<Provider>,
         threshold_setting: Option<u64>,
     },
-    /// Inspect and revert the latest turn's file changes if unchanged since
-    /// Axio wrote them, or report conflicts for the user to decide.
-    Undo,
+    /// Inspect a numbered change set or undo the latest clean set.
+    Undo(undo::Request),
     /// Carry out the user's choice (`r` or `d`) on a conflicted `/undo`.
     UndoChoice {
         plan: Box<UndoPlan>,
@@ -103,12 +102,15 @@ pub(super) enum Job {
 
 /// Result of an `/undo` request reported to the interface thread.
 pub(super) enum UndoUpdate {
+    List(undo::List),
     Nothing,
     UntrackedOnly {
+        earlier: bool,
         paths: Vec<PathBuf>,
         incomplete: bool,
     },
-    Conflict(Box<UndoPlan>),
+    Review(Box<UndoPlan>, Option<usize>),
+    Unavailable(String),
     Diff(String),
     Applied {
         outcome: UndoOutcome,
@@ -387,8 +389,8 @@ impl Worker {
                     self.context = None;
                     continue;
                 }
-                Job::Undo => {
-                    self.undo();
+                Job::Undo(request) => {
+                    self.undo(request);
                     continue;
                 }
                 Job::UndoChoice { plan, action } => {
@@ -680,24 +682,49 @@ impl Worker {
         Ok(())
     }
 
-    /// Inspects the latest active change set and reverts it immediately if
-    /// all files still match Axio's recorded hashes, otherwise asks the user.
-    fn undo(&mut self) {
-        let Some(latest) = self.branch.changes.last().cloned() else {
+    /// A numbered change set always gets a review, even when clean.
+    fn undo(&mut self, request: undo::Request) {
+        let number = match request {
+            undo::Request::Latest => None,
+            undo::Request::Review(n) => Some(n),
+            undo::Request::List => {
+                let changes = &self.branch.changes;
+                let result = if changes.is_empty() {
+                    UndoUpdate::Nothing
+                } else {
+                    UndoUpdate::List(undo::List::new(changes, self.tools.files.root()))
+                };
+                self.tools.send(Update::Undo(result));
+                return;
+            }
+        };
+        let latest = match number {
+            Some(n) => match earlier_change(&self.branch.changes, n, self.tools.files.root()) {
+                Ok(change) => Some(change),
+                Err(reason) => {
+                    self.tools
+                        .send(Update::Undo(UndoUpdate::Unavailable(reason)));
+                    return;
+                }
+            },
+            None => self.branch.changes.last(),
+        };
+        let Some(latest) = latest else {
             self.tools.send(Update::Undo(UndoUpdate::Nothing));
             return;
         };
-        if latest.files.is_empty() {
+        if number.is_none() && latest.files.is_empty() {
             self.tools.send(Update::Undo(UndoUpdate::UntrackedOnly {
-                paths: latest.command_paths,
+                earlier: self.branch.changes.len() > 1,
+                paths: latest.command_paths.clone(),
                 incomplete: latest.command_incomplete,
             }));
             return;
         }
-        let plan = files::inspect_undo(&self.store, &latest);
-        if plan.has_conflicts() {
+        let plan = files::inspect_undo(&self.store, latest);
+        if number.is_some() || plan.has_conflicts() {
             self.tools
-                .send(Update::Undo(UndoUpdate::Conflict(Box::new(plan))));
+                .send(Update::Undo(UndoUpdate::Review(Box::new(plan), number)));
             return;
         }
         match files::apply_undo(&self.store, &plan, UndoChoice::All) {
@@ -709,7 +736,7 @@ impl Worker {
             ),
             Err(conflicted) => self
                 .tools
-                .send(Update::Undo(UndoUpdate::Conflict(Box::new(conflicted)))),
+                .send(Update::Undo(UndoUpdate::Review(Box::new(conflicted), None))),
         }
     }
 
@@ -773,9 +800,11 @@ impl Worker {
                     "Could not record the undo in the session log: {error}."
                 )));
             }
-            self.branch
-                .changes
-                .retain_mut(|entry| record.retain_changes(entry.turn, &mut entry.files));
+            self.branch.changes.retain_mut(|entry| {
+                record.retain_changes(entry.turn, &mut entry.files)
+                    || !entry.command_paths.is_empty()
+                    || entry.command_incomplete
+            });
         }
         self.tools.send(Update::Undo(UndoUpdate::Applied {
             outcome,
@@ -1447,4 +1476,44 @@ impl TurnCollector {
 
 fn may_change_files(call: &Call) -> bool {
     call.is_shell() || call.is_process() || matches!(call.name.as_str(), files::WRITE | files::EDIT)
+}
+
+/// Numbered reviews count outstanding change sets, including command-only turns.
+/// Matching bytes alone cannot distinguish an older write from a newer one.
+fn earlier_change<'a>(
+    changes: &'a [TurnChanges],
+    number: usize,
+    root: &std::path::Path,
+) -> Result<&'a TurnChanges, String> {
+    if number == 0 {
+        return Err("Change sets start at 1.".into());
+    }
+    let Some(index) = changes.len().checked_sub(number) else {
+        return Err(match changes.len() {
+            0 => "Nothing to undo.".into(),
+            1 => "Only 1 change set remains.".into(),
+            count => format!("Only {count} change sets remain."),
+        });
+    };
+    let selected = &changes[index];
+    let paths: BTreeSet<_> = selected.files.iter().map(|edit| &edit.path).collect();
+    for newer in &changes[index + 1..] {
+        if newer.command_incomplete {
+            return Err("A newer command's file list is incomplete. Nothing was restored.".into());
+        }
+        for path in newer
+            .files
+            .iter()
+            .map(|edit| &edit.path)
+            .chain(&newer.command_paths)
+        {
+            if paths.contains(path) {
+                let shown = session::display_path(root, path);
+                return Err(format!(
+                    "A newer change set also touched {shown}. Nothing was restored."
+                ));
+            }
+        }
+    }
+    Ok(selected)
 }

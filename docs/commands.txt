@@ -6,7 +6,7 @@
 /reasoning [LEVEL]  Show or change the reasoning level
 /resume             Continue another session from this folder
 /branch             Go back to before an earlier prompt
-/undo               Revert the latest turn's file changes
+/undo [list|N]      Undo the latest changes, browse with list or review set N
 /permissions        List the approval rules that apply
 /status             Show workspace, model and session recovery
 /usage              Show the latest turn and session totals

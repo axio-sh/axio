@@ -64,26 +64,27 @@ impl Session {
         self.draw_frame()
     }
 
-    fn panel_rows(&self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
+    fn panel_rows(&mut self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
         for text in &self.queued {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
+        let space =
+            half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
         let mut focus_cursor = None;
-        if self.branching {
-            above.push(vec![("Opening branch… · wait to send".into(), DIM)]);
+        if let Some(change) = self.pending_change {
+            above.push(vec![(format!("{change} · wait to send"), DIM)]);
         } else if let Some(Picker::Models(picker)) = &self.picker {
-            let space =
-                half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));
             let (lines, cursor) = picker.render(space, cols);
             focus_cursor = cursor.map(|(row, column)| Cursor {
                 row: above.len() + row,
                 column,
             });
             above.extend(lines);
-        } else if let Some(Picker::Undo(conflict)) = &self.picker {
-            let space = half.saturating_sub(above.len() + 1);
-            above.extend(conflict.rows(space));
+        } else if let Some(Picker::Changes(list)) = &mut self.picker {
+            above.extend(list.rows(space, cols));
+        } else if let Some(Picker::Undo(conflict)) = &mut self.picker {
+            above.extend(conflict.rows(space, cols));
         } else if let Some(Picker::Sessions(sessions)) = &self.picker {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
