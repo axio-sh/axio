@@ -35,7 +35,7 @@ use crate::places::Places;
 use crate::provider::{CLOUD_KEYS, chat};
 use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
-use crate::{files, shell};
+use crate::{files, outputs, shell};
 
 mod save;
 #[cfg(test)]
@@ -84,13 +84,14 @@ const FIELDS: [&str; 6] = [
     "context_windows",
 ];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 6] = [
+pub const TOOLS: [&str; 7] = [
     files::READ,
     files::EDIT,
     files::WRITE,
     files::FIND,
     files::SEARCH,
     shell::NAME,
+    outputs::NAME,
 ];
 
 /// Where a value comes from, lowest first. A higher layer wins.
@@ -205,10 +206,13 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     let rule = Rule::parse(decision, text)?;
     if !TOOLS.contains(&rule.tool()) {
         return Err(
-            "the tool must be read_file, edit_file, write_file, find_files, search_files or \
-             shell"
+            "the tool must be read_file, edit_file, write_file, find_files, search_files, \
+             shell or read_output"
                 .into(),
         );
+    }
+    if rule.tool() == outputs::NAME && rule.pattern().is_some() {
+        return Err("read_output does not take a pattern, use read_output alone".into());
     }
     Ok(rule)
 }
@@ -413,6 +417,20 @@ impl File {
                     };
                     match checked {
                         Ok(()) => keep(item),
+                        // Settings errors are normally ignored. Dropping a restriction
+                        // would instead allow the read, so retain it for all handles.
+                        Err(_)
+                            if decision != Decision::Allow
+                                && item
+                                    .as_str()
+                                    .and_then(|s| s.split_once(':'))
+                                    .is_some_and(|(tool, _)| tool == outputs::NAME) =>
+                        {
+                            keep(Value::String(outputs::NAME.to_owned()));
+                            problem(format!(
+                                "a pattern on read_output in {name} in {place}. The rule applies to all saved output"
+                            ));
+                        }
                         Err(why) => problem(format!("a rule in {name} in {place}: {why}")),
                     }
                 }

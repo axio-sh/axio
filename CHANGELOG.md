@@ -66,6 +66,16 @@ names, such as `AXIO_DIR`, may change before the first release.
   ask rule keeps the matching files unread. Regular
   expressions use `regex-lite`, which adds about 50 KB
   ([#65](https://github.com/axio-sh/axio/pull/65)).
+- A shell result whose output is too long to return whole still shows
+  its start and end, and now names a handle such as `out-1` for the
+  whole output, which the session saves. `read_output` reads it back
+  by line range or lists the lines that match a pattern, in the same
+  run, after `--continue` or `--session` and on every branch. It runs
+  without approval, and `read_output` rules can ask for or deny it.
+  Saved output is private to you, beside the session's log, and is
+  capped at 128 MiB per command and 1 GiB per session; a cancelled
+  command keeps what it printed
+  ([#73](https://github.com/axio-sh/axio/pull/73)).
 - OpenAI Responses models through `--model ID` or `AXIO_MODEL`, with the
   key from `OPENAI_API_KEY`
   ([#26](https://github.com/axio-sh/axio/pull/26),

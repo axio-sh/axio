@@ -17,6 +17,7 @@ use axio_core::{
 };
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Files, Preview};
+use axio_runtime::outputs::Outputs;
 use axio_runtime::provider::Retry;
 use axio_runtime::reasoning::Level;
 use axio_runtime::session::{Branch, Point, Store, Writer};
@@ -198,6 +199,8 @@ pub(super) struct Tools {
     pub(super) approved: Arc<Approved>,
     pub(super) files: Files,
     pub(super) shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    pub(super) outputs: Outputs,
     pub(super) running: Arc<Running>,
     pub(super) out: Sender<Message>,
     /// The key of the latest call's row.
@@ -208,7 +211,11 @@ impl Worker {
     /// Runs jobs until the interface closes the channel, then stops the
     /// runtime's commands and commits the session.
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
-        let declared = [Files::tools(), vec![self.tools.shell.tool()]].concat();
+        let declared = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         for job in jobs {
             let (outcome, failure, usage) = match job {
                 Job::Prompt { prompt, turn } => self.turn(prompt, turn, &declared),
@@ -666,6 +673,8 @@ impl Tools {
             }
             if call.is_shell() {
                 self.command(batch, index, key, &call, runtime)?;
+            } else if call.is_saved_output() {
+                self.saved(batch, index, key, &call)?;
             } else {
                 self.file(batch, index, key, &call, preview.as_ref(), session)?;
             }
@@ -770,6 +779,28 @@ impl Tools {
             Err(text) if stopped && by_user => Err(format!("Stopped by the user. {text}")),
             result => result,
         };
+        batch.report(index, result)
+    }
+
+    /// Reads saved output. Stopping the turn stops a search of it.
+    fn saved(
+        &self,
+        batch: &mut Batch<'_>,
+        index: usize,
+        key: u64,
+        call: &Call,
+    ) -> Result<(), Stop> {
+        let cancel = Cancel::new();
+        let registration = batch.stop_token().register({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        })?;
+        let result = self.outputs.call(&call.arguments, &cancel);
+        drop(registration);
+        match &result {
+            Ok(_) => self.finish(key, wording::done(call, None), false, String::new()),
+            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
+        }
         batch.report(index, result)
     }
 

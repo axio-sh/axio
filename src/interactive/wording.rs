@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axio_runtime::files::walk::Stopped;
 use axio_runtime::files::{self, Found, Preview};
-use axio_runtime::shell;
+use axio_runtime::{outputs, shell};
 use serde_json::Value;
 
 use crate::context::grouped;
@@ -28,6 +28,8 @@ pub(super) struct Call {
     pattern: Option<String>,
     /// Whether a search asked only for the number of matches.
     count_only: bool,
+    /// The `handle` of a read of saved output.
+    handle: Option<String>,
 }
 
 impl Call {
@@ -42,11 +44,21 @@ impl Call {
             command: text("command"),
             pattern: text("pattern"),
             count_only: parsed.get("count_only").and_then(Value::as_bool) == Some(true),
+            handle: text("handle"),
         }
     }
 
     pub(super) fn is_shell(&self) -> bool {
         self.name == shell::NAME
+    }
+
+    pub(super) fn is_saved_output(&self) -> bool {
+        self.name == outputs::NAME
+    }
+
+    /// The saved output a read names.
+    fn handle(&self) -> &str {
+        self.handle.as_deref().unwrap_or("output")
     }
 
     /// The file a file call names, or the tool when it names none.
@@ -89,6 +101,7 @@ pub(super) fn action(call: &Call) -> String {
         files::FIND => format!("search for {}", call.search()),
         files::SEARCH => format!("search files for {}", call.search()),
         shell::NAME => format!("run {}", call.command()),
+        outputs::NAME => format!("read saved output {}", call.handle()),
         name => format!("use {name}"),
     }
 }
@@ -106,6 +119,7 @@ pub(super) fn proposal(call: &Call, preview: Option<&Preview>) -> String {
         (files::FIND, _) => format!("Search for {}", call.search()),
         (files::SEARCH, _) => format!("Search files for {}", call.search()),
         (shell::NAME, _) => format!("Run {}", call.command()),
+        (outputs::NAME, _) => format!("Read saved output {}", call.handle()),
         _ => format!("Use {}", call.name),
     }
 }
@@ -119,6 +133,7 @@ pub(super) fn running(call: &Call) -> String {
         files::FIND => format!("Searching for {}", call.search()),
         files::SEARCH => format!("Searching files for {}", call.search()),
         shell::NAME => format!("Running {}", call.command()),
+        outputs::NAME => format!("Reading saved output {}", call.handle()),
         name => format!("Using {name}"),
     }
 }
@@ -135,6 +150,7 @@ pub(super) fn done(call: &Call, preview: Option<&Preview>) -> String {
         (files::EDIT, None) => format!("Edited {path}"),
         (files::WRITE, None) => format!("Wrote {path}"),
         (files::READ, _) => format!("Read {path}"),
+        (outputs::NAME, _) => format!("Read saved output {}", call.handle()),
         _ => format!("Used {}", call.name),
     }
 }
