@@ -31,6 +31,16 @@
 //! steering yet. `/permissions` lists the rules that apply, at any time,
 //! and `s` on a command's approval approves it for the rest of the
 //! session ([`permissions`]).
+//!
+//! One registry ([`commands`]) drives the menu that opens on a draft of
+//! `/` and the start of a name, `/help` and what a sent draft means. A
+//! command never reaches the model, and neither does an unknown one: it
+//! stays in the editor with the closest known command named. `/model`
+//! opens a picker of the models the registry and the user's endpoints
+//! list ([`models`]); the choice applies from the next request, for this
+//! session only, unless Ctrl+S also saves it as the default in the user's
+//! settings. `/new` closes the session as on exit, so it can be resumed,
+//! and starts a new one.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -46,7 +56,7 @@ use axio_runtime::files::Files;
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
 use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
-use axio_runtime::settings::Settings;
+use axio_runtime::settings::{self, Layer, Settings};
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::usage::Totals;
 use axio_runtime::{Config, Runtime};
@@ -61,13 +71,16 @@ use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
+mod commands;
+mod models;
 mod permissions;
 mod sessions;
 mod wording;
 mod worker;
 
-use permissions::{Approved, PERMISSIONS};
-use sessions::{RESUME, Sessions};
+use commands::{Name, Parsed, Spec};
+use permissions::Approved;
+use sessions::Sessions;
 use wording::Shade;
 use worker::{Answer, Approval, Job, Retrying, Running, Tools, Update, Worker};
 
@@ -76,12 +89,10 @@ use worker::{Answer, Approval, Job, Retrying, Running, Tools, Update, Worker};
 const NO_MODEL: &str = "No model is configured. Set AXIO_MODEL or the model setting to a model \
                         id: anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY, \
                         NAME:ID on the endpoint NAME in your user settings, and any other id on \
-                        OpenAI with the key in OPENAI_API_KEY. Then start Axio again. Ctrl+D \
-                        exits.";
+                        OpenAI with the key in OPENAI_API_KEY. Then start Axio again, or choose \
+                        one now with /model. Ctrl+D exits.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
-const COMPACT: &str = "/compact";
-const BUSY: &str = "Compaction waits for the turn to end. Send /compact again when it has.";
 /// How often the loop wakes without input, to notice a resize, a resume
 /// and the end of the exit warning.
 const TICK: Duration = Duration::from_millis(250);
@@ -92,10 +103,7 @@ const WARNING: Duration = Duration::from_secs(2);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Lines of the last answer a resumed session shows.
 const RESUMED_LINES: usize = 12;
-const BRANCH: &str = "/branch";
-const REASONING: &str = "/reasoning";
-const REASONING_BUSY: &str =
-    "The reasoning level changes once the turn ends. Send /reasoning again when it has.";
+const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hides";
 
 const BOLD: Style = Style::PLAIN.bold();
 const DIM: Style = Style::PLAIN.dim();
@@ -223,6 +231,7 @@ enum Picker {
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
     Sessions(Sessions),
+    Models(models::Picker),
 }
 
 /// Who waits for the answer to a question.
@@ -233,7 +242,9 @@ enum Reply {
     Trust,
 }
 
-pub(crate) fn main(choice: Choice) -> u8 {
+/// Runs a session that records as `choice` says, with `model`, from
+/// `--model`, over the settings' model.
+pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let caps = Capabilities::from_env(|name| std::env::var_os(name), false);
     if caps.plain {
         return report(2, DUMB);
@@ -249,7 +260,11 @@ pub(crate) fn main(choice: Choice) -> u8 {
     // Settings may name the model, so they are read first. Settings that
     // wait for a first answer stay off while the session is set up, and
     // the trust question opens with the first frame.
-    let loaded = crate::settings::load(&workspace, &places, Vec::new());
+    let flags = model
+        .iter()
+        .map(|model| settings::Entry::model(model, Layer::Flag))
+        .collect();
+    let loaded = crate::settings::load(&workspace, &places, flags);
     let mut transcript = Transcript::new();
     for notice in &loaded.notices {
         transcript.notice(Notice::Failure, notice);
@@ -315,6 +330,8 @@ pub(crate) fn main(choice: Choice) -> u8 {
         trust: undecided.then(|| Box::new(loaded)),
         approved: Arc::default(),
         unapplied,
+        menu: Menu::default(),
+        running_model: None,
     };
     let result = session.run();
     let Session {
@@ -572,6 +589,20 @@ struct Session {
     approved: Arc<Approved>,
     /// What `/permissions` says about the project rules that do not apply.
     unapplied: Vec<String>,
+    menu: Menu,
+    /// The model of the worker's provider, once it has started.
+    running_model: Option<String>,
+}
+
+/// The command menu's state beside a draft that starts with `/`.
+#[derive(Default)]
+struct Menu {
+    /// The highlighted command.
+    picked: usize,
+    /// The draft the highlight was chosen for; another starts it over.
+    draft: String,
+    /// Esc hid the menu until the draft no longer starts with `/`.
+    hidden: bool,
 }
 
 impl Session {
@@ -640,19 +671,28 @@ impl Session {
             self.inline.resize(size);
 
             let now = Instant::now();
+            // Each key's commands run before the next key is read, so a
+            // key sees the menu, picker and work the keys before it left.
             for event in events.drain(..) {
                 match event {
                     Event::Reply(reply) => self.terminal.reply(reply)?,
                     Event::Resize(size) => self.inline.resize(size),
-                    event => self.control.event(event, now, &mut commands),
+                    event => {
+                        self.control.event(event, now, &mut commands);
+                        // Ctrl+C on an approval declines and stops the
+                        // turn: the stop, not the decline, is the answer.
+                        let stopping = commands.contains(&Command::StopTurn);
+                        for command in commands.drain(..) {
+                            exit |= self.command(command, stopping)?;
+                        }
+                        self.refresh_menu();
+                    }
+                }
+                if exit {
+                    return Ok(());
                 }
             }
-            // Ctrl+C on an approval declines and stops the turn: the
-            // stop, not the decline, is the answer.
-            let stopping = commands.contains(&Command::StopTurn);
-            for command in commands.drain(..) {
-                exit |= self.command(command, stopping)?;
-            }
+            self.refresh_menu();
             if exit {
                 return Ok(());
             }
@@ -663,23 +703,7 @@ impl Session {
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
             Command::Submit(text) => self.submit(text),
-            Command::Steer(text) | Command::Queue(text) if compaction(&text).is_some() => {
-                self.control.editor_mut().set_text(&text);
-                self.transcript.notice(Notice::Info, BUSY);
-            }
-            // Listing the rules waits for nothing.
-            Command::Steer(text) | Command::Queue(text) if text.trim() == PERMISSIONS => {
-                self.show_permissions();
-            }
-            Command::Steer(text) | Command::Queue(text) if text.trim() == RESUME => {
-                self.control.editor_mut().set_text(&text);
-                self.transcript.notice(Notice::Info, sessions::BUSY);
-            }
-            Command::Steer(text) | Command::Queue(text) if reasoning_level(&text).is_some() => {
-                self.control.editor_mut().set_text(&text);
-                self.transcript.notice(Notice::Info, REASONING_BUSY);
-            }
-            Command::Steer(text) | Command::Queue(text) => self.queued.push(text),
+            Command::Steer(text) | Command::Queue(text) => self.busy(text),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => {
                 if let Some(turn) = &self.turn {
@@ -733,7 +757,8 @@ impl Session {
                 self.terminal.suspend()?;
             }
             Command::ClosePicker => self.picker = None,
-            Command::PickerKey(key) => self.pick(key.code),
+            Command::PickerKey(key) => self.pick(key),
+            Command::MenuKey(key) => self.menu_key(key.code),
             Command::Redraw => {}
         }
         Ok(false)
@@ -953,41 +978,78 @@ impl Session {
         };
     }
 
-    /// Starts a turn for a prompt, or a compaction for `/compact`, or
-    /// keeps the draft and says why not.
+    /// Runs a draft sent while Axio is idle: a command, or a prompt as a
+    /// turn. An unknown command stays in the editor.
     fn submit(&mut self, text: String) {
         if text.trim().is_empty() {
             self.control.editor_mut().set_text(&text);
             return;
         }
-        if text.trim() == BRANCH {
-            self.open_branches();
+        match commands::parse(&text) {
+            Parsed::Prompt => self.turn(text, None),
+            Parsed::Unknown { word, closest } => {
+                let why = commands::unknown(word, closest);
+                self.refuse(&text, Notice::Failure, &why);
+            }
+            Parsed::Command(spec, rest) => self.dispatch(spec, rest, &text),
+        }
+    }
+
+    /// Handles a draft sent while Axio works: a prompt waits as a
+    /// follow-up, a command that waits for nothing runs, and any other
+    /// stays in the editor with the reason.
+    fn busy(&mut self, text: String) {
+        match commands::parse(&text) {
+            Parsed::Prompt => self.queued.push(text),
+            Parsed::Unknown { word, closest } => {
+                let why = commands::unknown(word, closest);
+                self.refuse(&text, Notice::Failure, &why);
+            }
+            Parsed::Command(spec, rest) => match spec.busy {
+                None => self.dispatch(spec, rest, &text),
+                Some(why) => self.refuse(&text, Notice::Info, why),
+            },
+        }
+    }
+
+    /// Puts a draft back in the editor and says why it did not run.
+    fn refuse(&mut self, text: &str, notice: Notice, why: &str) {
+        self.control.editor_mut().set_text(text);
+        self.transcript.notice(notice, why);
+    }
+
+    /// Runs a command with what followed it, `rest`, from the draft `text`.
+    fn dispatch(&mut self, spec: &'static Spec, rest: &str, text: &str) {
+        if spec.args.is_empty() && !rest.is_empty() {
+            let why = format!("{} takes nothing after it.", spec.word);
+            self.refuse(text, Notice::Failure, &why);
             return;
         }
-        if text.trim() == RESUME {
-            self.open_sessions();
-            return;
+        match spec.name {
+            Name::Help => self.show_help(),
+            Name::Model => self.model_command(rest, text),
+            Name::New => self.new_session(),
+            Name::Compact if self.prompts.is_empty() => {
+                self.transcript
+                    .notice(Notice::Info, "Nothing to compact yet.");
+            }
+            Name::Compact => self.turn(text.to_owned(), Some(rest.to_owned())),
+            Name::Reasoning => self.reason(text, rest),
+            Name::Resume => self.open_sessions(),
+            Name::Branch => self.open_branches(),
+            Name::Permissions => self.show_permissions(),
         }
-        if text.trim() == PERMISSIONS {
-            self.show_permissions();
-            return;
-        }
-        if let Some(level) = reasoning_level(&text) {
-            self.reason(&text, level);
-            return;
-        }
-        if text.len() > crate::MAX_PROMPT {
+    }
+
+    /// Starts a turn for a prompt, or a compaction with its `note`, or
+    /// keeps the draft and says why not.
+    fn turn(&mut self, text: String, note: Option<String>) {
+        if note.is_none() && text.len() > crate::MAX_PROMPT {
             self.control.editor_mut().set_text(&text);
             self.transcript.notice(
                 Notice::Failure,
                 "A prompt holds at most 65,536 bytes. Shorten it, then send it again.",
             );
-            return;
-        }
-        let note = compaction(&text).map(str::to_owned);
-        if note.is_some() && self.prompts.is_empty() {
-            self.transcript
-                .notice(Notice::Info, "Nothing to compact yet.");
             return;
         }
         let (turn, cancel) = axio_core::turn();
@@ -1013,6 +1075,70 @@ impl Session {
         }
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
+    }
+
+    /// Lists the commands in the transcript.
+    fn show_help(&mut self) {
+        let id = self.transcript.output("Commands");
+        self.transcript.append(id, &commands::help());
+        self.transcript.finish(id, Outcome::Done);
+    }
+
+    /// The commands the menu lists beside the draft, or `None` while it is
+    /// closed: no command is being typed, Esc hid it, nothing matches, or a
+    /// picker or question is open.
+    fn menu(&self) -> Option<Vec<&'static Spec>> {
+        if self.menu.hidden || self.picker.is_some() || self.approval.is_some() {
+            return None;
+        }
+        commands::menu(self.control.editor().text()).filter(|specs| !specs.is_empty())
+    }
+
+    /// Opens or closes the menu for the draft as it is now, and starts the
+    /// highlight over when the draft changed.
+    fn refresh_menu(&mut self) {
+        let draft = self.control.editor().text();
+        if !draft.starts_with('/') {
+            self.menu.hidden = false;
+        }
+        if draft != self.menu.draft {
+            self.menu.draft = draft.to_owned();
+            self.menu.picked = 0;
+        }
+        let open = self.menu().is_some();
+        self.control.set_menu(open);
+    }
+
+    /// Moves through the menu, completes the highlighted command with
+    /// Tab, runs it with Enter, or hides the menu with Esc.
+    fn menu_key(&mut self, code: KeyCode) {
+        let Some(specs) = self.menu() else {
+            return;
+        };
+        let picked = self.menu.picked.min(specs.len() - 1);
+        let spec = specs[picked];
+        match code {
+            KeyCode::Up => self.menu.picked = picked.saturating_sub(1),
+            KeyCode::Down => self.menu.picked = (picked + 1).min(specs.len() - 1),
+            KeyCode::Escape => self.menu.hidden = true,
+            KeyCode::Tab => {
+                let completed = match spec.args {
+                    "" => spec.word.to_owned(),
+                    _ => format!("{} ", spec.word),
+                };
+                self.control.editor_mut().set_text(&completed);
+            }
+            KeyCode::Enter => {
+                self.control.editor_mut().take();
+                let text = spec.word.to_owned();
+                if self.control.work() == Work::Idle {
+                    self.submit(text);
+                } else {
+                    self.busy(text);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The reasoning level of the provider that runs the next request.
@@ -1062,6 +1188,282 @@ impl Session {
         let next = view.with(level);
         self.transcript.notice(Notice::Info, &next.changed());
         self.reasoning = Some(next);
+    }
+
+    /// The model the next request goes to, as the model setting names it.
+    fn current_model(&self) -> Option<String> {
+        match &self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => model.provider.spec(),
+            Backend::Started { .. } => self.running_model.clone(),
+            Backend::None | Backend::Broken(_) => None,
+        }
+    }
+
+    /// Opens the model picker for `/model`, or chooses the model `rest`
+    /// names for `/model ID`, keeping the draft when it cannot.
+    fn model_command(&mut self, rest: &str, text: &str) {
+        if provider::scripted() {
+            self.transcript.notice(
+                Notice::Info,
+                "The development script answers every request, so the model cannot change.",
+            );
+            return;
+        }
+        let rows = provider::catalogue().map(|catalogue| {
+            models::rows(
+                &catalogue.models,
+                &self.settings.endpoints(),
+                &provider::missing_key,
+                &provider::is_set,
+            )
+        });
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(problem) => {
+                self.refuse(text, Notice::Failure, &problem);
+                return;
+            }
+        };
+        if rest.is_empty() {
+            self.picker = Some(Picker::Models(models::Picker::new(
+                rows,
+                self.current_model(),
+            )));
+            self.control.open_picker();
+            return;
+        }
+        let endpoints = self.settings.endpoints();
+        let names: Vec<&str> = endpoints
+            .iter()
+            .map(|endpoint| endpoint.name.as_str())
+            .collect();
+        match models::resolve(&rows, rest, &names) {
+            Ok(spec) => {
+                if !self.use_model(&spec, false) {
+                    self.control.editor_mut().set_text(text);
+                }
+            }
+            Err(why) => self.refuse(text, Notice::Failure, &why),
+        }
+    }
+
+    /// Sends the next requests to the model `spec` names, for the rest of
+    /// this session, and with `save` also saves it as the default model in
+    /// the user's settings. Nothing is sent now. The conversation, its
+    /// session log and the reasoning level asked for carry on. A model that
+    /// cannot be used, such as one whose key is missing, changes nothing;
+    /// returns whether the model changed.
+    fn use_model(&mut self, spec: &str, save: bool) -> bool {
+        if let Backend::Broken(problem) = &self.backend {
+            let problem = problem.clone();
+            self.transcript.notice(Notice::Failure, &problem);
+            return false;
+        }
+        let stays = self
+            .current_model()
+            .map_or(String::new(), |model| format!(" The model stays {model}."));
+        let chosen = self
+            .settings
+            .with(settings::Entry::model(spec, Layer::Flag));
+        let mut provider = match provider::choose(&chosen) {
+            Ok(provider) => provider,
+            Err(problem) => {
+                self.transcript
+                    .notice(Notice::Failure, &format!("{problem}{stays}"));
+                return false;
+            }
+        };
+        // A level chosen with /reasoning holds for the new model too.
+        if let Some(view) = self.view() {
+            provider.set_reasoning(view.requested());
+        }
+        let view = View::of(&provider);
+        let named = provider.spec().unwrap_or_else(|| spec.to_owned());
+        let unknown = provider.known().is_none() && !matches!(provider, Provider::Chat { .. });
+        let threshold_setting = provider.threshold_setting(&chosen);
+        match &mut self.backend {
+            Backend::Ready(model) | Backend::Closing { next: model, .. } => {
+                model.provider = provider;
+                model.threshold_setting = threshold_setting;
+            }
+            Backend::Started { jobs, .. } => {
+                let _ = jobs.send(Job::Model {
+                    provider: Box::new(provider),
+                    threshold_setting,
+                });
+                self.running_model = Some(named.clone());
+                self.reasoning = Some(view.clone());
+            }
+            Backend::None => match setup(
+                &self.start,
+                &chosen,
+                &mut self.transcript,
+                &mut self.prompts,
+                &mut self.session_id,
+            ) {
+                Ok(backend) => {
+                    self.backend = backend;
+                    self.welcome();
+                }
+                Err((_, problem)) => {
+                    self.transcript.notice(Notice::Failure, &problem);
+                    return false;
+                }
+            },
+            Backend::Broken(_) => unreachable!("refused above"),
+        }
+        self.settings = chosen;
+        let mut said = format!("Model: {named} from the next request");
+        let saved = save.then(|| self.save_model(&named));
+        match &saved {
+            Some(Ok(path)) => {
+                said.push_str(&format!(
+                    ". Saved it as your default model in {}.",
+                    path.display()
+                ));
+            }
+            _ => said.push_str(", for this session only. Nothing was sent."),
+        }
+        self.transcript.notice(Notice::Info, &said);
+        match saved {
+            Some(Err(problem)) => {
+                self.transcript.notice(
+                    Notice::Failure,
+                    &format!(
+                        "Could not save the default model: {problem}. The choice holds for \
+                         this session only."
+                    ),
+                );
+            }
+            Some(Ok(_)) => {
+                if let Some(overrides) = self.overrides() {
+                    self.transcript.notice(Notice::Info, &overrides);
+                }
+            }
+            None => {}
+        }
+        if unknown {
+            self.transcript.notice(
+                Notice::Info,
+                &format!(
+                    "The model registry does not know {named}, so its context window and \
+                     prices are unknown."
+                ),
+            );
+        }
+        if let Some(notice) = view.notice() {
+            self.transcript.notice(Notice::Info, &notice);
+        }
+        true
+    }
+
+    /// Saves `spec` as the model setting in the user's settings file.
+    fn save_model(&self, spec: &str) -> Result<PathBuf, String> {
+        let config = self
+            .start
+            .places
+            .config
+            .as_deref()
+            .ok_or("there is no configuration folder")?;
+        settings::save_model(config, spec).map_err(|error| error.to_string())
+    }
+
+    /// What still chooses the model over a saved default when Axio starts
+    /// here again: the model variable or a trusted project's settings.
+    fn overrides(&self) -> Option<String> {
+        let entry = self.settings.all("model").into_iter().rev().find(|entry| {
+            matches!(
+                entry.layer,
+                Layer::Environment | Layer::Project | Layer::Local
+            )
+        })?;
+        Some(match (&entry.layer, &entry.file) {
+            (Layer::Environment, _) => format!(
+                "{} is set, so it still chooses the model while it is.",
+                provider::MODEL_VARIABLE
+            ),
+            (_, Some(file)) => {
+                format!(
+                    "{file} chooses the model in this folder, so the default applies elsewhere."
+                )
+            }
+            (_, None) => "This folder's settings still choose the model here.".into(),
+        })
+    }
+
+    /// Closes the session as on exit, so it can be resumed, and starts a
+    /// new one with the same model, reasoning level and settings. It is
+    /// created when its first prompt is sent.
+    fn new_session(&mut self) {
+        match &self.backend {
+            Backend::None => {
+                self.transcript.notice(Notice::Info, NO_MODEL);
+                return;
+            }
+            Backend::Broken(problem) => {
+                let problem = problem.clone();
+                self.transcript.notice(Notice::Failure, &problem);
+                return;
+            }
+            Backend::Ready(model) if matches!(model.log, Log::New(_)) => {
+                self.transcript
+                    .notice(Notice::Info, "This session is new already.");
+                return;
+            }
+            _ => {}
+        }
+        let made = Store::locate()
+            .map_err(|error| format!("Could not use a folder for sessions: {error}."))
+            .and_then(|store| {
+                let mut provider = provider::choose(&self.settings)?;
+                if let Some(view) = self.view() {
+                    provider.set_reasoning(view.requested());
+                }
+                let files = Files::new(&self.start.workspace)
+                    .map_err(|_| "Could not open the working directory.".to_owned())?;
+                Ok((store, provider, files))
+            });
+        let (store, provider, files) = match made {
+            Ok(made) => made,
+            Err(problem) => {
+                self.transcript.notice(Notice::Failure, &problem);
+                return;
+            }
+        };
+        let next = Box::new(model(
+            &self.start,
+            &self.settings,
+            provider,
+            store,
+            files,
+            Log::New(None),
+        ));
+        self.backend = match std::mem::replace(&mut self.backend, Backend::None) {
+            Backend::Started { jobs, thread } => {
+                drop(jobs);
+                Backend::Closing {
+                    thread,
+                    next,
+                    waiting: Vec::new(),
+                }
+            }
+            Backend::Closing { thread, .. } => Backend::Closing {
+                thread,
+                next,
+                waiting: Vec::new(),
+            },
+            _ => Backend::Ready(next),
+        };
+        let said = match self.session_id.take() {
+            Some(id) => format!(
+                "Started a new session. Continue the previous one with /resume or axio \
+                 --session {id}."
+            ),
+            None => "Started a new session.".to_owned(),
+        };
+        self.prompts.clear();
+        self.approved = Arc::default();
+        self.transcript.notice(Notice::Info, &said);
     }
 
     /// Sends a job to the worker, starting it first if need be. When it
@@ -1172,11 +1574,22 @@ impl Session {
         self.transcript.finish(id, Outcome::Done);
     }
 
-    fn pick(&mut self, key: KeyCode) {
+    fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
             Some(Picker::Branch(row)) => *row,
+            Some(Picker::Models(picker)) => {
+                let (spec, save) = match picker.key(key) {
+                    models::Action::Stay => return,
+                    models::Action::Use(spec) => (spec, false),
+                    models::Action::Save(spec) => (spec, true),
+                };
+                self.picker = None;
+                self.control.close();
+                self.use_model(&spec, save);
+                return;
+            }
             Some(Picker::Sessions(sessions)) => {
-                if let Some(id) = sessions.key(key) {
+                if let Some(id) = sessions.key(key.code) {
                     self.picker = None;
                     self.control.close();
                     self.resume(&id);
@@ -1186,7 +1599,7 @@ impl Session {
             None => return,
         };
         let count = self.prompts.len();
-        match key {
+        match key.code {
             KeyCode::Up => self.picker = Some(Picker::Branch(row.saturating_sub(1))),
             KeyCode::Down => {
                 self.picker = Some(Picker::Branch((row + 1).min(count.saturating_sub(1))));
@@ -1348,6 +1761,7 @@ impl Session {
         }
         let provider = provider.session(session.id());
         self.reasoning = Some(View::of(&provider));
+        self.running_model = provider.spec();
         let (jobs, receiver) = mpsc::channel();
         let worker = Worker {
             provider,
@@ -1634,7 +2048,10 @@ impl Session {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
         }
-        if let Some(Picker::Sessions(sessions)) = &self.picker {
+        if let Some(Picker::Models(picker)) = &self.picker {
+            let space = half.saturating_sub(above.len() + 1);
+            above.extend(picker.lines(space));
+        } else if let Some(Picker::Sessions(sessions)) = &self.picker {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
             above.extend(sessions.rows(space, std::time::SystemTime::now()));
@@ -1741,6 +2158,28 @@ impl Session {
                 )]),
             }
         }
+        if let Some(specs) = self.menu() {
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let picked = self.menu.picked.min(specs.len() - 1);
+            let first = picked.saturating_sub(room - 1);
+            let width = specs
+                .iter()
+                .map(|spec| commands::usage(spec).len())
+                .max()
+                .unwrap_or(0);
+            for (place, spec) in specs.iter().enumerate().skip(first).take(room) {
+                let style = if place == picked {
+                    CHOSEN
+                } else {
+                    Style::PLAIN
+                };
+                above.push(vec![
+                    (format!("  {:width$}", commands::usage(spec)), style),
+                    (format!("  {}", spec.summary), DIM),
+                ]);
+            }
+            above.push(vec![(MENU_HINT.into(), DIM)]);
+        }
         if self.warned.is_some_and(|warned| warned.elapsed() < WARNING) {
             above.push(vec![("Press Ctrl+C again to exit".into(), DIM)]);
         }
@@ -1772,19 +2211,6 @@ impl Session {
         while self.inline.draw(&mut self.transcript, &mut out)? == Drawn::Pending {}
         out.flush()
     }
-}
-
-/// What follows `/reasoning`, trimmed, when the text is that command.
-fn reasoning_level(text: &str) -> Option<&str> {
-    let rest = text.trim().strip_prefix(REASONING)?;
-    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
-}
-
-/// The note of a `/compact` command, empty when there is none, or `None`
-/// for any other text.
-fn compaction(text: &str) -> Option<&str> {
-    let rest = text.trim().strip_prefix(COMPACT)?;
-    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// Reads standard input until it ends, passing every byte on.

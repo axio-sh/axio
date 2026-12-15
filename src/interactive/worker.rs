@@ -50,6 +50,12 @@ pub(super) enum Job {
     /// Reason at this level, or the model's own with `None`, from the next
     /// request on.
     Reasoning(Option<Level>),
+    /// Send the next requests with this provider, whose model the user
+    /// chose, and the user's compaction threshold for it.
+    Model {
+        provider: Box<Provider>,
+        threshold_setting: Option<u64>,
+    },
 }
 
 /// What the worker tells the interface.
@@ -219,6 +225,17 @@ impl Worker {
                 }
                 Job::Reasoning(level) => {
                     self.provider.set_reasoning(level);
+                    continue;
+                }
+                Job::Model {
+                    provider,
+                    threshold_setting,
+                } => {
+                    self.provider = provider.session(self.session.id());
+                    self.threshold_setting = threshold_setting;
+                    // The new model counts tokens its own way, so the next
+                    // turn estimates its context afresh.
+                    self.context = None;
                     continue;
                 }
             };

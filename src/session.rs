@@ -42,10 +42,14 @@ pub(crate) fn flag(
     Ok(true)
 }
 
-/// Reads the arguments of `axio` itself, which may only choose a session.
-pub(crate) fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Choice, String> {
+/// Reads the arguments of `axio` itself, which may choose a session and,
+/// with `--model`, the model.
+pub(crate) fn parse(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(Choice, Option<String>), String> {
     let unsupported = || "Unsupported arguments. Run axio --help for usage.".to_string();
     let mut choice = Choice::New;
+    let mut model = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         let arg = arg.into_string().map_err(|_| "Expected UTF-8 arguments.")?;
@@ -56,19 +60,26 @@ pub(crate) fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Ch
         if name == "--continue" && inline.is_some() {
             return Err(unsupported());
         }
-        let value = || match inline.take() {
+        let mut value = |what: &str| match inline.take() {
             Some(value) => Ok(value),
             None => match args.next().map(std::ffi::OsString::into_string) {
                 Some(Ok(value)) => Ok(value),
                 Some(Err(_)) => Err("Expected UTF-8 arguments.".to_string()),
-                None => Err(format!("{name} needs a session id.")),
+                None => Err(format!("{name} needs a {what}.")),
             },
         };
-        if !flag(&mut choice, name, value)? {
+        if name == "--model" {
+            if model.is_some() {
+                return Err("Give --model once.".into());
+            }
+            model = Some(value("model id")?);
+            continue;
+        }
+        if !flag(&mut choice, name, || value("session id"))? {
             return Err(unsupported());
         }
     }
-    Ok(choice)
+    Ok((choice, model))
 }
 
 /// A session found, before anything is opened or created.

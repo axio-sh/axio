@@ -17,9 +17,6 @@ use crate::settings::Standing;
 #[cfg(test)]
 mod tests;
 
-/// The local command that lists the rules. It never reaches the model.
-pub(super) const PERMISSIONS: &str = "/permissions";
-
 /// The start of every rule setting's name.
 const RULES: &str = "permissions.";
 

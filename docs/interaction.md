@@ -132,6 +132,27 @@ reference documentation, so they cannot disagree. Every binding except
 Ctrl+C can be changed in the user configuration. A conflicting binding
 is reported with its line number, and the default stays.
 
+A draft whose first word is `/` and a name is a command: it runs in
+Axio and never reaches the model. An unknown command stays in the
+editor, nothing is sent, and the closest known command is named. A first
+word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
+While a draft is `/` and the start of a name, a menu lists the matching
+commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
+The [command reference](commands.txt) matches `/help`. During a turn,
+`/help` and `/permissions` run immediately. Other commands stay in the
+editor with a notice so you can submit them when the turn ends.
+
+**Choosing a model.** `/model` opens a picker of the models the model
+registry lists for the built-in providers and those your endpoints
+list, each with its context window, prices and reasoning levels where
+they are known, and `local` or the key variable it still needs. Typing
+filters it. Enter uses the model from the next request for this session
+only; Ctrl+S also saves it as the default in your user settings. A
+model whose key is missing, or that cannot be used, changes nothing and
+says why. `/model ID` takes an exact id, `provider:id`, or a part of an
+id that only one model has. Choosing sends nothing, and the conversation
+carries on with the new model. Axio never asks for a key here.
+
 ## Showing work
 
 **Activity rows.** Each step is one plain sentence: present tense while

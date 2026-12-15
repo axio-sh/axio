@@ -1328,3 +1328,171 @@ fn only_the_user_sets_compaction_thresholds_for_each_model() {
         file.problems
     );
 }
+
+// ---- Saving the default model --------------------------------------------
+
+#[test]
+fn saving_the_model_keeps_every_other_setting_and_writes_privately() {
+    let scratch = Scratch::new();
+    scratch.put(
+        "config/user-settings.json",
+        r#"{
+  "reasoning": "high",
+  "model": "old-model",
+  "permissions": {"allow": ["shell:cargo test *"]},
+  "endpoints": {"local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["m"], "local": true}}
+}
+"#,
+    );
+    let config = scratch.path("config");
+    let saved = super::save_model(&config, "anthropic:new-model").unwrap();
+    assert_eq!(saved, config.join(super::USER_FILE));
+    let text = fs::read_to_string(&saved).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "reasoning": "high",
+            "model": "anthropic:new-model",
+            "permissions": {"allow": ["shell:cargo test *"]},
+            "endpoints": {"local": {"base_url": "http://127.0.0.1:8080/v1", "models": ["m"], "local": true}}
+        })
+    );
+    // The file is still one the settings reader accepts, with the model.
+    let found = scratch.find();
+    let user = found.user.as_ref().unwrap();
+    assert!(user.problems.is_empty(), "{:?}", user.problems);
+    assert_eq!(
+        found.settings(false, []).model().unwrap().value,
+        "anthropic:new-model"
+    );
+    // No temporary file stays behind, only the lock.
+    let mut names: Vec<String> = fs::read_dir(&config)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["user-settings.json", "user-settings.lock"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+}
+
+#[test]
+fn saving_the_model_creates_the_file_and_its_folder() {
+    let scratch = Scratch::new();
+    let config = scratch.path("config");
+    super::save_model(&config, "fixture-model").unwrap();
+    let text = fs::read_to_string(config.join(super::USER_FILE)).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        json!({"model": "fixture-model"})
+    );
+}
+
+#[test]
+fn saving_the_model_refuses_a_file_it_cannot_keep_whole() {
+    let scratch = Scratch::new();
+    let config = scratch.path("config");
+    for text in ["{\"model\": \"a\",", "[\"model\"]", "\"model\"", ""] {
+        scratch.put("config/user-settings.json", text);
+        let error = super::save_model(&config, "fixture-model").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text:?}");
+        assert!(error.to_string().contains("left unchanged"), "{error}");
+        assert_eq!(
+            fs::read_to_string(config.join(super::USER_FILE)).unwrap(),
+            text
+        );
+    }
+    scratch.put("config/user-settings.json", "{}");
+    for id in ["", "has space", "anthropic:"] {
+        let error = super::save_model(&config, id).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{id:?}");
+    }
+    assert_eq!(
+        fs::read_to_string(config.join(super::USER_FILE)).unwrap(),
+        "{}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_the_model_never_replaces_a_link() {
+    let scratch = Scratch::new();
+    scratch.put("dotfiles/settings.json", "{\"model\": \"a\"}\n");
+    fs::create_dir_all(scratch.path("config")).unwrap();
+    let link = scratch.path("config").join(super::USER_FILE);
+    std::os::unix::fs::symlink(scratch.path("dotfiles/settings.json"), &link).unwrap();
+    let error = super::save_model(&scratch.path("config"), "b").unwrap_err();
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.path("dotfiles/settings.json")).unwrap(),
+        "{\"model\": \"a\"}\n"
+    );
+}
+
+#[test]
+fn settings_list_the_user_endpoints_and_take_a_value_from_above() {
+    let file = File::parse(
+        r#"{"model": "a", "endpoints": {
+            "one": {"base_url": "http://127.0.0.1:1/v1", "models": ["m1", "m2"], "local": true},
+            "two": {"base_url": "https://example.com/v1", "models": ["m3"], "key_variable": "TWO_KEY"}
+        }}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert!(file.problems.is_empty(), "{:?}", file.problems);
+    let settings = Settings::new(file.entries);
+    let names: Vec<(String, Vec<String>)> = settings
+        .endpoints()
+        .into_iter()
+        .map(|endpoint| (endpoint.name, endpoint.models))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("one".to_owned(), vec!["m1".to_owned(), "m2".to_owned()]),
+            ("two".to_owned(), vec!["m3".to_owned()]),
+        ]
+    );
+    let chosen = settings.with(Entry::model("b", Layer::Flag));
+    assert_eq!(chosen.model().unwrap().value, "b");
+    assert_eq!(settings.model().unwrap().value, "a");
+    // A later value in the same layer wins.
+    let again = chosen.with(Entry::model("c", Layer::Flag));
+    assert_eq!(again.model().unwrap().value, "c");
+}
+
+#[test]
+fn saving_the_model_preserves_unrelated_temporary_files() {
+    let scratch = Scratch::new();
+    let draft = "config/user-settings.json.draft.tmp";
+    scratch.put(draft, "unsaved changes");
+    super::save_model(&scratch.path("config"), "fixture-model").unwrap();
+    assert_eq!(
+        fs::read_to_string(scratch.path(draft)).unwrap(),
+        "unsaved changes"
+    );
+}
+
+#[test]
+fn saving_the_model_cannot_make_the_settings_too_large_to_read() {
+    let scratch = Scratch::new();
+    let text = json!({"other": "x".repeat(super::FILE_LIMIT as usize - 16)}).to_string();
+    assert!(text.len() as u64 <= super::FILE_LIMIT);
+    scratch.put("config/user-settings.json", &text);
+    assert!(super::save_model(&scratch.path("config"), "fixture-model").is_err());
+    assert_eq!(
+        fs::read_to_string(scratch.path("config/user-settings.json")).unwrap(),
+        text
+    );
+}

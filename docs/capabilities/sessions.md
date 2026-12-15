@@ -27,7 +27,7 @@ Compaction content and the model's view of history are shared with
 | SES-015 | Session bound to its working directory |  | 13 | Planned |
 | SES-016 | Resume a group of independent sessions |  | 13 | Deferred |
 | SES-017 | Run without saving a session |  | 06 | Planned |
-| SES-018 | Start a fresh session in place | ✓ | 06 | Planned |
+| SES-018 | Start a fresh session in place | ✓ | 06 | Implemented |
 | SES-019 | Branch from an earlier prompt | ✓ | 06 | Partially implemented |
 | SES-020 | Duplicate the current session |  | 13 | Deferred |
 | SES-021 | Session tree navigation |  | 13 | Planned |
@@ -505,7 +505,13 @@ Compaction content and the model's view of history are shared with
   2. The previous session remains resumable.
   3. No scrollback is cleared.
 - **Verification.** PTY script.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Implemented. `/new` closes the current
+  session as on exit and names how to continue it; the next prompt
+  creates a session with a new id and only its own prompts, and the
+  earlier turns stay in scrollback. A session that has recorded nothing
+  yet is kept (`tests/cli/interactive/commands.rs`
+  `new_starts_a_fresh_session_and_the_previous_one_stays_resumable`) ·
+  **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## SES-019 · Branch from an earlier prompt
 

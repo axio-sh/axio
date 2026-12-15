@@ -433,9 +433,17 @@ fn continuing_interactively_needs_a_terminal() {
         &["--continue"][..],
         &["--session", "x"],
         &["--new-session=x"],
+        &["--model", "fixture-model"],
+        &["--model=fixture-model", "--continue"],
     ] {
         refused(&super::axio(args), 2, "axio ask");
     }
+    refused(&super::axio(&["--model"]), 2, "--model needs a model id");
+    refused(
+        &super::axio(&["--model", "a", "--model", "b"]),
+        2,
+        "Give --model once",
+    );
     refused(&super::axio(&["--continue", "now"]), 2, "--help");
     refused(&super::axio(&["--session"]), 2, "needs a session id");
 }
