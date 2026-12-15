@@ -2519,6 +2519,7 @@ impl Session {
                     self.transcript.replace(row.id, &lines);
                 }
             }
+            Update::RefreshFiles => self.index_stale = true,
             Update::Finished {
                 key,
                 title,
@@ -2526,7 +2527,6 @@ impl Session {
                 body,
                 details,
             } => {
-                self.index_stale = true;
                 self.keep_details(&title, details);
                 let id = match self.rows.remove(&key) {
                     Some(row) => {

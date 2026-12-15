@@ -759,7 +759,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   the draft already names that path. On send, `@path` or `@path:10-40`
   is read through `read_file`, so an edit of a file that changed since
   is refused as stale. A prefix or a highlighted row that was not
-  inserted is not read. After a tool call, a command or `/undo` the
+  inserted is not read. Read-only file calls leave the index alone
+  (`read_only_calls_do_not_trigger_a_workspace_walk`). After an edit,
+  write, shell or process call, or an applied `/undo`, the
   index is walked again in the background once the turn ends, or at once
   while the picker is shown, so files created or removed appear and go
   without a walk per key; a newer walk cancels the last and a stale

@@ -146,6 +146,8 @@ pub(super) enum Update {
         body: String,
         details: String,
     },
+    /// An attempted change can affect the picker even when a command fails.
+    RefreshFiles,
     /// A call waits for the user.
     Approval(Approval),
     /// An automatic compaction started, with its row's title.
@@ -1020,7 +1022,7 @@ impl Tools {
                     continue;
                 }
             }
-            if call.is_shell() {
+            let outcome = if call.is_shell() {
                 self.command(
                     batch,
                     index,
@@ -1031,11 +1033,11 @@ impl Tools {
                     session,
                     turn_changes,
                     problem,
-                )?;
+                )
             } else if call.is_process() {
-                self.process(batch, index, key, &call)?;
+                self.process(batch, index, key, &call)
             } else if call.is_saved_output() {
-                self.saved(batch, index, key, &call)?;
+                self.saved(batch, index, key, &call)
             } else {
                 self.file(
                     batch,
@@ -1047,8 +1049,12 @@ impl Tools {
                     session,
                     turn_changes,
                     problem,
-                )?;
+                )
+            };
+            if may_change_files(&call) {
+                self.send(Update::RefreshFiles);
             }
+            outcome?;
         }
         Ok(())
     }
@@ -1431,4 +1437,8 @@ impl TurnCollector {
             command_incomplete: self.command_incomplete,
         })
     }
+}
+
+fn may_change_files(call: &Call) -> bool {
+    call.is_shell() || call.is_process() || matches!(call.name.as_str(), files::WRITE | files::EDIT)
 }
