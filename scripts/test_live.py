@@ -877,8 +877,9 @@ class GoBudget(GoFolder):
             "OpenCode Go's subscription covers this run, so it is not charged to the $10.00 "
             "monthly cap.",
             # 500,000 + 3 × (128,000 + 32,768).
-            "opencode-go deepseek-v4.1-flash: at most 982,304 tokens. A request uses at most "
-            "160,768 tokens: the 128,000-token context limit and 32,768 output tokens. The run "
+            "opencode-go deepseek-v4.1-flash: at most 982,304 tokens if no reply passes 32,768 "
+            "tokens. Axio sends Chat Completions no output limit, so that is assumed, not "
+            "enforced. A request then uses at most 160,768 tokens: the 128,000-token context limit and 32,768 output tokens. The run "
             "stops once its requests use 500,000 tokens. The first-usable task stops Axio once "
             "while its tests run and continues it, which counts one more request.",
             "Dry run: nothing was started or recorded, and OpenCode Go's usage was not checked.",
@@ -890,7 +891,7 @@ class GoBudget(GoFolder):
         self.assertIsNone(self.seen(0))
         code, out, err = self.go("--dry-run", "--token-allowance", "200000")
         self.assertEqual(code, 0, out + err)
-        self.assertIn("opencode-go deepseek-v4.1-flash: at most 682,304 tokens.", out)
+        self.assertIn("opencode-go deepseek-v4.1-flash: at most 682,304 tokens if no reply", out)
 
     def test_each_task_takes_only_its_own_options(self):
         for args in (
@@ -1053,7 +1054,7 @@ class Usage(GoFolder):
         code, out, err = self.check(*GO_TASK, steps=NEVER, env=env)
         self.assertEqual(code, 1, out + err)
         self.assertIn("opencode-go deepseek-v4.1-flash, development endpoint: at most 982,304 "
-                      "tokens.", out)
+                      "tokens if no reply", out)
         self.assertEqual(len(server.requests), 2)
         for request in server.requests:
             self.assertTrue(authorised(request, DEV_KEY), request)

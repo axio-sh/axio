@@ -814,10 +814,10 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
      source file the fix needs has changed, the stopped session's log
      is kept, and nothing outside the project has changed. Otherwise
      it names each reason, and a model that never runs the tests fails.
-  7. A subscription run is bounded in tokens, shows its worst case
-     before it starts, stops at its token allowance and is never
-     charged to the cap. The record marks it as covered by the
-     subscription, with its tokens and usage.
+  7. A subscription run is bounded in tokens, assuming no reply passes
+     32,768 tokens, shows its worst case before it starts, stops at its
+     token allowance and is never charged to the cap. The record marks
+     it as covered by the subscription, with its tokens and usage.
   8. Before a subscription run starts, the check reads the
      subscription's usage, sending the key only to its service. It
      refuses a rate-limited window, rolling usage at or above its

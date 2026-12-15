@@ -276,7 +276,9 @@ OpenCode Go is a subscription, so these runs are not charged to the cap.
 They are bounded in tokens instead. Axio compacts each request's context
 below 128,000 tokens, and the run stops once its requests use 500,000
 tokens, unless `--token-allowance` sets another figure. The dry run
-prints the worst case: 982,304 tokens with the defaults. Before
+prints the worst case: 982,304 tokens with the defaults, if no reply
+passes 32,768 tokens. Axio sends Chat Completions no output limit, so
+that figure is assumed, not enforced. Before
 starting, the check reads the subscription's usage from OpenCode Go,
 sending the key only there, and prints the rolling 5-hour, weekly and
 monthly percentages. It refuses to start when a window is rate-limited

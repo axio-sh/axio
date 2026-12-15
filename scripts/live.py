@@ -1553,9 +1553,10 @@ def check_first_usable(args, env, clock, say, plan, path, axio, problems):
     say(f"Spending record: {path}")
     say(f"OpenCode Go's subscription covers this run, so it is not charged to the "
         f"{dollars(CAP)} monthly cap.")
-    say(f"{plan.provider.name} {plan.model}{where}: at most {plan.worst:,} tokens. A request "
-        f"uses at most {plan.request:,} tokens: the {CONTEXT_LIMIT:,}-token context limit and "
-        f"{OUTPUT_LIMIT:,} output tokens. The run stops once its requests use "
+    say(f"{plan.provider.name} {plan.model}{where}: at most {plan.worst:,} tokens if no reply "
+        f"passes {OUTPUT_LIMIT:,} tokens. Axio sends Chat Completions no output limit, so that "
+        f"is assumed, not enforced. A request then uses at most {plan.request:,} tokens: the "
+        f"{CONTEXT_LIMIT:,}-token context limit and {OUTPUT_LIMIT:,} output tokens. The run stops once its requests use "
         f"{plan.allowance:,} tokens. The first-usable task stops Axio once while its tests run "
         f"and continues it, which counts one more request.")
     if problems:
