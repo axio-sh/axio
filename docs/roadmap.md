@@ -6,7 +6,9 @@ The [alpha candidate](alpha.md) can be built from source. The
 [publication checklist](alpha.md#before-publication) covers what remains
 before a public prerelease. Stage 07 has scripted coverage and one
 passing [live run](#07--first-usable). Its
-[two-week evaluation](#07--first-usable) still needs evidence.
+[acceptance](#07--first-usable) needs the evidence
+[decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+sets out.
 
 | Work | Implemented | Still open |
 | --- | --- | --- |
@@ -266,12 +268,12 @@ they start.
     16 December 2026, `--verify-tasks` showed on macOS that each fix's
     regression tests fail at its parent and pass at the fix. It has not
     run against the provider yet.
-  - **Acceptance, pending.** Maintainers record two weeks of use of an
-    [evaluation build](../README.md#try-it-on-real-work), with an issue
-    filed for each defect and each point of friction, naming the commit
-    that `axio --version` shows. A live run within the
-    [live check limits](decisions.md#18--live-check-budget) supports it
-    but does not replace it.
+  - **Acceptance, pending.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+    replaced the two weeks of maintainer use with evidence gathered now:
+    repeated first-usable live runs with their pass rate, a live check
+    on real bugs from Axio's own history and the release rehearsal on
+    the candidate commit. Defects found later are filed as issues that
+    name the commit `axio --version` shows.
 
 ### 08 · Providers and context
 
@@ -335,7 +337,9 @@ scenario as a fixture, and retired the temporary `demo` command.
   the Stage 07 task on OpenCode Go within its token bound and the
   subscription's usage. Its first run passed on 15 December 2026 UTC
   ([Stage 07](#07--first-usable)).
-- **Acceptance.** Stage 07's acceptance still needs the two weeks of use.
+- **Acceptance.** Stage 07's acceptance needs the evidence
+  [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+  sets out.
 
 | # | Merged as | Outcome |
 | ---: | --- | --- |
@@ -358,7 +362,7 @@ scenario as a fixture, and retired the temporary `demo` command.
 
 ### Ready for daily use
 
-The two weeks of use that complete Stage 07 need a session that
+Daily use after Stage 07 needs a session that
 behaves well after an interruption, trust that cannot drift and an easy
 way back into earlier work. These pull requests close the gaps the
 Stage 07 reviews found. Stage 08 runs alongside them where the

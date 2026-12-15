@@ -28,6 +28,15 @@ adds its entry under Unreleased.
   table without a model or key
   ([#102](https://github.com/umbral-au/axio/pull/102)).
 
+- The manual **Alpha release** workflow builds and tests the archives
+  on all three platforms exactly as the rehearsal does, checks each
+  archive's SHA-256 against its build record, writes `SHA256SUMS` and
+  creates a draft GitHub prerelease of that commit, with notes from this
+  changelog. The archives are unsigned. The owner reviews and publishes
+  the draft by hand. [Install the alpha](README.md#install-the-alpha)
+  as `axio-alpha`, beside any earlier `axio` and `ax`
+  ([#101](https://github.com/umbral-au/axio/pull/101)).
+
 - Maintainers can run the Stage 07 task against OpenCode Go with
   `just live --task first-usable`, which uses
   `opencode-go:deepseek-v4.1-flash`. Axio fixes a planted bug in an
