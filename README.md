@@ -136,7 +136,9 @@ and `--new-session ID` starts one with an unused id. Each works with
 ## Settings and project trust
 
 Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
-(`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. A
+(`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. If you
+set `AXIO_DIR` to an absolute path, Axio looks for both files directly
+in that folder and stores its session data there too. A
 project's `.axio/project-settings.json` and `.axio/local-settings.json`
 apply only after you trust its folder. `axio` asks once, and again when
 what those files would apply changes. A project can choose the model

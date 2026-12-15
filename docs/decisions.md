@@ -38,7 +38,7 @@ evidence behind them.
 | 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
 | 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | Decided | Faster pushes to `main` |
 | 25 | [Content search backend](#25--content-search-backend) | Decided | Content search (TOOL-012) |
-| 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | Decided. Rolled back on any condition it lists | macOS results without a re-run by hand |
+| 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | Decided | macOS results without a re-run by hand |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -405,6 +405,7 @@ Recorded 15 December 2026.
 - **Limits.** Only a run that concluded `failure` on attempt 1 is considered, so a re-run, attempt 2 or later, is never re-run again and no loop can form. Every job of that attempt that did not pass must be one that was never acquired. If any job started and failed or was cancelled, nothing is re-run. The re-run uses GitHub's re-run of failed jobs, which also re-runs the jobs that depend on them. Runs started by hand are left to whoever started them.
 - **Current heads only.** CI cancels an older run in its concurrency group when a newer one starts, so re-running an older head could cancel the newer head's run. A pull request's run is re-run only while the pull request is open and its head is still the run's head. A push or nightly run is re-run only while `main`'s head is still the run's; once `main` moves, the newer head's own run is the result that counts. Resume timing has no concurrency group, and each timing is the only timing of its commit, so its runs are re-run whatever `main`'s head.
 - **Permission.** The workflow's one job has `actions: write` to request the re-run and `checks: read` to read the annotation, which only the Checks API serves. It runs `.github/ci/rerun.py` from the default branch, checked out alone, with no ref from the triggering run and without saving the token. It never checks out or runs code from the run or pull request it inspects. CI and Resume timing stay read-only.
+- **Hosted verification.** On the first qualifying pull request, check that the job can read the public pull request with its existing permissions and that attempt 2 starts. If the lookup fails, inspect the warning before considering a permission change. The head check and retry are separate requests. A push between them can still cause the retry to cancel the newer run.
 - **Visible.** Each run's summary says what it re-ran or why it re-ran nothing. Any doubt or API error re-runs nothing and says why. The job itself never fails, since its run reports on the default branch's head commit.
 - **Roll back.** Remove the workflow if it ever re-runs a job that did start, acts on attempt 2 or later, needs a broader permission or a checkout of untrusted code, or if a re-run loop appears.
 

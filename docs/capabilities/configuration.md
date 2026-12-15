@@ -17,7 +17,7 @@ live is part of the open data-location decision under
 | CFG-006 | Settings validation with suggestions | ✓ | 04 | Partially implemented |
 | CFG-007 | Published settings schema |  | 12 | Planned |
 | CFG-008 | Read and change settings from the command line | ✓ | 07 | Planned |
-| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Implemented |
+| CFG-009 | Safe concurrent settings writes | ✓ | 07 | Partially implemented |
 | CFG-010 | Settings file permission hardening |  | 09 | Partially implemented |
 | CFG-011 | Experimental feature switches |  | 13 | Deferred |
 | CFG-012 | Settings stored per session |  | 06 | Planned |
@@ -285,9 +285,9 @@ live is part of the open data-location decision under
   3. New files are 0600 in a 0700 directory on Unix.
   4. A file that does not parse is left untouched and reported.
 - **Verification.** Unit test
-- **Stage.** 07 · **Status.** Implemented for the trust record, the only
-  file Axio writes so far; settings and credential writes must meet the
-  same statements when they arrive. Eight writers, each with its own
+- **Stage.** 07 · **Status.** Partially implemented. The trust
+  record has write protection. Settings and credential writes still
+  need their own implementation and tests. Eight writers, each with its own
   lock handle, record different folders at once and every decision
   persists. A write stopped after half the temporary file, after the
   synced temporary file and after the rename leaves the old record or
