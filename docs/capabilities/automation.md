@@ -82,12 +82,15 @@ permission modes keep working names until the first terminal release.
 - **Stage.** 04 · **Status.** Implemented for `axio ask` with the
   development-only scripted provider and with the OpenAI Responses
   provider, tested against a loopback server. On a terminal, output
-  adapts only by losing escape sequences and controls (SEC-018).
+  adapts only by losing escape sequences and controls (SEC-018). Without
+  `--json`, each call is reported on stderr in the interactive
+  session's words, and with it stderr is unchanged.
   Evidence: `tests/cli.rs`
   `ask_answers_a_prompt_from_the_argument_or_stdin` (statement 1),
   `ask_edits_a_file_through_the_responses_provider_under_its_rules`
   (statements 1 and 2),
-  `ask_runs_a_task_that_its_rules_allow` and
+  `ask_runs_a_task_that_its_rules_allow`,
+  `ask_reports_a_failed_call_with_the_end_of_its_output` and
   `ask_refuses_actions_outside_the_rules_and_says_why` (2),
   `ask_takes_the_first_line_of_stdin_as_sent` (1),
   `ask_refuses_unusable_prompts_without_echoing_them` (3) and

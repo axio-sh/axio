@@ -188,6 +188,16 @@ names, such as `AXIO_DIR`, may change before the first release.
   other settings but rewriting the formatting. Use `/model ID` to
   switch directly or `axio --model ID` to choose at launch
   ([#70](https://github.com/axio-sh/axio/pull/70)).
+- A running command shows its latest five lines below its row and how
+  long it has run, such as `Running cargo test · 12 s`, and folds the
+  lines away when it succeeds. Searches count their seconds too.
+  Ctrl+O lists the session's finished call rows, newest first, and
+  Enter shows the chosen row's details: the command or file, any diff
+  it applied and the result the model received. Without `--json`,
+  `axio ask` reports each call on stderr in the same words, such as
+  `Read notes.txt` or `Ran cargo test · done in 4.2 s`, with the end
+  of a failed command's output below it. JSON events are unchanged
+  ([#72](https://github.com/axio-sh/axio/pull/72)).
 
 ### Removed
 

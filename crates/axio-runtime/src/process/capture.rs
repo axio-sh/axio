@@ -155,6 +155,25 @@ impl Capture {
         }
     }
 
+    /// Every byte pushed so far, kept or not.
+    pub(crate) fn written(&self) -> u64 {
+        self.total
+    }
+
+    /// Replaces `out` with at most the last `max` bytes kept. Once the
+    /// middle has been cut, only the end counts, since the start no
+    /// longer leads into it. They may begin inside a line or a character.
+    pub(crate) fn recent(&self, max: usize, out: &mut Vec<u8>) {
+        out.clear();
+        let from_tail = self.tail.len().min(max);
+        let contiguous = (self.head.len() + self.tail.len()) as u64 == self.total;
+        if contiguous && from_tail < max {
+            let from_head = (max - from_tail).min(self.head.len());
+            out.extend_from_slice(&self.head[self.head.len() - from_head..]);
+        }
+        out.extend(self.tail.range(self.tail.len() - from_tail..));
+    }
+
     #[cfg(test)]
     pub(crate) fn retained(&self) -> usize {
         self.head.len() + self.tail.len()

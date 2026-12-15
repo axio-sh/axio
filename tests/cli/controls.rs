@@ -47,9 +47,9 @@ fn assert_inert(bytes: &[u8]) {
 
 /// Runs `axio ask` with a terminal as stdout and returns what the
 /// terminal received, where each line feed arrives after a carriage
-/// return.
+/// return, and what went to stderr, which is checked to be inert.
 #[cfg(unix)]
-fn on_terminal(workspace: &Workspace, script: &std::path::Path) -> String {
+fn on_terminal(workspace: &Workspace, script: &std::path::Path) -> (String, String) {
     use std::fs::File;
     use std::io::Read;
     use std::process::Stdio;
@@ -89,17 +89,18 @@ fn on_terminal(workspace: &Workspace, script: &std::path::Path) -> String {
     drop(terminal);
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     assert_inert(&shown);
-    String::from_utf8(shown).unwrap()
+    assert_inert(&output.stderr);
+    (String::from_utf8(shown).unwrap(), text(&output.stderr))
 }
 
 #[cfg(unix)]
 #[test]
 fn an_answer_on_a_terminal_loses_escape_sequences_and_controls() {
     let workspace = Workspace::new();
-    let shown = on_terminal(&workspace, &script(&workspace));
+    let (shown, error) = on_terminal(&workspace, &script(&workspace));
     assert_eq!(shown, SAFE.replace('\n', "\r\n"));
+    assert!(error.is_empty(), "{error}");
 }
 
 #[cfg(unix)]
@@ -113,8 +114,10 @@ fn a_sequence_left_open_on_a_terminal_ends_with_its_message() {
         [{ "text": "Done.\n" }],
     ] });
     workspace.put("open.json", &script.to_string());
-    let shown = on_terminal(&workspace, &workspace.0.join("open.json"));
+    let (shown, error) = on_terminal(&workspace, &workspace.0.join("open.json"));
+    // The read's row on stderr comes after the answer's line has ended.
     assert_eq!(shown, "Look\r\nDone.\r\n");
+    assert_eq!(error, "Read notes.txt\n");
 }
 
 #[test]

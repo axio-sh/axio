@@ -68,12 +68,16 @@ pub(super) enum Update {
     Retrying(Retrying),
     /// A command started; Esc stops it.
     Started { key: u64, title: String },
-    /// A call ended, or was refused or declined, with text below its row.
+    /// A running command's latest lines, which replace those shown.
+    Progress { key: u64, lines: String },
+    /// A call ended, or was refused or declined, with text below its row
+    /// and the details its row opens to.
     Finished {
         key: u64,
         title: String,
         failed: bool,
         body: String,
+        details: String,
     },
     /// A call waits for the user.
     Approval(Approval),
@@ -567,12 +571,13 @@ impl Tools {
         let _ = self.out.send(Message::Worker(update));
     }
 
-    fn finish(&self, key: u64, title: String, failed: bool, body: String) {
+    fn finish(&self, key: u64, title: String, failed: bool, body: String, details: String) {
         self.send(Update::Finished {
             key,
             title,
             failed,
             body,
+            details,
         });
     }
 
@@ -595,7 +600,8 @@ impl Tools {
                 Ok(verdict) => verdict,
                 // The path is unusable; the tool would fail the same way.
                 Err(failure) => {
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -603,7 +609,8 @@ impl Tools {
             if verdict.decision == Decision::Deny {
                 let (_, model) = ask::refusal(&call.id, &call.name, &verdict);
                 let title = format!("Refused: {} · {}", wording::action(&call), verdict.reason);
-                self.finish(key, title, false, String::new());
+                let details = wording::details(&call, &model, None);
+                self.finish(key, title, false, String::new(), details);
                 batch.refuse(index, model)?;
                 continue;
             }
@@ -613,7 +620,8 @@ impl Tools {
                 Some(Ok(preview)) => Some(preview),
                 Some(Err(failure)) => {
                     let failure = failure.to_string();
-                    self.finish(key, wording::failed(&call), true, failure.clone());
+                    let details = wording::details(&call, &failure, None);
+                    self.finish(key, wording::failed(&call), true, failure.clone(), details);
                     batch.report(index, Err(failure))?;
                     continue;
                 }
@@ -624,7 +632,8 @@ impl Tools {
                     Answer::Yes => {}
                     Answer::No => {
                         let title = format!("Declined: {}", wording::action(&call));
-                        self.finish(key, title, false, String::new());
+                        let details = wording::details(&call, DECLINED, None);
+                        self.finish(key, title, false, String::new(), details);
                         batch.refuse(index, DECLINED.into())?;
                         continue;
                     }
@@ -637,12 +646,13 @@ impl Tools {
                 if let Some(shown) = &preview
                     && self.files.preview(&call.name, &call.arguments) != Some(Ok(shown.clone()))
                 {
-                    self.finish(key, wording::withdrawn(&call), true, String::new());
                     let message = format!(
                         "{} changed after the user was shown this change, so nothing was \
                          written. Read it again before changing it.",
                         call.path()
                     );
+                    let details = wording::details(&call, &message, None);
+                    self.finish(key, wording::withdrawn(&call), true, String::new(), details);
                     batch.report(index, Err(message))?;
                     continue;
                 }
@@ -731,12 +741,20 @@ impl Tools {
             Ok(registration) => registration,
             Err(stop) => {
                 let title = wording::ran(call, started.elapsed(), false, true);
-                self.finish(key, title, false, String::new());
+                self.finish(key, title, false, String::new(), String::new());
                 return Err(stop);
             }
         };
         self.running.begin(cancel.clone());
-        let result = self.shell.run(runtime, &call.arguments, &cancel);
+        let mut show = |lines: &str| {
+            self.send(Update::Progress {
+                key,
+                lines: lines.to_owned(),
+            });
+        };
+        let result = self
+            .shell
+            .run_watched(runtime, &call.arguments, &cancel, &mut show);
         let by_user = self.running.end();
         drop(registration);
         let elapsed = started.elapsed();
@@ -748,11 +766,13 @@ impl Tools {
                 wording::tail(text, RESULT_TAIL),
             ),
         };
-        self.finish(key, title, result.is_err() && !stopped, body);
+        let failed = result.is_err() && !stopped;
         let result = match result {
             Err(text) if stopped && by_user => Err(format!("Stopped by the user. {text}")),
             result => result,
         };
+        let (Ok(text) | Err(text)) = &result;
+        self.finish(key, title, failed, body, wording::details(call, text, None));
         batch.report(index, result)
     }
 
@@ -797,9 +817,9 @@ impl Tools {
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
-        let mut stopped = false;
-        match &result {
+        let (title, failed, body, result) = match result {
             Ok(done) => {
+                let mut stopped = false;
                 let title = match &done.found {
                     Some(found) => {
                         stopped = by_user && found.stopped == Some(Stopped::Cancelled);
@@ -810,14 +830,19 @@ impl Tools {
                 let body = preview
                     .map(|preview| fold(&preview.diff))
                     .unwrap_or_default();
-                self.finish(key, title, false, body);
+                let output = match stopped {
+                    true => format!("Stopped by the user.\n{}", done.output),
+                    false => done.output,
+                };
+                (title, false, body, Ok(output))
             }
-            Err(failure) => self.finish(key, wording::failed(call), true, failure.clone()),
-        }
-        let result = result.map(|done| match stopped {
-            true => format!("Stopped by the user.\n{}", done.output),
-            false => done.output,
-        });
+            Err(failure) => (wording::failed(call), true, failure.clone(), Err(failure)),
+        };
+        let (Ok(text) | Err(text)) = &result;
+        let diff = preview
+            .filter(|_| !failed)
+            .map(|preview| preview.diff.as_str());
+        self.finish(key, title, failed, body, wording::details(call, text, diff));
         batch.report(index, result)
     }
 }

@@ -24,7 +24,7 @@ I/O thread carries it out. See the
 | RUN-013 | Structured tool results |  | 13 | Deferred |
 | RUN-014 | Tools that end the turn |  | 13 | Deferred |
 | RUN-015 | Nested tool calls |  | 14 | Deferred |
-| RUN-016 | Live tool progress | ✓ | 04 | Planned |
+| RUN-016 | Live tool progress | ✓ | 04 | Partially implemented |
 | RUN-017 | Tool set changes during a session |  | 10 | Planned |
 | RUN-018 | Bounded tool output with full-result retrieval | ✓ | 04 | Partially implemented |
 | RUN-019 | Image budget per request |  | 08 | Planned |
@@ -473,7 +473,23 @@ I/O thread carries it out. See the
      output rate.
   3. The next model request contains only the final, bounded result.
 - **Verification.** Unit test; scripted provider fixture; PTY script
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+- **Stage.** 04 · **Status.** Partially implemented for the shell tool:
+  the runtime's process door reports a running command's latest output
+  to its host at most once an interval, and the shell tool turns it into
+  at most five lines, which the interactive session shows below the
+  command's row. Statement 1 holds for that progress, which reaches the
+  host before the command completes but is not yet an event on its item,
+  so JSON events and other hosts do not see it; statement 2 holds, since
+  each report comes at least an interval after the one before however
+  fast the command writes; statement 3 holds, since the result the
+  model receives is unchanged. Searches report no counts while they run.
+  Evidence: `crates/axio-runtime/tests/children/door.rs`
+  (`a_watched_child_shows_its_latest_output_while_it_runs`),
+  `crates/axio-runtime/tests/children/shell.rs`
+  (`a_watched_command_shows_its_latest_lines_and_the_model_gets_only_its_result`),
+  `crates/axio-runtime/src/shell/tests.rs` and `tests/cli/interactive.rs`
+  (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`).
+  · **Docs.** [Showing work](../interaction.md#showing-work)
 
 ## RUN-017 · Tool set changes during a session
 
