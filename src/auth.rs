@@ -19,7 +19,6 @@ use crate::{print, report};
 
 mod entry;
 
-#[expect(unused_imports, reason = "the provider picker uses the entry next")]
 pub(crate) use entry::{Entry, Progress};
 
 /// Longer than any provider's key, short enough to refuse a stray file.

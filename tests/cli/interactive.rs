@@ -1624,9 +1624,9 @@ fn switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation() {
     server.closed();
     session.send(b"/model\r");
     session.shows("Choose a model");
-    session.shows("lab:local-text");
-    session.shows("endpoint · 7K window");
-    session.send(b"local-text\r");
+    session.type_until(b"local-text", "endpoint · 7K window");
+    session.shows("local-text");
+    session.send(b"\r");
     session.shows("Model: lab:local-text");
     session.send(b"Second question\r");
     session.until("the second reply", |contents| {
@@ -1681,6 +1681,7 @@ fn first_run_leads_with_model_selection_and_hidden_key_setup() {
         "{screen}"
     );
     assert!(screen.contains("axio auth set"), "{screen}");
+    assert!(screen.contains("/provider"), "{screen}");
     session.send(b"\x04");
     assert!(session.exit().success());
 }
@@ -1725,7 +1726,9 @@ fn focused_reviews_and_pickers_replace_the_empty_composer() {
     let script = edit_script(&workspace);
     let mut session = Session::start(&workspace, Some(&script));
     session.type_until(b"Review\r", PROPOSAL);
-    assert!(!session.contents().contains("Ask Axio"));
+    session.until("completed approval frame", |screen| {
+        screen.contains(PROPOSAL) && screen.contains("Esc declines") && !screen.contains("Ask Axio")
+    });
     session.send(b"\x1b");
     session.shows("Done.");
     session.shows("Ask Axio");
@@ -1739,8 +1742,12 @@ fn focused_reviews_and_pickers_replace_the_empty_composer() {
         &[("OPENCODE_GO_API_KEY", "synthetic-go")],
     );
     session.type_until(b"/model\r", "Choose a model");
+    session.until("completed picker frame", |screen| {
+        screen.contains("Choose a model")
+            && screen.contains("kimi-k3")
+            && !screen.contains("Ask Axio")
+    });
     let screen = session.contents();
-    assert!(!screen.contains("Ask Axio"), "{screen}");
     assert!(screen.find("deepseek-v4.1-flash").unwrap() < screen.find("kimi-k3").unwrap());
     session.type_until(b"flash", "Choose a model · flash");
     session.shows("deepseek-v4.1-flash");

@@ -5,11 +5,6 @@
 //! Enter saves a valid key, and no message holds the key.
 //! [`Entry`] has no `Debug`, so the key cannot be formatted by accident.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the provider picker uses the entry next")
-)]
-
 use std::time::Instant;
 
 use axio_runtime::credentials;

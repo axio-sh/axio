@@ -170,12 +170,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     }
 }
 
-/// The providers Axio sends requests to itself, in the order listed.
-const BUILT_IN: [&str; 3] = [
-    provider::PROVIDER_OPENAI,
-    provider::PROVIDER_ANTHROPIC,
-    "opencode-go",
-];
+use axio_runtime::credentials::PROVIDERS as BUILT_IN;
 
 /// The providers Axio can use: the built-in ones, then the user's
 /// endpoints in their listed order.
@@ -268,15 +263,19 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
             .endpoints
             .iter()
             .find(|endpoint| endpoint.name == name);
-        let (variable, key_set) = match endpoint {
-            Some(endpoint) => (
+        let (variable, key_set) = match (
+            endpoint,
+            listing.rows.iter().find(|row| row.provider == name),
+        ) {
+            (Some(endpoint), _) => (
                 endpoint.key_variable.clone(),
                 endpoint
                     .key_variable
                     .as_deref()
                     .is_none_or(provider::is_set),
             ),
-            None => {
+            (None, Some(row)) => (row.key.clone(), row.key_set),
+            (None, None) => {
                 let variable = provider::key_variable(name);
                 let set = variable.is_none_or(|variable| {
                     provider::is_set(variable) || provider::has_saved_key(name)

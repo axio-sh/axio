@@ -57,7 +57,7 @@ In an interactive session (no arguments, stdin and stdout terminals):
                     running commands
   /model [ID]       Pick a model, or choose ID; Enter uses it for this
                     session and Ctrl+S also saves it as your default
-  /provider [NAME]  Pick a provider, or NAME, to narrow the models
+  /provider [NAME]  Browse providers, add a key or view models
   /                 List the commands as you type; /help explains each
   Esc, Ctrl+C       Stop a command, or the turn
   Ctrl+D            Exit, as does Ctrl+C twice

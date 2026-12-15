@@ -134,8 +134,8 @@ is unset. WORDs keep the models whose provider:id holds every one.
 Examples:
   axio models                  Every model Axio knows
   axio models --ready          Only the models you can use now
-  axio models --provider anthropic window
-                               Anthropic's models with a known window
+  axio models --provider opencode-go flash
+                               OpenCode Go models matching flash
   axio ask --model openai:ID \"...\"
                                Use one for a task
 
@@ -152,8 +152,8 @@ pub(crate) const PROVIDERS: &str = "Usage: axio providers [--json]
 
 List each provider once: the built-in openai, anthropic and opencode-go,
 then your endpoints. Each shows whether it is ready, how many models it
-lists and the default model when it is that model's provider. Reads only
-whether keys are set, never their values, and opens no connection.
+lists and the default model when it is that model's provider. It shows
+key availability without displaying keys or contacting a provider.
 
 Examples:
   axio providers               See which providers are ready
