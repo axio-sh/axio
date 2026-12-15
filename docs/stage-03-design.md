@@ -1,5 +1,8 @@
 # Stage 03 proposal · One cancellable provider turn
 
+> Historical proposal. See the [completed stages](roadmap.md#completed)
+> and [current architecture](architecture.md) for what was implemented.
+
 **Decision requested** · Approve the offline interruption work first. Keep
 network dependencies, credentials, paid requests and live acceptance behind
 separate decisions. This is a proposal against [main at e58f5b0](https://github.com/axio-sh/axio/commit/e58f5b0aee023b8b3f91299a0b7d0fe418f500cd).
