@@ -289,7 +289,7 @@ reads the usage again afterwards and records both.
 
 The past-fixes task gives Axio real bugs from its own history, on the
 same model and with the same key, usage checks and token bound, or on
-Anthropic within the cap with `--provider anthropic`.
+OpenAI or Anthropic within the cap with `--provider`.
 [`scripts/past_fixes.json`](scripts/past_fixes.json) names fixes merged
 to `main`. Each entry has a bug report that describes what a user saw,
 not the fix, the regression tests the fix added, its test files and
@@ -316,6 +316,7 @@ just live --task past-fixes                       # every fix in the table
 just live --task past-fixes --fix launcher-name   # one fix; repeat for more
 just live --task past-fixes --verify-tasks        # check the table; no model
 just live --task past-fixes --provider anthropic --anthropic-model claude-haiku-5-5
+just live --task past-fixes --provider openai --openai-model gpt-6-luna
 ```
 
 The builds use your own toolchain and crate cache, offline, through
@@ -330,10 +331,12 @@ after each one, and the check stops before the next fix when a window
 is rate-limited or the rolling window reaches the threshold.
 
 With `--provider anthropic`, the fixes run on Anthropic, on
-`claude-haiku-5-5` unless `--anthropic-model` names another, so a fix
-that fails on both models points at Axio rather than the model. These
-runs are charged to the US$10 cap like the edit task's, take only
-`ANTHROPIC_API_KEY` and read no OpenCode Go usage. Each fix stops once
+`claude-haiku-5-5` unless `--anthropic-model` names another, and with
+`--provider openai` on OpenAI, on `gpt-5.4-nano` unless
+`--openai-model` names another, so a fix that fails on every model
+points at Axio rather than the model. These runs are charged to the
+US$10 cap like the edit task's, take only that provider's key and read
+no OpenCode Go usage. Each fix stops once
 its requests cost US$1.00, unless `--allowance` sets another figure.
 Axio compacts each request below 128,000 tokens, as on OpenCode Go, so
 a request costs at most that input and 32,768 output tokens at the

@@ -37,6 +37,8 @@ adds its entry under Unreleased.
   when the fixes' worst cases, US$5.30 for all four by default, pass
   what the month has left
   ([#107](https://github.com/umbral-au/axio/pull/107)).
+  `--provider openai` runs them on OpenAI the same way, `gpt-5.4-nano`
+  by default ([#108](https://github.com/umbral-au/axio/pull/108)).
 
 - The manual **Alpha release** workflow builds and tests the archives
   on all three platforms exactly as the rehearsal does, checks each

@@ -1980,7 +1980,7 @@ class PastFixesTable(unittest.TestCase):
     def test_the_task_takes_only_its_own_options(self):
         for args in (["--fix", "launcher-name"], ["--verify-tasks"],
                      ["--task", "first-usable", "--verify-tasks"],
-                     [*PAST_TASK, "--model", "kimi-k3"], [*PAST_TASK, "--provider", "openai"],
+                     [*PAST_TASK, "--model", "kimi-k3"],
                      [*PAST_TASK, "--verify-tasks", "--dry-run"],
                      [*PAST_TASK, "--verify-tasks", "--token-allowance", "5"],
                      [*PAST_TASK, "--provider", "anthropic", "--provider", "openai"],
@@ -1988,7 +1988,10 @@ class PastFixesTable(unittest.TestCase):
                      [*PAST_TASK, "--openai-model", "x"],
                      [*ANTHROPIC_PAST, "--token-allowance", "5"],
                      [*ANTHROPIC_PAST, "--usage-threshold", "50"],
-                     [*ANTHROPIC_PAST, "--verify-tasks"]):
+                     [*ANTHROPIC_PAST, "--verify-tasks"],
+                     [*ANTHROPIC_PAST, "--openai-model", "x"],
+                     [*PAST_TASK, "--provider", "openai", "--anthropic-model", "x"],
+                     [*PAST_TASK, "--provider", "openai", "--token-allowance", "5"]):
             with self.subTest(args=args), self.assertRaises(SystemExit) as exited, \
                     contextlib.redirect_stderr(io.StringIO()):
                 live.parse(args)
@@ -2104,6 +2107,25 @@ class AnthropicPastFixes(StandIn):
         self.assertIn("December 2026: $0.0011 spent, $9.99 left.\n", out)
         self.assertIn("Past fixes: 1 of 1 passed.\n", out)
         # No usage endpoint was read, with any key.
+        self.assertEqual(self.server.requests, [])
+        self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
+        self.assert_cleaned()
+
+    def test_a_fix_passes_on_openai_with_only_the_openai_key(self):
+        code, out, err = self.past("--provider", "openai", "--openai-model", "roomy-model",
+                                   steps=PAID_FIX_STEPS)
+        self.assertEqual(code, 0, out + err)
+        child = self.seen(0)["env"]
+        self.assertEqual([value for value in child.values() if value in KEYS], [OPENAI_KEY])
+        self.assertEqual(self.seen(0)["argv"][:4],
+                         ["ask", "--json", "--model", "openai:roomy-model"])
+        run, summary = self.runs()
+        self.assertEqual((run["provider"], run["model"], run["outcome"], run.get("billing")),
+                         ("openai", "roomy-model", "passed", None))
+        self.assertEqual(run["cost_usd"], Decimal("0.0011"))
+        self.assertEqual((summary["provider"], summary["reason"]), ("openai", "1 of 1 passed"))
+        self.assertIn("Past fixes: 1 of 1 passed.\n", out)
+        self.assertNotIn("OpenCode Go", out)
         self.assertEqual(self.server.requests, [])
         self.assert_no_key(out, err, self.record.read_text(encoding="utf-8"))
         self.assert_cleaned()
