@@ -14,14 +14,29 @@ def workflow(name):
     return (WORKFLOWS / name).read_text(encoding="utf-8")
 
 
+def jobs(text):
+    """Each job's lines, keyed by its id."""
+    parts = re.split(r"(?m)^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1])
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def step(job, name):
+    """One named step's lines."""
+    return re.split(r"(?m)^      - ", job.split(f"      - name: {name}\n", 1)[1], maxsplit=1)[0]
+
+
 class WorkflowTests(unittest.TestCase):
-    def test_workflows_are_read_only_pinned_and_uncached(self):
+    def test_workflows_are_pinned_uncached_and_only_the_release_job_writes(self):
         self.assertEqual({p.name for p in WORKFLOWS.iterdir()},
-                         {"ci.yml", "resume.yml", "rehearse.yml"})
+                         {"ci.yml", "resume.yml", "rehearse.yml", "release.yml"})
         for path in WORKFLOWS.iterdir():
             text = workflow(path.name)
-            self.assertIn("permissions:\n  contents: read\n", text)
-            self.assertNotRegex(text, r":\s*write\b")
+            self.assertIn("\npermissions:\n  contents: read\n", text)
+            writers = {name for name, job in jobs(text).items() if re.search(r":\s*write\b", job)}
+            self.assertEqual(writers, {"release"} if path.name == "release.yml" else set())
+            self.assertEqual(len(re.findall(r":\s*write\b", text)), len(writers))
+            for name in writers:
+                self.assertIn("    permissions:\n      contents: write\n", jobs(text)[name])
             for action in re.findall(r"uses: (\S+)", text):
                 self.assertRegex(action, r"@[0-9a-f]{40}$")
             self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"))
@@ -65,6 +80,72 @@ class WorkflowTests(unittest.TestCase):
         for os in ("ubuntu", "macos", "windows"):
             self.assertIn(f"- os: {os}-latest", text)
         self.assertLess(text.index("python -B .github/ci/verify.py"), text.index("rehearse.py build"))
+
+    def test_release_runs_only_from_a_dispatch_on_main(self):
+        text = workflow("release.yml")
+        trigger = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\S+):", trigger), ["workflow_dispatch"])
+        self.assertRegex(trigger, r"\n      tag:\n(        .+\n)*        required: true\n")
+        parts = jobs(text)
+        self.assertEqual(list(parts), ["preflight", "build", "release"])
+        # The first job runs from any ref so that a wrong one fails loudly.
+        self.assertNotRegex(parts["preflight"], r"(?m)^    if:")
+        self.assertIn("run: python3 -B scripts/release.py check\n", parts["preflight"])
+        for name, before in (("build", "preflight"), ("release", "build")):
+            self.assertIn(f"    needs: {before}\n    if: github.ref == 'refs/heads/main'\n",
+                          parts[name])
+        self.assertNotRegex(text, r"always\(\)|cancelled\(\)|continue-on-error")
+
+    def test_release_checks_the_tag_before_building_and_again_before_the_draft(self):
+        text = workflow("release.yml")
+        # The tag reaches scripts only through the environment, never as shell text.
+        self.assertEqual(text.count("${{ inputs.tag }}"), 3)
+        self.assertEqual(text.count("          TAG: ${{ inputs.tag }}\n"), 3)
+        parts = jobs(text)
+        for job, name in ((parts["preflight"], "Check the branch, tag, release and notes"),
+                          (parts["release"], "Check the tag and release again and write the notes")):
+            check = step(job, name)
+            self.assertIn("GH_TOKEN: ${{ github.token }}", check)
+            self.assertIn("scripts/release.py check", check)
+        release = parts["release"]
+        order = [release.index(command) for command in (
+            "rehearse.py index candidate", "release.py check --notes", "gh release create")]
+        self.assertEqual(order, sorted(order))
+
+    def test_release_creates_only_a_draft_prerelease_of_the_built_commit(self):
+        text = workflow("release.yml")
+        create = step(jobs(text)["release"], "Create a draft prerelease of this commit")
+        command = " ".join(create.split("run: |", 1)[1].replace("\\\n", " ").split())
+        for part in ('gh release create "$TAG"', "--draft", "--prerelease",
+                     '--target "$GITHUB_SHA"', '--notes-file "$RUNNER_TEMP/notes"',
+                     "candidate/axio-*.tar.gz", "candidate/axio-*.zip", "candidate/SHA256SUMS"):
+            self.assertIn(part, command)
+        self.assertEqual(text.count("gh release"), 1)
+        self.assertNotRegex(text, r"git (tag|push)|--latest|draft=false|make_latest")
+
+    def test_release_builds_and_checks_exactly_as_the_rehearsal_does(self):
+        rehearsal = workflow("rehearse.yml")
+        shared = rehearsal[rehearsal.index("    if: github.ref"):
+                           rehearsal.index("      - name: Measure terminal latency offline")]
+        text = workflow("release.yml")
+        parts = jobs(text)
+        self.assertIn(shared, parts["build"])
+        self.assertNotIn("terminal_latency", text)
+        keep = step(parts["build"], "Keep the archive and its build record")
+        self.assertIn("name: axio-${{ matrix.target }}-attempt-${{ github.run_attempt }}\n", keep)
+        self.assertIn("path: candidate/\n", keep)
+        self.assertIn("if-no-files-found: error\n", keep)
+        fetch = step(parts["release"], "Download this attempt's archives and build records")
+        self.assertIn("pattern: axio-*-attempt-${{ github.run_attempt }}\n", fetch)
+        self.assertIn("merge-multiple: true\n", fetch)
+        self.assertIn("runs-on: ubuntu-latest\n", parts["release"])
+
+    def test_release_never_signs_or_claims_a_signature(self):
+        scripts = WORKFLOWS.parents[1] / "scripts"
+        for text in (workflow("release.yml"), workflow("rehearse.yml"),
+                     (scripts / "release.py").read_text(encoding="utf-8")):
+            self.assertNotRegex(text.lower().replace("unsigned", ""),
+                                r"sign|notari[sz]|gpg|attest|certificate")
 
     def test_local_and_hosted_rust_checks_match(self):
         script = WORKFLOWS.parent / "ci" / "verify.py"
