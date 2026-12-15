@@ -366,9 +366,10 @@ BUILD_TIMEOUT = 1200.0
 PAST_TEST_TIMEOUT = 900.0
 PAST_PROMPT = (
     "{report}\n\nFind the cause and fix it. Tests that show the problem are already in "
-    "place. Change only the Rust source: no test, document or build file. The only command "
-    "you can run is `{command}`, from this folder. The project was built before you started, "
-    "but the command can still take a few minutes after a change."
+    "place. Change only the Rust source: no test, document or build file. You can edit "
+    "files and add a new Rust source file. The only command you can run is `{command}`, "
+    "from this folder. The project was built before you started, but the command can still "
+    "take a few minutes after a change."
 )
 # What a past-fixes run may change outside the project: Axio's own records
 # and the build folder.
@@ -1720,9 +1721,9 @@ def is_test(path):
 
 
 def is_source(path):
-    """Whether a past fix's run may change a path: a Rust file that is not
-    a test's. The prompt says so, since the project's own instructions ask
-    a change to update its documents too."""
+    """Whether a past fix's run may change, add or remove a path: a Rust
+    file that is not a test's. The prompt says so, since the project's own
+    instructions ask a change to update its documents too."""
     return path.endswith(".rs") and not is_test(path)
 
 
@@ -2012,7 +2013,8 @@ def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usag
             outside = snapshot(folder, PAST_OUTSIDE)
             command = axio_command(axio) + [
                 "ask", "--json", "--model", plan.provider.prefix + plan.model,
-                "--allow", "edit_file", "--allow", f"shell:{fix['command']}",
+                "--allow", "edit_file", "--allow", "write_file",
+                "--allow", f"shell:{fix['command']}",
                 PAST_PROMPT.format(report=fix["report"], command=fix["command"]),
             ]
             child = dict(child_environment(env, plan, folder), **build_environment(env, folder))
