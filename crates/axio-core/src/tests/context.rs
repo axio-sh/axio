@@ -345,7 +345,7 @@ fn ledger_entries_carry_forward_across_compactions() {
 #[test]
 fn the_summary_request_holds_the_transcript_and_the_users_note() {
     let history = three_turns();
-    let request = summary::request(&history.entries()[..8], "keep the file names");
+    let request = summary::request(&history.entries()[..8], &[], "keep the file names");
     assert!(request.contains("Read a.txt"), "{request}");
     assert!(request.contains("It says alpha."), "{request}");
     assert!(request.contains("keep the file names"), "{request}");
@@ -353,7 +353,7 @@ fn the_summary_request_holds_the_transcript_and_the_users_note() {
     assert!(!request.contains(&"b".repeat(4_000)));
     assert!(request.contains("bytes cut"), "{request}");
     // Without a note there is no line for one.
-    let plain = summary::request(&history.entries()[..4], "");
+    let plain = summary::request(&history.entries()[..4], &[], "");
     assert!(!plain.contains("The user asked"), "{plain}");
 }
 
@@ -364,11 +364,63 @@ fn the_summary_request_is_bounded() {
         entries.push(prompt(&format!("Prompt {n} {}", "p".repeat(400))));
         entries.push(message(&"m".repeat(400)));
     }
-    let request = summary::request(&entries, "");
+    let request = summary::request(&entries, &[], "");
     assert!(request.len() < 300 * 1024, "{}", request.len());
     // The newest entries are the ones kept.
     assert!(request.contains("Prompt 1999 "));
     assert!(request.contains("earlier entries omitted"));
+}
+
+fn reasoning(text: &str) -> Entry {
+    Entry::Item(Item::Reasoning { text: text.into() })
+}
+
+#[test]
+fn the_summary_request_keeps_the_newest_reasoning_whole() {
+    // A plan in the middle of long reasoning, then a long read.
+    let plan = format!(
+        "{}PLAN: edit fn restore in src/ledger.rs.{}",
+        "a".repeat(5_000),
+        "b".repeat(5_000)
+    );
+    let entries = vec![
+        prompt("Fix it"),
+        reasoning(&plan),
+        call("a", r#"{"path":"a.txt"}"#),
+        result("a", &"r".repeat(5_000)),
+    ];
+    let request = summary::request(&entries, &[], "");
+    assert!(request.contains(&plan), "{request}");
+    // Tool output is still shortened.
+    assert!(!request.contains(&"r".repeat(5_000)));
+
+    // Reasoning past the allowance, oldest first, is shortened.
+    let thoughts: Vec<String> = (0..20)
+        .map(|n| format!("Thought {n:02} {}", "t".repeat(10_000)))
+        .collect();
+    let entries: Vec<Entry> = thoughts.iter().map(|text| reasoning(text)).collect();
+    let request = summary::request(&entries, &[], "");
+    assert!(request.contains(&thoughts[19]));
+    assert!(request.contains(&thoughts[14]));
+    assert!(!request.contains(&thoughts[13]));
+    assert!(request.contains("Thought 00 "), "{request}");
+    assert!(request.len() < 100 * 1024, "{}", request.len());
+
+    // Reasoning kept after the cut is carried too, newest first within
+    // the same allowance, but no other kept item is.
+    let kept = vec![
+        reasoning(&plan),
+        call("b", r#"{"path":"b.txt"}"#),
+        result("b", "kept output"),
+    ];
+    let request = summary::request(&entries, &kept, "");
+    let latest = request.split("<latest reasoning>").nth(1).unwrap();
+    assert!(latest.contains(&plan), "{request}");
+    assert!(!request.contains("kept output"), "{request}");
+    assert!(request.contains(&thoughts[15]));
+    assert!(!request.contains(&thoughts[14]));
+    // Without kept reasoning there is no such part.
+    assert!(!summary::request(&entries, &kept[1..], "").contains("<latest reasoning>"));
 }
 
 fn items(entries: &[Entry]) -> Vec<Item> {

@@ -842,6 +842,7 @@ impl Worker {
         let compaction = compaction::compact(
             &self.branch.history,
             note,
+            None,
             turn,
             &mut self.provider,
             &self.runtime,

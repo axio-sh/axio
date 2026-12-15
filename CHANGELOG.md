@@ -77,6 +77,14 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- A long turn carries on after automatic compaction instead of starting
+  over. On a large window it keeps up to a quarter of the threshold
+  verbatim, so one step of large reads is no longer all summarised. The
+  summary request carries the model's newest reasoning whole, including
+  reasoning a Chat Completions model never sees again, and asks for the
+  files read with the code facts found, the planned edits and the next
+  step ([#104](https://github.com/umbral-au/axio/pull/104)).
+
 - Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
   Existing clones can update their remote with
   `git remote set-url origin https://github.com/umbral-au/axio.git`
