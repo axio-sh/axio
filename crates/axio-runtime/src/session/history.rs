@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
-use super::{Body, CommandChanges, FileChange, Log, Reasoning, Record};
+use super::{Body, CommandChanges, FileChange, Log, Reasoning, Record, UndoRecord};
 use crate::files::{self, Digest, Seen};
 use crate::usage::Totals;
 
@@ -74,6 +74,18 @@ pub struct TurnChanges {
     pub command_paths: Vec<PathBuf>,
     /// Whether command-change detection hit its walk bound during this turn.
     pub command_incomplete: bool,
+}
+
+impl UndoRecord {
+    /// A partial restore leaves skipped and failed edits available for retry.
+    pub fn retain_changes(&self, turn: u64, files: &mut Vec<FileEdit>) -> bool {
+        if self.turn != turn {
+            return true;
+        }
+        let restored: HashSet<_> = self.restored.iter().collect();
+        files.retain(|edit| !restored.contains(&edit.path));
+        !files.is_empty()
+    }
 }
 
 /// A prompt record and the record it follows. A branch that starts before
@@ -192,7 +204,7 @@ fn project(chain: &[&Record]) -> Branch {
             Body::FileChange(change) => tracker.file(change),
             Body::CommandChanges(changes) => tracker.command(changes),
             Body::Undo(undo) => {
-                tracker.undo(undo.turn);
+                tracker.undo(undo);
                 for path in &undo.restored {
                     reads.forget(path);
                 }
@@ -338,8 +350,9 @@ impl Changes {
         current.command_incomplete |= changes.incomplete;
     }
 
-    fn undo(&mut self, turn: u64) {
-        self.turns.retain(|entry| entry.turn != turn);
+    fn undo(&mut self, undo: &UndoRecord) {
+        self.turns
+            .retain_mut(|entry| undo.retain_changes(entry.turn, &mut entry.files));
     }
 
     fn finish(self) -> Vec<TurnChanges> {

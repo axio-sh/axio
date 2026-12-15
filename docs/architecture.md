@@ -1065,6 +1065,10 @@ undoable changes. Prior and written file bytes are stored atomically in
 private content-addressed files under `blobs/<sha256>` (0700 directory,
 0600 files, no symlinks) beside `sessions/`. Resuming never opens blob
 files, and `/undo` verifies each blob's SHA-256 before restoring it.
+A partial undo removes only the edits it restored. Skipped files and
+failed writes remain eligible for retry, including after resume. A crash
+between restoring a file and committing the undo record can leave that
+file listed as changed outside Axio. The hash check still applies.
 
 ### Writing and opening
 

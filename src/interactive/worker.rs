@@ -698,7 +698,9 @@ impl Worker {
                     "Could not record the undo in the session log: {error}."
                 )));
             }
-            self.branch.changes.retain(|entry| entry.turn != turn);
+            self.branch
+                .changes
+                .retain_mut(|entry| record.retain_changes(entry.turn, &mut entry.files));
         }
         self.tools.send(Update::Undo(UndoUpdate::Applied {
             outcome,

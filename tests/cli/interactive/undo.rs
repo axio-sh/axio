@@ -196,6 +196,14 @@ fn undo_refuses_to_overwrite_a_manual_edit_and_r_restores_only_the_other_file() 
     );
     assert_eq!(workspace.get("work/b.txt"), "BETA manual\n");
 
+    // Once the manual change is removed, the remaining edit can be retried.
+    workspace.put("work/b.txt", "BETA\n");
+    session.send(b"/undo\r");
+    session.until("the second restore", |contents| {
+        contents.matches("Restored 1 file").count() == 2 || contents.contains("Nothing to undo")
+    });
+    assert_eq!(workspace.get("work/b.txt"), "beta\n");
+
     session.send(b"\x04");
     assert!(session.exit().success());
 }

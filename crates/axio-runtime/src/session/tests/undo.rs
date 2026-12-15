@@ -558,3 +558,36 @@ fn undo_history_survives_compaction_and_branches_keep_their_own_changes() {
     assert_eq!(fork.changes.len(), 1);
     assert_eq!(fork.changes[0].turn, t1);
 }
+
+#[test]
+fn partial_undo_keeps_unrestored_edits_on_resume() {
+    let scratch = Scratch::new();
+    let root = work(&scratch, &[("a.txt", b"new"), ("b.txt", b"new")]);
+    let store = scratch.store();
+    let mut writer = store.create(&root.to_string_lossy()).unwrap();
+    let id = writer.id().to_owned();
+    let turn = writer.prompt("Edit both").unwrap();
+    for name in ["a.txt", "b.txt"] {
+        writer
+            .file_change(&FileChange {
+                call_id: name.into(),
+                path: root.join(name),
+                before: Some(files::digest(b"old")),
+                after: files::digest(b"new"),
+            })
+            .unwrap();
+    }
+    writer
+        .undo(&UndoRecord {
+            turn,
+            restored: vec![root.join("a.txt")],
+            kept: vec![root.join("b.txt")],
+        })
+        .unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let branch = store.read(&id).unwrap().branch();
+    assert_eq!(branch.changes.len(), 1);
+    assert_eq!(branch.changes[0].files.len(), 1);
+    assert_eq!(branch.changes[0].files[0].path, root.join("b.txt"));
+}
