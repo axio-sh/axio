@@ -538,3 +538,27 @@ fn a_call_that_failed_or_was_interrupted_records_no_read() {
     assert!(!text.contains(r#""seen""#), "{text}");
     assert!(log.branch().seen.is_empty());
 }
+
+#[test]
+fn mention_reads_precede_edits_in_the_same_turn_after_resume() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    let root = Path::new("/w");
+    let a = seen(root, "a.txt", "before");
+    let b = seen(root, "b.txt", "unchanged");
+    writer
+        .prompt_with_reads("Read @a.txt @b.txt", &[a, b.clone()])
+        .unwrap();
+    let edited = seen(root, "a.txt", "after");
+    writer
+        .item(&call("c1", "edit_file", r#"{"path":"a.txt"}"#))
+        .unwrap();
+    writer.seen("c1", &edited);
+    writer.item(&result("c1", Status::Done, "edited")).unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let log = store.read(&id).unwrap();
+    assert_eq!(log.branch().seen, [edited, b]);
+}

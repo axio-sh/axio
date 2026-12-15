@@ -13,8 +13,7 @@ use std::time::Instant;
 
 use axio_core::permission::{Decision, Rule, Rules};
 use axio_core::{
-    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Tool,
-    Turn,
+    Batch, Entry, Event, Item, Kind, Measure, Prompt, STEP_LIMIT, Stop, StopToken, Tool, Turn,
 };
 use axio_runtime::files::mention::{self, Spec};
 use axio_runtime::files::walk::Stopped;
@@ -53,37 +52,6 @@ struct Attached {
     spec: Spec,
     output: String,
     seen: Seen,
-}
-
-/// Records each attached read on the session, as a `read_file` result, so
-/// a later resume still refuses an edit of a file that changed since.
-fn record_mentions(
-    session: &mut Writer,
-    branch: &mut Branch,
-    reads: &[Attached],
-) -> Result<(), axio_runtime::session::Error> {
-    if reads.is_empty() {
-        return Ok(());
-    }
-    for read in reads {
-        let id = format!("mention-{}", session.next_seq());
-        session.seen(&id, &read.seen);
-        let call = Item::ToolCall {
-            call_id: id.clone(),
-            name: files::READ.to_owned(),
-            arguments: read.spec.arguments(),
-        };
-        let result = Item::ToolResult {
-            call_id: id,
-            status: Status::Done,
-            output: read.output.clone(),
-        };
-        let call_seq = session.item(&call)?;
-        let result_seq = session.item(&result)?;
-        branch.history.push(call_seq, Entry::Item(call));
-        branch.history.push(result_seq, Entry::Item(result));
-    }
-    session.commit()
 }
 
 /// Work for the worker. A prompt and a compaction come with the turn
@@ -435,7 +403,8 @@ impl Worker {
             );
         }
         let parent = self.session.head();
-        let seq = match self.session.prompt(&prompt) {
+        let reads: Vec<_> = attached.into_iter().map(|read| read.seen).collect();
+        let seq = match self.session.prompt_with_reads(&prompt, &reads) {
             Ok(seq) => seq,
             Err(error) => {
                 let stop = turn.reject();
@@ -557,9 +526,6 @@ impl Worker {
             branch.history.push(*seq, Entry::Item(item));
         }
         branch.prompts.push(Point { seq, parent });
-        if let Err(error) = record_mentions(session, branch, &attached) {
-            problem.get_or_insert(format!("Could not record the attached read: {error}."));
-        }
         let failure = match (problem, result.outcome) {
             (Some(problem), _) => Some(format!("Could not record the session: {problem}.")),
             (None, Ok(()) | Err(Stop::Cancelled)) => None,

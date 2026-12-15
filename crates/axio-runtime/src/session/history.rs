@@ -128,7 +128,13 @@ fn project(chain: &[&Record]) -> Branch {
             reads.track(item, seen.as_ref());
         }
         match &record.body {
-            Body::Prompt { text } => {
+            Body::Prompt {
+                text,
+                reads: attached,
+            } => {
+                for read in attached {
+                    reads.seen.insert(&read.path, read.digest);
+                }
                 close(&mut branch.history);
                 branch.history.push(record.seq, Entry::Prompt(text.clone()));
                 branch.prompts.push(Point {

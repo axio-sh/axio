@@ -65,6 +65,9 @@ fn a_typed_range_sends_those_lines_and_not_other_files() {
     });
     session.idle();
     server.closed();
+    let (_, next) = request_parts(&server.request());
+    assert_eq!(next.to_string().matches("line 02").count(), 1, "{next}");
+    server.closed();
     session.send(b"\x04");
     assert!(session.exit().success());
 }
