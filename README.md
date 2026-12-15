@@ -182,6 +182,13 @@ shell, date, model, what runs without approval and the Git branch. In a
 trusted project, Axio also runs Git, with the project's hooks and
 filters switched off, to summarise the working tree.
 
+`axio models` lists the models `/model` offers, with the variable a
+model's key still needs; words after it narrow the list. `axio doctor`
+checks the folders, settings files, project trust, default model, its
+key and your endpoints, and gives a fix for each problem. Both read
+only local settings and the environment, never print a key and make no
+request, and `--json` writes one object per line.
+
 Run `axio --help` for the full usage.
 
 ## Development

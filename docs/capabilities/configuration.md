@@ -24,7 +24,7 @@ live is part of the open data-location decision under
 | CFG-013 | Additional workspace directories |  | 09 | Planned |
 | CFG-014 | Offline mode and disclosed network activity |  | 08 | Planned |
 | CFG-015 | Guided first-run setup | ✓ | 07 | Planned |
-| CFG-016 | Health checks | ✓ | 12 | Planned |
+| CFG-016 | Health checks | ✓ | 12 | Partially implemented |
 | CFG-017 | Declared project checks |  | 14 | Planned |
 | CFG-018 | One project identity across worktrees and links |  | 09 | Planned |
 
@@ -450,7 +450,16 @@ live is part of the open data-location decision under
   3. JSON output has one object per finding.
   4. No provider is contacted unless the user asks.
 - **Verification.** Unit test; manual check
-- **Stage.** 12 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+- **Stage.** 12 · **Status.** Partially implemented: `axio doctor`
+  checks the settings and data folders, the model catalogue, the
+  settings files, the project's trust, the default model, whether its
+  endpoint lists it and its key variable is set, and each endpoint's
+  key variable. Statements 1 to 4 hold for these checks: each passes,
+  warns or fails with a fix, no key value or endpoint URL is printed,
+  `--json` writes one object per finding and nothing is contacted or
+  written ([setup tests](../../tests/cli/setup.rs)). Installation,
+  sandbox, tool servers, sessions, Git, skills, themes and terminal
+  capabilities are not checked yet. · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
 
 ## CFG-017 · Declared project checks
 

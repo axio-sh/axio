@@ -39,6 +39,8 @@ mod scenario;
 mod search;
 #[path = "cli/settings.rs"]
 mod settings;
+#[path = "cli/setup.rs"]
+mod setup;
 #[path = "cli/usage.rs"]
 mod usage;
 

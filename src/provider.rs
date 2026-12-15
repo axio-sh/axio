@@ -227,21 +227,36 @@ pub(crate) fn catalogue() -> Result<Catalogue, String> {
     Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))
 }
 
-/// The variable a built-in provider's key would come from, when it is
-/// unset. Only whether it is set is read, never its value.
-pub(crate) fn missing_key(provider: &str) -> Option<&'static str> {
+/// The variable a built-in provider's key comes from: its own, or the
+/// development key while its development endpoint is set. Only whether
+/// that endpoint is set is read.
+pub(crate) fn key_variable(provider: &str) -> Option<&'static str> {
     let (variable, endpoint) = match provider {
         PROVIDER_OPENAI => (KEY_VARIABLE, ENDPOINT_VARIABLE),
         PROVIDER_ANTHROPIC => (anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE),
         _ => return None,
     };
-    let variable = if is_set(endpoint) {
+    Some(if is_set(endpoint) {
         DEV_KEY_VARIABLE
     } else {
         variable
-    };
-    (!is_set(variable)).then_some(variable)
+    })
 }
+
+/// What a model setting `given` chooses, as `openai:ID`, `anthropic:ID`
+/// or `NAME:ID` for one of the user's endpoints, as [`pick`] reads it.
+pub(crate) fn spec_of(given: &str, settings: &Settings) -> String {
+    if given.starts_with(ANTHROPIC) || given.starts_with(OPENAI) {
+        return given.to_owned();
+    }
+    match given.split_once(':') {
+        Some((name, _)) if settings.endpoint(name).is_some() => given.to_owned(),
+        _ => format!("{OPENAI}{given}"),
+    }
+}
+
+/// The variable for the development script that answers every request.
+pub(crate) const SCRIPT_VARIABLE: &str = script::VARIABLE;
 
 /// Whether the environment variable `name` is set and not empty.
 pub(crate) fn is_set(name: &str) -> bool {
@@ -255,8 +270,8 @@ pub(crate) fn scripted() -> bool {
 }
 
 const CATALOGUE_LIMIT: u64 = 1 << 20;
-const PROVIDER_OPENAI: &str = "openai";
-const PROVIDER_ANTHROPIC: &str = "anthropic";
+pub(crate) const PROVIDER_OPENAI: &str = "openai";
+pub(crate) const PROVIDER_ANTHROPIC: &str = "anthropic";
 
 /// The key for a built-in provider, the variable it came from and the
 /// development endpoint, if one is set. With a development endpoint, which

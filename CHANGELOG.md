@@ -25,6 +25,14 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- `axio models` lists the models `/model` offers, with their context
+  windows, prices and reasoning levels where known and the variable a
+  model's key still needs. Words after it narrow the list, and `--json`
+  writes one object per model. `axio doctor` checks the folders,
+  settings files, project trust, default model, its key and the
+  endpoints, with a fix for each problem and `--json` output, and exits
+  1 when a check fails. Neither makes a request or prints a key.
+
 - `axio -p` and `axio --print` run one task with the options of
   `axio ask`. Without a prompt argument, they read the whole pipe
   as one prompt, including line breaks

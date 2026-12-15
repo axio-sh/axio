@@ -15,7 +15,7 @@ router is set out in
 | PRV-005 | Choose a model on the command line | ✓ | 07 | Partially implemented |
 | PRV-006 | Saved default model | ✓ | 07 | Partially implemented |
 | PRV-007 | Cycle through a short list of models |  | 13 | Planned |
-| PRV-008 | List models on the command line | ✓ | 07 | Planned |
+| PRV-008 | List models on the command line | ✓ | 07 | Partially implemented |
 | PRV-009 | Switch model mid-session | ✓ | 07 | Planned |
 | PRV-010 | Models filtered by usable credentials |  | 13 | Planned |
 | PRV-011 | Router models chosen per request |  | 13 | Research required |
@@ -290,7 +290,15 @@ router is set out in
   3. It meets the local command launch budget of 20 ms at p95 on Linux
      and macOS.
 - **Verification.** Unit test; hosted benchmark
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
+- **Stage.** 07 · **Status.** Partially implemented: `axio models` lists
+  the rows of the `/model` picker, the registry's models for the
+  built-in providers and the models of the user's endpoints, with the
+  context window, prices and reasoning levels where known and whether
+  each one's key variable is set. Statements 1 and 2 hold: it reads only
+  settings and the environment, words narrow the list, and `--json`
+  writes one object per model
+  ([setup tests](../../tests/cli/setup.rs)). Statement 3 has no hosted
+  benchmark yet. · **Docs.** [Performance targets](../performance.md#targets-for-the-agent)
 
 ## PRV-009 · Switch model mid-session
 

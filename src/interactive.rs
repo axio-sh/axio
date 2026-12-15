@@ -73,7 +73,7 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod commands;
-mod models;
+pub(crate) mod models;
 mod permissions;
 mod sessions;
 pub(crate) mod wording;
@@ -1234,7 +1234,7 @@ impl Session {
             models::rows(
                 &catalogue.models,
                 &self.settings.endpoints(),
-                &provider::missing_key,
+                &provider::key_variable,
                 &provider::is_set,
             )
         });

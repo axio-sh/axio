@@ -1,10 +1,11 @@
 //! The `/model` picker and what `/model ID` accepts: the models of the
 //! bundled registry for the built-in providers, then those the user's
 //! endpoints list, each with what is known of its window, prices and
-//! reasoning levels and whether its key is missing. Nothing here reads a
-//! key or makes a request.
+//! reasoning levels and whether its key is missing. `axio models` lists
+//! the same rows. Nothing here reads a key or makes a request.
 
 use axio_runtime::models::Model;
+use axio_runtime::reasoning::Level;
 use axio_runtime::settings::Endpoint;
 use axio_term::{Key, KeyCode, Modifiers, Style};
 
@@ -15,16 +16,26 @@ mod tests;
 
 /// One model the session can choose.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Row {
+pub(crate) struct Row {
     /// What the model setting takes: `openai:ID`, `anthropic:ID` or
     /// `NAME:ID` for an endpoint.
-    pub(super) spec: String,
-    pub(super) id: String,
-    pub(super) aliases: Vec<String>,
+    pub(crate) spec: String,
+    /// `openai`, `anthropic` or the endpoint's name.
+    pub(crate) provider: String,
+    pub(crate) id: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) window: Option<u64>,
+    /// Picodollars per input and output token, when both are known.
+    pub(crate) prices: Option<(u64, u64)>,
+    pub(crate) levels: Option<Vec<Level>>,
+    /// The variable its key comes from, if it takes one.
+    pub(crate) key: Option<String>,
+    /// Whether that variable is set, or no key is needed.
+    pub(crate) key_set: bool,
     /// Its window, prices and reasoning levels, where known.
-    pub(super) details: String,
+    pub(crate) details: String,
     /// `local`, or the variable its key needs.
-    pub(super) note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 /// What a key does in the picker.
@@ -43,36 +54,42 @@ const HINT: &str =
     "Enter uses it for this session · Ctrl+S also saves it as your default · Esc closes";
 
 /// The models the session can choose: the user's `endpoints`, then
-/// `models` from the registry for the built-in providers. `missing_key`
-/// names the variable a built-in provider's key needs when it is unset,
-/// and `set` says whether an endpoint's key variable is.
-pub(super) fn rows(
+/// `models` from the registry for the built-in providers. `key_variable`
+/// names the variable a built-in provider's key comes from, and `set`
+/// says whether a variable is set.
+pub(crate) fn rows(
     models: &[Model],
     endpoints: &[Endpoint],
-    missing_key: &dyn Fn(&str) -> Option<&'static str>,
+    key_variable: &dyn Fn(&str) -> Option<&'static str>,
     set: &dyn Fn(&str) -> bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for endpoint in endpoints {
+        let key_set = endpoint.key_variable.as_deref().is_none_or(set);
         let note = if endpoint.local {
             Some("local".to_owned())
         } else {
             endpoint
                 .key_variable
                 .as_deref()
-                .filter(|variable| !set(variable))
+                .filter(|_| !key_set)
                 .map(|variable| format!("needs {variable}"))
         };
         for id in &endpoint.models {
+            let window = endpoint.window(id);
             let mut details = vec!["endpoint".to_owned()];
-            if let Some(window) = endpoint.window(id) {
-                details.push(format!("{} window", tokens(window)));
-            }
+            details.extend(window.map(|window| format!("{} window", tokens(window))));
             details.extend(endpoint.reasoning.as_deref().map(reasoning));
             rows.push(Row {
                 spec: format!("{}:{id}", endpoint.name),
+                provider: endpoint.name.clone(),
                 id: id.clone(),
                 aliases: Vec::new(),
+                window,
+                prices: None,
+                levels: endpoint.reasoning.clone(),
+                key: endpoint.key_variable.clone(),
+                key_set,
                 details: details.join(" · "),
                 note: note.clone(),
             });
@@ -88,9 +105,11 @@ pub(super) fn rows(
                 .context_window
                 .map(|window| format!("{} window", tokens(window))),
         );
-        if let Some(prices) = &model.prices
-            && let (Some(input), Some(output)) = (prices.base.input, prices.base.output)
-        {
+        let prices = model
+            .prices
+            .as_ref()
+            .and_then(|prices| Some((prices.base.input?, prices.base.output?)));
+        if let Some((input, output)) = prices {
             details.push(format!(
                 "{} in, {} out per 1M tokens",
                 dollars(input),
@@ -103,19 +122,29 @@ pub(super) fn rows(
                 .as_ref()
                 .map(|known| reasoning(&known.levels)),
         );
+        let key = key_variable(&model.provider);
+        let key_set = key.is_none_or(set);
         rows.push(Row {
             spec: format!("{}:{}", model.provider, model.id),
+            provider: model.provider.clone(),
             id: model.id.clone(),
             aliases: model.aliases.clone(),
+            window: model.context_window,
+            prices,
+            levels: model.reasoning.as_ref().map(|known| known.levels.clone()),
+            key: key.map(str::to_owned),
+            key_set,
             details: details.join(" · "),
-            note: missing_key(&model.provider).map(|variable| format!("needs {variable}")),
+            note: key
+                .filter(|_| !key_set)
+                .map(|variable| format!("needs {variable}")),
         });
     }
     rows
 }
 
 /// A model's reasoning levels, in a few words.
-fn reasoning(levels: &[axio_runtime::reasoning::Level]) -> String {
+fn reasoning(levels: &[Level]) -> String {
     match levels {
         [] => "no reasoning levels".into(),
         [only] => format!("reasoning {only}"),
@@ -124,7 +153,7 @@ fn reasoning(levels: &[axio_runtime::reasoning::Level]) -> String {
 }
 
 /// The rows whose spec holds every word of `query`, ignoring case.
-pub(super) fn filter(rows: &[Row], query: &str) -> Vec<usize> {
+pub(crate) fn filter(rows: &[Row], query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     rows.iter()
         .enumerate()
@@ -188,7 +217,7 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
 }
 
 /// A token count as the picker shows it, such as `400K` or `1M`.
-pub(super) fn tokens(count: u64) -> String {
+pub(crate) fn tokens(count: u64) -> String {
     match count {
         1_000_000.. => format!("{}M", trimmed(count as f64 / 1e6, 1)),
         1_000.. => format!("{}K", count / 1_000),
@@ -197,7 +226,7 @@ pub(super) fn tokens(count: u64) -> String {
 }
 
 /// A price in picodollars per token as dollars per million tokens.
-pub(super) fn dollars(picodollars: u64) -> String {
+pub(crate) fn dollars(picodollars: u64) -> String {
     format!("${}", trimmed(picodollars as f64 / 1e6, 6))
 }
 

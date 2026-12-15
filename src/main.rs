@@ -6,7 +6,9 @@ use axio_core::Turn;
 mod ask;
 mod compaction;
 mod context;
+mod doctor;
 mod interactive;
+mod models;
 mod provider;
 mod reasoning;
 mod session;
@@ -16,7 +18,9 @@ mod usage;
 
 const HELP: &str = "Axio
 
-Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
+Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT]
+       axio models [--json] [WORD...] | axio doctor [--json]
+       axio [--help | --version]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
@@ -75,6 +79,14 @@ SESSION chooses the session to record into, for axio and axio ask:
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE
+  models           List the models /model offers, with each one's
+                   window, prices and reasoning levels where known, and
+                   the variable its key needs when that is unset. WORDs
+                   keep the models whose provider:id holds every one
+  doctor           Check the folders, settings, project trust, default
+                   model, its key and the endpoints, with a fix for each
+                   problem. Exits 1 when a check fails
+    --json         For models and doctor, one JSON object per line
   -h, --help       Show this help
   -V, --version    Print the version, and the commit of a stamped build
 
@@ -101,6 +113,8 @@ fn main() -> ExitCode {
     match first.as_deref().and_then(|arg| arg.to_str()) {
         Some("ask") => return ask::main(args, false).into(),
         Some("-p" | "--print") => return ask::main(args, true).into(),
+        Some("models") => return models::main(args).into(),
+        Some("doctor") => return doctor::main(args).into(),
         _ => {}
     }
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();

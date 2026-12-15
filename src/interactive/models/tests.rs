@@ -37,8 +37,14 @@ fn sample() -> Vec<Row> {
         endpoint("lab", &["qwen-local"], None, true),
         endpoint("far", &["far-1", "far-2"], Some("FAR_KEY"), false),
     ];
-    let missing = |provider: &str| (provider == "anthropic").then_some("ANTHROPIC_API_KEY");
-    rows(&catalogue.models, &endpoints, &missing, &|_| false)
+    let variable = |provider: &str| match provider {
+        "openai" => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        _ => None,
+    };
+    rows(&catalogue.models, &endpoints, &variable, &|variable| {
+        variable == "OPENAI_API_KEY"
+    })
 }
 
 #[test]

@@ -31,7 +31,7 @@ use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
-mod json;
+pub(crate) mod json;
 
 const SYNTAX: Syntax = if cfg!(windows) {
     Syntax::Cmd
