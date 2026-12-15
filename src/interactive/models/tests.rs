@@ -544,3 +544,45 @@ fn filtering_offers_a_way_to_clear_it() {
     let (row, _) = picker.cursor_within(14, 92).unwrap();
     assert!(lines[row].ends_with("Ctrl+U clear"), "{lines:#?}");
 }
+
+#[test]
+fn provider_focus_explains_key_source_without_replacing_model_details() {
+    let mut picker = Picker::new(sample(), None);
+    assert!(picker.providers("openai"));
+    let view = |p: &Picker, width| texts(&p.lines_within(12, width)).join("\n");
+    assert!(view(&picker, 80).contains("OPENAI_API_KEY · access unchecked"));
+    assert!(view(&picker, 24).contains("Key set · unchecked"));
+    picker.key(Key::plain(KeyCode::Right));
+    assert!(view(&picker, 80).contains("window"));
+    assert!(picker.providers("anthropic"));
+    assert!(view(&picker, 80).contains("needs ANTHROPIC_API_KEY"));
+    picker.connected("anthropic");
+    assert!(view(&picker, 80).contains("Key saved · access unchecked"));
+    picker.key(Key::plain(KeyCode::Left));
+    assert!(view(&picker, 80).contains("Saved key · access unchecked"));
+    assert!(picker.providers("lab"));
+    assert!(!view(&picker, 80).contains("unchecked"));
+}
+
+#[test]
+fn save_requires_model_focus_even_when_the_preview_is_hidden() {
+    let mut picker = Picker::new(sample(), None);
+    assert!(picker.providers("openai"));
+    assert_eq!(picker.key(Key::ctrl('s')), Action::Stay);
+    assert!(
+        texts(&picker.lines_within(10, 40))
+            .join("\n")
+            .contains("Choose a model before saving")
+    );
+    assert_eq!(picker.key(Key::plain(KeyCode::Enter)), Action::Stay);
+    assert_eq!(
+        picker.key(Key::ctrl('s')),
+        Action::Save("openai:gpt-wide".into())
+    );
+    assert!(picker.providers("anthropic"));
+    assert_eq!(picker.key(Key::ctrl('s')), Action::Stay);
+    assert_eq!(
+        picker.key(Key::plain(KeyCode::Enter)),
+        Action::Connect("anthropic".into())
+    );
+}

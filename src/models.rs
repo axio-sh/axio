@@ -236,7 +236,9 @@ fn listing() -> Result<Listing, u8> {
             .find(|row| &row.spec == spec && row.key.is_none())
             && let Some(variable) = provider::key_variable(&row.provider)
         {
-            row.key_set = provider::is_set(variable) || provider::has_saved_key(&row.provider);
+            let configured = provider::is_set(variable);
+            row.saved_key = !configured && provider::has_saved_key(&row.provider);
+            row.key_set = configured || row.saved_key;
             row.key = Some(variable.to_owned());
             row.note = (!row.key_set).then(|| models::needs(variable, &row.provider));
         }
@@ -324,6 +326,7 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
                 let fix = models::needs(variable, name);
                 format!("needs key ({})", fix.trim_start_matches("needs "))
             }
+            Some(_) if availability == "authenticated" => "authenticated (access unchecked)".into(),
             _ => availability.to_owned(),
         }];
         facts.push(match count {

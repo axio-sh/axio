@@ -59,7 +59,9 @@ press Enter on a built-in provider, enter your key at the hidden prompt
 and press Enter again. Use → to view models, type to filter and press
 Enter on one to use it for the session. Use ← to change providers.
 **Authenticated** means a key is present. Account access is checked
-only when you send a request.
+only when you send a request. With a provider highlighted, check the
+key source below the list. Move to the model pane before using Ctrl+S
+to save a default.
 
 If a model or built-in key is missing, press Enter on the empty prompt
 to open setup. Already typing? Ctrl+G keeps your draft while you choose.

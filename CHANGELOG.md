@@ -40,6 +40,11 @@ adds its entry under Unreleased.
 
 ### Changed
 
+- The provider picker shows where a key comes from. It saves a default
+  with Ctrl+S only when a model has focus. The picker, `axio providers`
+  and `axio doctor` clarify that local checks cannot confirm account
+  access ([#90](https://github.com/axio-sh/axio/pull/90)).
+
 - Linux and Windows checks are required for code changes. macOS remains
   visible on pull requests and required in release rehearsal. Size,
   allocations and resume timing run nightly and on demand

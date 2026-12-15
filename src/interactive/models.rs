@@ -30,8 +30,9 @@ pub(crate) struct Row {
     pub(crate) levels: Option<Vec<Level>>,
     /// The variable its key comes from, if it takes one.
     pub(crate) key: Option<String>,
-    /// Whether that variable is set, or no key is needed.
+    /// Whether a key is present locally or no key is needed.
     pub(crate) key_set: bool,
+    pub(crate) saved_key: bool,
     /// Its window, prices and reasoning levels, where known.
     pub(crate) details: String,
     /// `local`, or the variable its key needs.
@@ -93,6 +94,7 @@ pub(crate) fn rows(
                 levels: endpoint.reasoning.clone(),
                 key: endpoint.key_variable.clone(),
                 key_set,
+                saved_key: false,
                 details: details.join(" · "),
                 note: note.clone(),
             });
@@ -127,10 +129,12 @@ pub(crate) fn rows(
                 .map(|known| reasoning(&known.levels)),
         );
         let key = key_variable(&model.provider);
-        let key_set = key.is_none_or(set)
-            || *available
+        let configured = key.is_none_or(set);
+        let saved_key = !configured
+            && *available
                 .entry(&model.provider)
                 .or_insert_with(|| saved(&model.provider));
+        let key_set = configured || saved_key;
         rows.push(Row {
             spec: format!("{}:{}", model.provider, model.id),
             provider: model.provider.clone(),
@@ -141,6 +145,7 @@ pub(crate) fn rows(
             levels: model.reasoning.as_ref().map(|known| known.levels.clone()),
             key: key.map(str::to_owned),
             key_set,
+            saved_key,
             details: details.join(" · "),
             note: key
                 .filter(|_| !key_set)
@@ -184,6 +189,7 @@ pub(crate) fn with_active(rows: &mut Vec<Row>, spec: &str) {
         levels: None,
         key: sibling.and_then(|row| row.key.clone()),
         key_set: sibling.is_none_or(|row| row.key_set),
+        saved_key: sibling.is_some_and(|row| row.saved_key),
         details: UNLISTED.to_owned(),
         note: sibling.and_then(|row| row.note.clone()),
     };
@@ -557,11 +563,12 @@ impl Picker {
     pub(super) fn connected(&mut self, name: &str) {
         for row in self.rows.iter_mut().filter(|r| r.provider == name) {
             row.key_set = true;
+            row.saved_key = true;
             row.note = None;
         }
         self.refilter();
         self.models = true;
-        self.message = Some("Key saved · choose a model");
+        self.message = Some("Key saved · access unchecked · choose a model");
     }
 
     pub(super) fn key(&mut self, key: Key) -> Action {
@@ -582,6 +589,9 @@ impl Picker {
                 self.refilter();
             }
             KeyCode::Char(c) if plain && !c.is_control() => self.paste(c.encode_utf8(&mut [0; 4])),
+            _ if save && !self.models => {
+                self.message = Some("Choose a model before saving · → models");
+            }
             _ if save || (key.code == KeyCode::Enter && plain) => {
                 let Some(row) = self.selected() else {
                     return Action::Stay;
@@ -593,7 +603,7 @@ impl Picker {
                         return Action::Connect(row.provider.clone());
                     }
                     self.message = Some("Set the key variable in your shell, then restart Axio.");
-                } else if !self.models && !save {
+                } else if !self.models {
                     self.models = true;
                 } else if save {
                     return Action::Save(row.spec.clone());
@@ -873,6 +883,18 @@ impl Picker {
                     format!("needs {key}")
                 } else {
                     note.to_owned()
+                }
+            } else if !self.models && g.section == Section::Authenticated {
+                let source = if row.saved_key {
+                    "Saved key"
+                } else {
+                    row.key.as_deref().unwrap_or("Key set")
+                };
+                let detail = format!("{source} · access unchecked");
+                if cells(&detail) <= width {
+                    detail
+                } else {
+                    "Key set · unchecked".to_owned()
                 }
             } else if row.details.is_empty() {
                 row.spec.clone()

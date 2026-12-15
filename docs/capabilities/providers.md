@@ -54,7 +54,7 @@ router is set out in
 | PRV-044 | Secure credential storage | ✓ | 07 | Partially implemented |
 | PRV-045 | Credential source precedence |  | 08 | Partially implemented |
 | PRV-046 | Safe token refresh | ✓ | 08 | Planned |
-| PRV-047 | Credential status |  | 08 | Planned |
+| PRV-047 | Credential status |  | 08 | Partially implemented |
 | PRV-048 | Ambient cloud credentials |  | 13 | Planned |
 | PRV-049 | Sign-in through any host |  | 10 | Planned |
 | PRV-050 | Account sign-in for a hosted gateway |  | 14 | Deferred |
@@ -190,7 +190,12 @@ router is set out in
   carries a model update note without changing the original instructions. Statement 3 holds for built-in providers with `/provider`
   and `/model`. Custom endpoints use environment variables. See
   `browse_providers_add_a_hidden_key_and_select_a_model_without_sending`
-  in the same CLI tests. Statement 1 is not measured
+  in the same CLI tests. Provider focus shows local key availability
+  and leaves the default unchanged on Ctrl+S. Model focus shows the
+  model details and enables saving. See
+  `provider_focus_explains_key_source_without_replacing_model_details`
+  and `save_requires_model_focus_even_when_the_preview_is_hidden`.
+  Statement 1 is not measured.
   See `setup_recovers_a_missing_builtin_key_locally` and
   `setup_picker_error_keeps_the_draft` for initial setup and Ctrl+G. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Commands and keys](../interaction.md#the-prompt-editor)
@@ -1166,7 +1171,15 @@ router is set out in
   3. No secret is printed unless the token flag is given, and then only
      to stdout.
 - **Verification.** Unit test
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
+- **Stage.** 08 · **Status.** Partially implemented. `auth list` shows built-in
+  key sources. The picker, `providers` and `doctor` distinguish key
+  presence from verified access without contacting the provider.
+  The JSON availability value `authenticated` means a key is present.
+  Separate readiness exit codes and token output remain open. See
+  `providers_show_availability_model_count_and_default_without_secrets`,
+  `doctor_checks_the_default_model_key_without_printing_it` and
+  `saved_keys_apply_only_to_the_matching_official_provider`.
+  · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
 
 ## PRV-048 · Ambient cloud credentials
 

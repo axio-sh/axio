@@ -432,6 +432,10 @@ fn browse_providers_add_a_hidden_key_and_select_a_model_without_sending() {
     session.type_until(b"\r", "API key");
     session.send(b"\x1b[200~synthetic-picker-key-456\x1b[201~\r");
     session.shows("Authenticated");
+    session.shows("Key saved · access unchecked");
+    session.type_until(b"\x1b[D", "Saved key · access unchecked");
+    session.type_until(b"\x13", "Choose a model before saving");
+    assert!(!workspace.data().join("user-settings.json").exists());
     assert!(!session.contents().contains("synthetic-picker-key-456"));
     session.type_until(b"flash\r", "Model: opencode-go:deepseek-v4.1-flash");
     session.shows("Nothing was sent");

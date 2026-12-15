@@ -182,14 +182,17 @@ Ctrl+U to clear, Esc to close. Window, price and reasoning details
 appear when known.
 
 Authenticated means a key is present locally. Axio has not checked it
-online. Local and keyless endpoints have separate groups. Under
+online. With focus on the provider, the detail line shows the variable
+or saved key source when space allows. Move to the models to see model
+details. Local and keyless endpoints have separate groups. Under
 **Needs a key**, Enter on a built-in provider opens hidden entry.
 Enter saves the key and returns to its models. Esc cancels entry.
 Custom endpoints use the variable shown. A saved key persists even
 if you close the picker without selecting a model.
 
 Enter on a ready model applies it to the next request in this session.
-Ctrl+S also saves the default. Neither sends a request. `/model ID`
+Ctrl+S saves the default only with focus on the model. In the provider
+pane it asks you to choose a model first. Neither sends a request. `/model ID`
 takes an exact id, `provider:id`, or an unambiguous part of an id.
 Before a colon the provider name must match exactly. For example,
 `openai:ft:example` selects the OpenAI id `ft:example`.
