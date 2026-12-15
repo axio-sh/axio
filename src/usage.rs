@@ -5,16 +5,22 @@
 
 use axio_runtime::usage::Totals;
 
+use crate::compaction::Context;
 use crate::context::grouped;
 
 const PER_DOLLAR: u64 = 1_000_000_000_000;
 
 /// A turn's usage and cost, followed by the session's cost when earlier
-/// replies count too. `None` when no reply reported usage.
-pub(crate) fn line(turn: &Totals, session: &Totals) -> Option<String> {
+/// replies count too, and the context use the turn ended with. `None`
+/// when no reply reported usage, so a turn that failed before any reply
+/// still says why in one line.
+pub(crate) fn line(turn: &Totals, session: &Totals, context: Option<&Context>) -> Option<String> {
     let mut line = format!("{} · {}", tokens(turn)?, cost(turn.cost()));
     if session.replies > turn.replies {
         line.push_str(&format!(" · session {}", cost(session.cost())));
+    }
+    if let Some(context) = context {
+        line.push_str(&format!(" · {}", context.shown()));
     }
     Some(line)
 }
@@ -122,25 +128,25 @@ mod tests {
     fn a_turn_line_shows_cache_counts_that_were_reported() {
         let turn = reply((830, 49), Some(420), None, Some(1_616_000_000));
         assert_eq!(
-            line(&turn, &turn).unwrap(),
+            line(&turn, &turn, None).unwrap(),
             "830 tokens in (420 cached) · 49 out · ~$0.0016"
         );
         let written = reply((1250, 101), Some(0), Some(490), None);
         assert_eq!(
-            line(&written, &written).unwrap(),
+            line(&written, &written, None).unwrap(),
             "1,250 tokens in (490 written) · 101 out · cost unknown"
         );
         let mut session = reply((1, 1), None, None, Some(5));
         session.merge(&turn);
         assert_eq!(
-            line(&turn, &session).unwrap(),
+            line(&turn, &session, None).unwrap(),
             "830 tokens in (420 cached) · 49 out · ~$0.0016 · session ~$0.0016"
         );
         assert_eq!(
             total(&session).unwrap(),
             "This session used 831 tokens in (420 cached) · 50 out · ~$0.0016"
         );
-        assert_eq!(line(&Totals::default(), &session), None);
+        assert_eq!(line(&Totals::default(), &session, None), None);
         assert_eq!(total(&Totals::default()), None);
     }
 }

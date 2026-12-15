@@ -48,7 +48,7 @@ pub struct Target {
 pub struct Current {
     pub bytes: Vec<u8>,
     pub digest: Digest,
-    permissions: Permissions,
+    pub(super) permissions: Permissions,
 }
 
 impl Ledger {
@@ -69,6 +69,20 @@ impl Ledger {
             path: path.to_owned(),
             digest,
         }
+    }
+
+    /// Removes `path` from what the model last saw, so after `/undo`
+    /// restores or removes a file the model must read it again before
+    /// editing it (or may recreate a removed file).
+    pub fn forget(&mut self, path: &Path) {
+        self.seen.remove(path);
+    }
+
+    /// Every file the model has seen, sorted by path.
+    pub fn seen_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self.seen.keys().cloned().collect();
+        paths.sort();
+        paths
     }
 
     /// Refuses a change unless the file is exactly what the model last
@@ -101,9 +115,15 @@ impl Ledger {
 
     /// Writes `bytes` in place of the target through a temporary file in
     /// the same folder, then records the change and returns what the
-    /// model now knows of the file. The file keeps its permissions.
+    /// model now knows of the file along with the applied change's exact
+    /// prior and written bytes. The file keeps its permissions.
     /// Nothing is left behind on failure.
-    pub fn replace(&mut self, shown: &str, target: Target, bytes: &[u8]) -> Result<Seen, Failure> {
+    pub fn replace(
+        &mut self,
+        shown: &str,
+        target: Target,
+        bytes: Vec<u8>,
+    ) -> Result<(Seen, super::Applied), Failure> {
         let path = &target.path;
         let parent = path
             .parent()
@@ -114,7 +134,7 @@ impl Ledger {
         }
         let temp = Temp::create(parent, target.current.is_some())
             .map_err(|error| io(shown, "create a file beside", &error))?;
-        temp.fill(bytes, target.current.as_ref().map(|c| &c.permissions))
+        temp.fill(&bytes, target.current.as_ref().map(|c| &c.permissions))
             .map_err(|error| io(shown, "write", &error))?;
         #[cfg(test)]
         tests::fault();
@@ -130,17 +150,25 @@ impl Ledger {
         temp.commit(path)
             .map_err(|error| io(shown, "replace", &error))?;
         sync_folder(parent);
-        let after = digest(bytes);
+        let after = digest(&bytes);
         self.seen.insert(path.clone(), after);
         self.changes.push(Change {
             path: target.path.clone(),
             before,
             after,
         });
-        Ok(Seen {
-            path: target.path,
+        let seen = Seen {
+            path: target.path.clone(),
             digest: after,
-        })
+        };
+        let applied = super::Applied {
+            path: target.path,
+            before,
+            after,
+            prior: target.current.map(|current| current.bytes),
+            written: bytes,
+        };
+        Ok((seen, applied))
     }
 }
 
@@ -322,7 +350,7 @@ fn links(_: &Path, _: &fs::Metadata) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn sync_folder(folder: &Path) {
+pub(super) fn sync_folder(folder: &Path) {
     // Makes the rename durable. A failure leaves the change applied, so it
     // is not reported.
     if let Ok(folder) = File::open(folder) {
@@ -331,10 +359,10 @@ fn sync_folder(folder: &Path) {
 }
 
 #[cfg(not(unix))]
-fn sync_folder(_: &Path) {}
+pub(super) fn sync_folder(_: &Path) {}
 
 /// A temporary file that is removed unless it is renamed into place.
-struct Temp {
+pub(super) struct Temp {
     path: PathBuf,
     file: Option<File>,
 }
@@ -343,7 +371,7 @@ impl Temp {
     /// A temporary file replacing an existing one starts readable only by
     /// its owner, because its permissions are copied only after it is
     /// written. A new file gets the default permissions.
-    fn create(folder: &Path, replacing: bool) -> io::Result<Temp> {
+    pub(super) fn create(folder: &Path, replacing: bool) -> io::Result<Temp> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -374,7 +402,7 @@ impl Temp {
         }
     }
 
-    fn fill(&self, bytes: &[u8], permissions: Option<&Permissions>) -> io::Result<()> {
+    pub(super) fn fill(&self, bytes: &[u8], permissions: Option<&Permissions>) -> io::Result<()> {
         let mut file = self.file.as_ref().expect("an open temporary file");
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -384,7 +412,7 @@ impl Temp {
         Ok(())
     }
 
-    fn commit(mut self, path: &Path) -> io::Result<()> {
+    pub(super) fn commit(mut self, path: &Path) -> io::Result<()> {
         // Windows cannot rename a file that is still open.
         drop(self.file.take());
         fs::rename(&self.path, path)?;

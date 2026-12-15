@@ -4,8 +4,8 @@
 //! A rule allows, asks for or denies calls to one tool, optionally only
 //! those whose argument matches a pattern. Deny wins over ask and ask over
 //! allow, whatever the order or specificity of the rules. A call that no
-//! rule matches gets the default: reads inside the workspace run, and
-//! everything else needs approval.
+//! rule matches gets the default: reads inside the workspace and of the
+//! session's saved output run, and everything else needs approval.
 //!
 //! The host resolves what a call would touch, a path or a command line,
 //! and passes it in as an [`Action`]. Nothing here reads the file system:
@@ -223,6 +223,10 @@ pub enum Action<'a> {
         line: &'a str,
         syntax: Syntax,
     },
+    /// Reading output that an earlier call of the session saved. Only
+    /// rules without a pattern match it. It runs by default, since the
+    /// call that saved it was allowed and the model saw its start and end.
+    SavedOutput,
     /// A call whose arguments the rules do not inspect. Only rules without
     /// a pattern match it.
     Other,
@@ -312,6 +316,13 @@ impl Rules {
                 let rules: Vec<&Rule> = rules().collect();
                 command(&rules, line, syntax, inside)
             }
+            Action::SavedOutput => strongest(rules().filter(|rule| rule.pattern.is_none()))
+                .unwrap_or_else(|| {
+                    default(
+                        Decision::Allow,
+                        "reading output this session saved is allowed by default",
+                    )
+                }),
             Action::Other => strongest(rules().filter(|rule| rule.pattern.is_none()))
                 .unwrap_or_else(|| Verdict {
                     decision: Decision::Ask,

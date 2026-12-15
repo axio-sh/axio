@@ -606,7 +606,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
     let id = seen[0]["session"].as_str().unwrap().to_owned();
     assert_eq!(seen[1]["type"], "instructions");
     assert_eq!(seen[1]["files"][0]["name"], "AGENTS.md");
-    // The edit ran under its rule, and its result shows the exact diff.
+    // The edit ran under its rule, and its result summarises the change.
     let fix = seen
         .iter()
         .find(|event| {
@@ -616,13 +616,9 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
         })
         .expect("the edit's result");
     assert_eq!(fix["item"]["status"], "done", "{fix}");
-    let diff = fix["item"]["output"].as_str().unwrap();
     let (line, original, _) = repo.line;
-    let once = repo.fixed_once();
-    let fixed_once = once.lines().nth(line - 1).unwrap();
-    assert!(diff.contains("+1 -1"), "{diff}");
-    assert!(diff.contains(&format!("\n-{original}")), "{diff}");
-    assert!(diff.contains(&format!("\n+{fixed_once}")), "{diff}");
+    let summary = format!("Edited {}: +1 -1, first changed line {line}.", repo.code);
+    assert_eq!(fix["item"]["output"], summary);
 
     // Each request carries the instructions and everything so far: the
     // model found the code, read it and the tests, and saw its edit.
@@ -636,7 +632,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
     assert!(output(&before[1], "find").contains(repo.code));
     assert!(output(&before[2], "read-code").contains(original));
     assert!(output(&before[2], "read-tests").contains("2000"));
-    assert_eq!(output(&before[3], "fix-1"), diff);
+    assert_eq!(output(&before[3], "fix-1"), summary);
 
     // Continuing names the interrupted run, which is not run again, and
     // the task finishes.
@@ -709,12 +705,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
         "{failed}"
     );
     let corrected = output(&after[2], "fix-2");
-    let (_, _, fixed) = repo.line;
-    assert!(
-        corrected.contains(&format!("\n-{fixed_once}")),
-        "{corrected}"
-    );
-    assert!(corrected.contains(&format!("\n+{fixed}")), "{corrected}");
+    assert_eq!(corrected, summary);
     let passed = output(&after[3], "test-3");
     assert!(passed.starts_with("Exit code 0"), "{passed}");
     assert!(passed.contains("ok 2000 is leap") && !passed.contains("FAILED"));
@@ -734,7 +725,7 @@ fn a_bug_is_found_fixed_and_tested_across_an_interruption() {
     let mut files = vec!["AGENTS.md", repo.code, "runs.log", repo.tests];
     files.sort();
     assert_eq!(names(&workspace.work()), files);
-    assert_eq!(names(&workspace.data()), ["sessions"]);
+    assert_eq!(names(&workspace.data()), ["blobs", "sessions"]);
     assert_eq!(
         names(&workspace.data().join("sessions")),
         [format!("{id}.jsonl"), format!("{id}.lock")]

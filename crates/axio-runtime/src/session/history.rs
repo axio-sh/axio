@@ -4,12 +4,12 @@
 //! continues, with each compaction recorded on the branch applied where
 //! it was recorded.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
-use super::{Body, Log, Reasoning, Record};
+use super::{Body, CommandChanges, FileChange, Log, Reasoning, Record};
 use crate::files::{self, Digest, Seen};
 use crate::usage::Totals;
 
@@ -44,11 +44,36 @@ pub struct Branch {
     /// calls recorded it when the branch was rebuilt, sorted by path: the
     /// change ledger a resumed session or a branch starts with.
     pub seen: Vec<Seen>,
+    /// Active (not yet undone) change sets per turn on this branch, oldest
+    /// turn first.
+    pub changes: Vec<TurnChanges>,
     /// The calls of the latest turn that may have partly run.
     uncertain: Vec<Item>,
     /// Results the latest turn lacks in the log, which
     /// [`Writer::settle`](super::Writer::settle) records.
     pub(super) missing: Vec<Item>,
+}
+
+/// Net file-tool change for one file within a turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileEdit {
+    pub path: PathBuf,
+    /// `None` when the file did not exist before the turn.
+    pub before: Option<Digest>,
+    pub after: Digest,
+}
+
+/// Net file-tool changes and untracked command changes recorded in one turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TurnChanges {
+    /// Sequence number of the turn's prompt record.
+    pub turn: u64,
+    /// Collapsed file-tool edits in first-touch order (net no-ops omitted).
+    pub files: Vec<FileEdit>,
+    /// Deduplicated, sorted paths changed by shell commands in this turn.
+    pub command_paths: Vec<PathBuf>,
+    /// Whether command-change detection hit its walk bound during this turn.
+    pub command_incomplete: bool,
 }
 
 /// A prompt record and the record it follows. A branch that starts before
@@ -123,18 +148,26 @@ fn project(chain: &[&Record]) -> Branch {
     // Where the latest turn's records start in the chain.
     let mut latest = chain.len();
     let mut reads = Reads::default();
+    let mut tracker = Changes::default();
     for (index, record) in chain.iter().enumerate() {
         if let Body::Item(item, seen) = &record.body {
             reads.track(item, seen.as_ref());
         }
         match &record.body {
-            Body::Prompt { text } => {
+            Body::Prompt {
+                text,
+                reads: attached,
+            } => {
+                for read in attached {
+                    reads.seen.insert(&read.path, read.digest);
+                }
                 close(&mut branch.history);
                 branch.history.push(record.seq, Entry::Prompt(text.clone()));
                 branch.prompts.push(Point {
                     seq: record.seq,
                     parent: record.parent.unwrap_or(0),
                 });
+                tracker.start_turn(record.seq);
                 latest = index + 1;
                 stop = None;
             }
@@ -150,11 +183,20 @@ fn project(chain: &[&Record]) -> Branch {
                     .compact(cut, record.seq, checkpoint.summary.clone());
             }
             Body::Reasoning(reasoning) => branch.reasoning = *reasoning,
+            Body::FileChange(change) => tracker.file(change),
+            Body::CommandChanges(changes) => tracker.command(changes),
+            Body::Undo(undo) => {
+                tracker.undo(undo.turn);
+                for path in &undo.restored {
+                    reads.forget(path);
+                }
+            }
             Body::Instructions(_) | Body::Usage(_) | Body::Commit => {}
         }
     }
     branch.missing = close(&mut branch.history);
     branch.seen = reads.seen();
+    branch.changes = tracker.finish();
     let turn = chain.get(latest..).unwrap_or_default();
     branch.uncertain = uncertain(turn);
     let last = turn.iter().rev().find_map(|record| match &record.body {
@@ -219,6 +261,10 @@ impl<'a> Reads<'a> {
         }
     }
 
+    fn forget(&mut self, path: &Path) {
+        self.seen.remove(path);
+    }
+
     fn seen(self) -> Vec<Seen> {
         let mut seen: Vec<Seen> = self
             .seen
@@ -230,6 +276,85 @@ impl<'a> Reads<'a> {
             .collect();
         seen.sort_by(|a, b| a.path.cmp(&b.path));
         seen
+    }
+}
+
+/// Collapses file-tool changes and command changes per turn along a branch,
+/// omitting turns that have been undone.
+#[derive(Default)]
+struct Changes {
+    turns: Vec<TurnBuilder>,
+}
+
+struct TurnBuilder {
+    turn: u64,
+    files: Vec<FileEdit>,
+    command_paths: BTreeSet<PathBuf>,
+    command_incomplete: bool,
+}
+
+impl Changes {
+    fn start_turn(&mut self, seq: u64) {
+        self.turns.push(TurnBuilder {
+            turn: seq,
+            files: Vec::new(),
+            command_paths: BTreeSet::new(),
+            command_incomplete: false,
+        });
+    }
+
+    fn file(&mut self, change: &FileChange) {
+        let Some(current) = self.turns.last_mut() else {
+            return;
+        };
+        if let Some(existing) = current
+            .files
+            .iter_mut()
+            .find(|edit| edit.path == change.path)
+        {
+            existing.after = change.after;
+        } else {
+            current.files.push(FileEdit {
+                path: change.path.clone(),
+                before: change.before,
+                after: change.after,
+            });
+        }
+    }
+
+    fn command(&mut self, changes: &CommandChanges) {
+        let Some(current) = self.turns.last_mut() else {
+            return;
+        };
+        for path in &changes.paths {
+            current.command_paths.insert(path.clone());
+        }
+        current.command_incomplete |= changes.incomplete;
+    }
+
+    fn undo(&mut self, turn: u64) {
+        self.turns.retain(|entry| entry.turn != turn);
+    }
+
+    fn finish(self) -> Vec<TurnChanges> {
+        self.turns
+            .into_iter()
+            .filter_map(|mut entry| {
+                entry.files.retain(|edit| edit.before != Some(edit.after));
+                if entry.files.is_empty()
+                    && entry.command_paths.is_empty()
+                    && !entry.command_incomplete
+                {
+                    return None;
+                }
+                Some(TurnChanges {
+                    turn: entry.turn,
+                    files: entry.files,
+                    command_paths: entry.command_paths.into_iter().collect(),
+                    command_incomplete: entry.command_incomplete,
+                })
+            })
+            .collect()
     }
 }
 

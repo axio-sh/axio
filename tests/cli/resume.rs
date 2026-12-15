@@ -447,3 +447,110 @@ fn continuing_interactively_needs_a_terminal() {
     refused(&super::axio(&["--continue", "now"]), 2, "--help");
     refused(&super::axio(&["--session"]), 2, "needs a session id");
 }
+
+#[test]
+fn batch_edit_applies_three_replacements_in_one_call() {
+    let workspace = Workspace::new();
+    workspace.put("work/notes.txt", "one two three");
+    workspace.put("batch.json",&json!({"replies":[
+ [{"tool_call":{"id":"read","name":"read_file","arguments":{"path":"notes.txt"}}}],
+ [{"tool_call":{"id":"batch","name":"edit_file","arguments":{"path":"notes.txt","edits":[
+ {"old_text":"one","new_text":"two"},{"old_text":"two","new_text":"three"},{"old_text":"three","new_text":"one"}
+ ]}}}],
+ [{"text":"Done."}]
+ ]}).to_string());
+    let output = ask(
+        &workspace,
+        Some(&workspace.0.join("batch.json")),
+        &["--json", "--allow", "edit_file", "Rotate"],
+    );
+    assert!(statuses(&output).contains(&("batch".into(), "done".into())));
+    assert_eq!(workspace.get("work/notes.txt"), "two three one");
+}
+
+#[test]
+fn ask_records_file_and_command_changes_and_continue_summarises_external_edits() {
+    let workspace = Workspace::new();
+    workspace.put("work/a.txt", "a0\n");
+    workspace.put("work/b.txt", "b0\n");
+    let shell_cmd = if cfg!(windows) {
+        workspace.put("make.cmd", "@echo off\r\necho cmd>cmd.txt\r\n");
+        "../make.cmd"
+    } else {
+        workspace.put("make.sh", "printf 'cmd\\n' > cmd.txt\n");
+        "sh ../make.sh"
+    };
+    let first_script = json!({"replies": [
+        [
+            {"tool_call": {"id": "r1", "name": "read_file", "arguments": {"path": "a.txt"}}},
+            {"tool_call": {"id": "r2", "name": "read_file", "arguments": {"path": "b.txt"}}}
+        ],
+        [
+            {"tool_call": {"id": "e1", "name": "edit_file", "arguments": {"path": "a.txt", "old_text": "a0", "new_text": "a1"}}},
+            {"tool_call": {"id": "e2", "name": "edit_file", "arguments": {"path": "b.txt", "old_text": "b0", "new_text": "b1"}}},
+            {"tool_call": {"id": "s1", "name": "shell", "arguments": {"command": shell_cmd}}}
+        ],
+        [{"text": "Done.\n"}]
+    ]});
+    workspace.put("first.json", &first_script.to_string());
+    let first = ask(
+        &workspace,
+        Some(&workspace.0.join("first.json")),
+        &[
+            "--json",
+            "--new-session",
+            "changes",
+            "--allow",
+            "edit_file",
+            "--allow",
+            "shell",
+            "Make changes",
+        ],
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+    let logged = records(&workspace, "changes");
+    assert_eq!(
+        logged.iter().filter(|r| r["kind"] == "file_change").count(),
+        2,
+        "{logged:?}"
+    );
+    assert_eq!(
+        logged
+            .iter()
+            .filter(|r| r["kind"] == "command_changes")
+            .count(),
+        1,
+        "{logged:?}"
+    );
+    assert!(workspace.data().join("blobs").is_dir());
+
+    // Edit b.txt outside Axio before continuing.
+    workspace.put("work/b.txt", "b_outside\n");
+    workspace.put(
+        "second.json",
+        &json!({"replies": [[{"text": "Continued.\n"}]]}).to_string(),
+    );
+    let continued = ask(
+        &workspace,
+        Some(&workspace.0.join("second.json")),
+        &["--json", "--continue", "Check state"],
+    );
+    assert_eq!(
+        continued.status.code(),
+        Some(0),
+        "{}",
+        text(&continued.stderr)
+    );
+    assert!(
+        text(&continued.stderr).contains("Changed outside Axio: b.txt"),
+        "{}",
+        text(&continued.stderr)
+    );
+    let resume_event = events(&continued)
+        .into_iter()
+        .find(|event| event["type"] == "resume.files")
+        .expect("resume.files event");
+    assert_eq!(resume_event["intact"], json!(["a.txt"]));
+    assert_eq!(resume_event["changed_outside"], json!(["b.txt"]));
+    assert_eq!(resume_event["command_paths"], json!(["cmd.txt"]));
+}

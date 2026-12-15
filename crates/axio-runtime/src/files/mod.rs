@@ -1,4 +1,4 @@
-//! Built-in file tools: read a file by line range, replace exact unique
+//! Built-in file tools: read a file by line range, replace exact
 //! text, write a whole file, find files by glob and search their contents.
 //!
 //! [`Files`] holds a working directory and the change ledger. Every change
@@ -24,17 +24,27 @@ use serde_json::{Map, Value, json};
 use crate::Cancel;
 
 mod diff;
+mod edit;
 mod find;
 mod glob;
 mod ignore;
 mod ledger;
-mod search;
-mod text;
+pub mod mention;
+pub(crate) mod search;
+mod snapshot;
+pub(crate) mod text;
+mod undo;
 pub mod walk;
 mod withheld;
 
+pub use ledger::digest;
 use ledger::{Ledger, fail};
+pub use snapshot::{CommandDiff, Snapshot};
 use text::Ending;
+pub use undo::{
+    ResumeSummary, UndoChoice, UndoItem, UndoOutcome, UndoPlan, UndoStatus, apply_undo,
+    conflict_diff, inspect_undo, summarize_resume,
+};
 pub use withheld::{Withheld, rule_path};
 
 /// The tool names, as the model calls them.
@@ -132,6 +142,20 @@ pub struct Seen {
     pub digest: Digest,
 }
 
+/// A file change that succeeded, carrying the exact bytes before and after
+/// the write so the host can store them durably for `/undo` and diffs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Applied {
+    pub path: PathBuf,
+    /// `None` when the file was created.
+    pub before: Option<Digest>,
+    pub after: Digest,
+    /// Exact bytes of the file before the change, or `None` when created.
+    pub prior: Option<Vec<u8>>,
+    /// Exact bytes written to the file.
+    pub written: Vec<u8>,
+}
+
 /// A file call that succeeded.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Done {
@@ -142,6 +166,8 @@ pub struct Done {
     pub seen: Option<Seen>,
     /// What a search found.
     pub found: Option<Found>,
+    /// The change applied by `edit_file` or `write_file`, if any.
+    pub change: Option<Applied>,
 }
 
 /// What a search found, for a host to summarise.
@@ -230,19 +256,19 @@ impl Files {
             ),
             declare(
                 EDIT,
-                "Replace old_text with new_text in a file. old_text must occur exactly once; \
-                 include surrounding lines to make it unique. The edit applies only if the file \
-                 is unchanged since you last read or changed it. New lines take the file's line \
-                 endings."
-                    .to_string(),
+                "Edit a previously read file atomically. Give old_text and new_text or an array of 1–100 edits. Each old_text must match once unless replace_all is true. All matches refer to the original file and must not overlap. Give complete text without omission placeholders.".to_string(),
                 json!({
                     "path": path,
-                    "old_text": { "type": "string", "description": "The exact current text." },
-                    "new_text": { "type": "string", "description": "The text to put in its place." },
+                    "old_text": {"type":"string"},
+                    "new_text": {"type":"string"},
+                    "replace_all": {"type":"boolean"},
+                    "edits":{"type":"array","items":{"type":"object","properties":{
+                       "old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}
+                    },"required":["old_text","new_text"],"additionalProperties":false}}
                 }),
-                &["path", "old_text", "new_text"],
+                &["path"],
                 Effect::Mutating,
-            ),
+            ).require_one_of(&[&["old_text","new_text"], &["edits"]]),
             declare(
                 WRITE,
                 "Create a file, or replace a whole file you have read, with content. Missing \
@@ -336,6 +362,17 @@ impl Files {
         self.ledger.restore(seen);
     }
 
+    /// Removes `path` from what the model last saw (e.g. after `/undo`
+    /// restores or removes the file).
+    pub fn forget(&mut self, path: &Path) {
+        self.ledger.forget(path);
+    }
+
+    /// Canonical paths currently tracked in the read/write ledger.
+    pub fn seen_paths(&self) -> Vec<PathBuf> {
+        self.ledger.seen_paths()
+    }
+
     /// The working directory, resolved.
     pub fn root(&self) -> &Path {
         &self.root
@@ -395,11 +432,7 @@ impl Files {
             let path = arguments.text("path")?;
             match name {
                 READ => self.read(path, arguments.count("offset")?, arguments.count("limit")?),
-                EDIT => self.edit(
-                    path,
-                    arguments.text("old_text")?,
-                    arguments.text("new_text")?,
-                ),
+                EDIT => self.edit(path, &arguments),
                 _ => self.write(path, arguments.text("content")?),
             }
         }))
@@ -466,6 +499,7 @@ impl Files {
                 output: "[The file is empty.]".into(),
                 seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
                 found: None,
+                change: None,
             });
         }
         if offset > total {
@@ -506,27 +540,24 @@ impl Files {
             output,
             seen: Some(self.ledger.saw(&path, ledger::digest(&bytes))),
             found: None,
+            change: None,
         })
     }
 
-    fn edit(&mut self, shown: &str, old: &str, new: &str) -> Result<Done, Failure> {
-        let plan = self.plan_edit(shown, old, new)?;
-        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+    fn edit(&mut self, shown: &str, arguments: &Arguments) -> Result<Done, Failure> {
+        let plan = self.plan_edit(shown, arguments)?;
+        let (seen, applied) = self.ledger.replace(shown, plan.target, plan.bytes)?;
         Ok(Done {
             output: summary("Edited", shown, &plan.diff),
             seen: Some(seen),
             found: None,
+            change: Some(applied),
         })
     }
 
     /// The change an edit would make, checked as the edit checks it.
-    fn plan_edit(&self, shown: &str, old: &str, new: &str) -> Result<Plan, Failure> {
-        if old.is_empty() {
-            return Err(fail(Class::Invalid, "old_text is empty"));
-        }
-        if old == new {
-            return Err(fail(Class::Invalid, "old_text and new_text are the same"));
-        }
+    fn plan_edit(&self, shown: &str, arguments: &Arguments) -> Result<Plan, Failure> {
+        let edits = edit::parse(arguments)?;
         let path = ledger::resolve(&self.root, shown)?;
         ledger::check_protected(shown, &path)?;
         let target = ledger::load(shown, &path)?;
@@ -538,46 +569,7 @@ impl Files {
         };
         self.ledger.guard(shown, &target)?;
         let (bom, body) = decode(shown, &current.bytes)?;
-        // Text as given first, then with the file's line endings, so a
-        // model that saw lines without their endings still matches.
-        let mut old = old.to_owned();
-        let mut found = text::find_all(body, &old);
-        if found.is_empty() && old.contains('\n') {
-            let converted = Ending::of(body).apply(&old);
-            if converted != old {
-                found = text::find_all(body, &converted);
-                old = converted;
-            }
-        }
-        let start = match found[..] {
-            [start] => start,
-            [] => return Err(not_found(shown, body, &old)),
-            _ => {
-                let lines: Vec<String> = found
-                    .iter()
-                    .take(10)
-                    .map(|&at| text::line_at(body, at).to_string())
-                    .collect();
-                return Err(fail(
-                    Class::SeveralMatches,
-                    format!(
-                        "old_text occurs {} times in {shown} (lines {}); include more \
-                         surrounding text so it occurs once",
-                        found.len(),
-                        lines.join(", ")
-                    ),
-                ));
-            }
-        };
-        let ending = if old.contains("\r\n") {
-            Ending::Crlf
-        } else if old.contains('\n') {
-            Ending::Lf
-        } else {
-            Ending::of(body)
-        };
-        let end = start + old.len();
-        let after = [&body[..start], &ending.apply(new), &body[end..]].concat();
+        let after = edit::apply(shown, body, &edits)?;
         let bytes = text::with_bom(bom, &after);
         if bytes.len() > FILE_LIMIT {
             return Err(ledger::too_large(shown, bytes.len() as u64));
@@ -594,19 +586,26 @@ impl Files {
         let plan = self.plan_write(shown, content)?;
         let created = plan.target.current.is_none();
         let bytes = plan.bytes.len();
-        let seen = self.ledger.replace(shown, plan.target, &plan.bytes)?;
+        let (seen, applied) = self.ledger.replace(shown, plan.target, plan.bytes)?;
         let output = if created {
             format!(
                 "Created {shown}: {} lines, {bytes} bytes.",
                 text::lines(content).count(),
             )
-        } else {
+        } else if plan.diff.text.is_empty() {
             summary("Wrote", shown, &plan.diff)
+        } else {
+            format!(
+                "{}\n{}",
+                summary("Wrote", shown, &plan.diff),
+                plan.diff.text
+            )
         };
         Ok(Done {
             output,
             seen: Some(seen),
             found: None,
+            change: Some(applied),
         })
     }
 
@@ -652,11 +651,7 @@ impl Files {
         Some(Arguments::parse(arguments).and_then(|arguments| {
             let path = arguments.text("path")?;
             let plan = match name {
-                EDIT => self.plan_edit(
-                    path,
-                    arguments.text("old_text")?,
-                    arguments.text("new_text")?,
-                )?,
+                EDIT => self.plan_edit(path, &arguments)?,
                 _ => self.plan_write(path, arguments.text("content")?)?,
             };
             Ok(Preview {
@@ -722,8 +717,8 @@ fn summary(done: &str, shown: &str, diff: &diff::Diff) -> String {
         return format!("{done} {shown}: no lines changed.");
     }
     format!(
-        "{done} {shown}: +{} -{}, first changed line {}.\n{}",
-        diff.added, diff.removed, diff.first, diff.text
+        "{done} {shown}: +{} -{}, first changed line {}.",
+        diff.added, diff.removed, diff.first
     )
 }
 

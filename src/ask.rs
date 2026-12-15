@@ -12,10 +12,11 @@ use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdi
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
-use axio_runtime::files::{self, Files};
+use axio_runtime::files::{self, Files, Snapshot};
+use axio_runtime::outputs::{self, Outputs};
 use axio_runtime::places::Places;
 use axio_runtime::provider::Retry;
-use axio_runtime::session::{Store, Writer};
+use axio_runtime::session::{CommandChanges, Store, Writer};
 use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
@@ -23,7 +24,7 @@ use axio_runtime::{Cancel, Config, Runtime};
 use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
-use crate::compaction::{Automatic, Progress};
+use crate::compaction::{Automatic, Context, Hooks, Progress};
 use crate::interactive::wording::{self, Call};
 use crate::provider::{self, Provider};
 use crate::reasoning::{self, View};
@@ -246,7 +247,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
     };
     let shell = Shell::new(files.root(), provider::environment(&applied));
-    let (mut session, branch, spent, environment) = match found {
+    let (store, mut session, branch, spent, environment, resumed) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
@@ -254,7 +255,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 spent,
                 environment,
                 ..
-            }) => (writer, branch, spent, environment),
+            }) => (store, writer, branch, spent, environment, true),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -273,10 +274,12 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             );
             match store.create_with_environment(id.as_deref(), &workspace, &environment) {
                 Ok(session) => (
+                    store,
                     session,
                     Default::default(),
                     Totals::default(),
                     Some(environment),
+                    false,
                 ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
@@ -285,12 +288,19 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         }
         Found::NoLatest => unreachable!("reported before the prompt"),
     };
+    let outputs = store.outputs(&session);
     files.restore(&branch.seen);
     for (call_id, name, _) in session::uncertain(&branch) {
         stdio::diagnostic(&format!(
             "{name} ({call_id}) may have partly run when the session last stopped; it was not \
              run again."
         ));
+    }
+    let resume_summary = resumed.then(|| files::summarize_resume(&branch.changes));
+    if let Some(summary) = &resume_summary
+        && let Some(outside) = session::resume_lines(files.root(), summary).outside
+    {
+        stdio::diagnostic(&outside);
     }
     let limits = applied.limits();
     let found = context::load(files.root(), &places, limits);
@@ -299,6 +309,11 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     }
     // Written after `turn.started`.
     let mut listed = Vec::new();
+    if let Some(summary) = &resume_summary
+        && !summary.is_empty()
+    {
+        listed.push(json::resume_files(files.root(), summary));
+    }
     if !notices.is_empty() || loaded.found.waiting().next().is_some() {
         listed.push(json::settings(&notices, trusted, loaded.found.waiting()));
     }
@@ -324,7 +339,11 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
-        shell,
+        store,
+        tools: Tools {
+            shell: shell.outputs(outputs.clone()),
+            outputs,
+        },
         files,
         runtime,
         provider: provider.session(session.id()),
@@ -341,8 +360,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
 
 struct Run {
     rules: Rules,
+    store: Store,
     files: Files,
-    shell: Shell,
+    tools: Tools,
     runtime: Runtime,
     provider: Provider,
     /// The conversation a continued session holds, with its compactions
@@ -352,6 +372,13 @@ struct Run {
     threshold: Option<u64>,
     /// The sequence number of the prompt's record.
     seq: u64,
+}
+
+/// The tools besides the file tools.
+struct Tools {
+    shell: Shell,
+    /// The session's saved command output, which `read_output` reads.
+    outputs: Outputs,
 }
 
 /// How the run reports: as text, or as JSON events starting with `listed`
@@ -384,6 +411,7 @@ struct Host<'t> {
     /// `turn.started`.
     listed: Vec<Value>,
     out: Out<'t>,
+    store: Store,
     session: Writer,
     session_error: Option<String>,
     ended: bool,
@@ -421,6 +449,7 @@ impl Run {
                 terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
                 safe: String::new(),
             },
+            store: self.store,
             session,
             session_error: None,
             ended: false,
@@ -431,7 +460,11 @@ impl Run {
             spent: output.spent,
             replies: Vec::new(),
         });
-        let tools = [Files::tools(), vec![self.shell.tool()]].concat();
+        let tools = [
+            Files::tools(),
+            vec![self.tools.shell.tool(), Outputs::tool()],
+        ]
+        .concat();
         let scope = Cancel::new();
         // A run has no count from a provider yet, so its first request is
         // estimated whole.
@@ -449,6 +482,7 @@ impl Run {
             text: prompt,
         };
         let name = self.provider.name().to_owned();
+        let window = self.provider.window();
         let session = || RefMut::map(host.borrow_mut(), |host| &mut host.session);
         let ended = turn.run_steps(
             prompt,
@@ -456,27 +490,27 @@ impl Run {
             STEP_LIMIT,
             |request, stream| {
                 let step = request.step;
-                automatic.check(
+                automatic.step(
                     request,
                     stream,
                     &mut self.provider,
                     &session,
-                    &mut |progress| host.borrow_mut().compaction(progress),
-                    &mut |retry| {
-                        host.borrow_mut()
-                            .retrying(step, usage::COMPACTION, &name, retry);
+                    &mut Hooks {
+                        progress: &mut |progress| host.borrow_mut().compaction(progress),
+                        retry: &mut |retry| {
+                            host.borrow_mut().retrying(step, usage::TURN, &name, retry);
+                        },
+                        summary_retry: &mut |retry| {
+                            host.borrow_mut()
+                                .retrying(step, usage::COMPACTION, &name, retry);
+                        },
                     },
-                )?;
-                self.provider.step(
-                    &self.runtime,
-                    &automatic.request(request),
-                    stream,
-                    &mut |retry| host.borrow_mut().retrying(step, usage::TURN, &name, retry),
                 )?;
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
                 if let Some(spent) = spent {
-                    host.borrow_mut().spent(request.step, &spent);
+                    let context = automatic.context(request.items, window);
+                    host.borrow_mut().spent(request.step, &spent, &context);
                 }
                 Ok(())
             },
@@ -485,7 +519,7 @@ impl Run {
                     batch,
                     &self.rules,
                     &mut self.files,
-                    &self.shell,
+                    &self.tools,
                     &self.runtime,
                     &scope,
                     &host,
@@ -493,6 +527,11 @@ impl Run {
             },
             |event| host.borrow_mut().event(event),
         );
+        // The script has no model, so no context to fill.
+        let context =
+            (self.provider.model().is_some()).then(|| automatic.context(&ended.items, window));
+        let overflow = automatic.failure().map(str::to_owned);
+        drop(automatic);
         let mut host = host.into_inner();
         if !host.ended {
             // A turn stopped before it started reports no events.
@@ -511,6 +550,7 @@ impl Run {
             Err(Stop::Cancelled) => (130, Some(stopped(Stop::Cancelled, &self.provider))),
             Err(Stop::Output) if host.out.broken => (1, None),
             Err(Stop::Output) if host.session_error.is_some() => (1, None),
+            Err(Stop::Provider) if overflow.is_some() => (1, overflow),
             Err(stop) => (1, Some(stopped(stop, &self.provider))),
         };
         let mut error = message.clone();
@@ -525,20 +565,21 @@ impl Run {
         if lingering {
             stdio::diagnostic("Some commands were still stopping when Axio exited.");
         }
-        if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent) {
+        if !json && let Some(line) = crate::usage::line(&host.turn, &host.spent, context.as_ref()) {
             stdio::diagnostic(&line);
         }
         if let Some(message) = &message {
             stdio::diagnostic(message);
         }
         if json && !host.out.broken {
-            let result = host.result(
+            let mut result = host.result(
                 ended.outcome,
                 ended.steps,
                 code,
                 error.as_deref(),
                 &self.provider,
             );
+            result["context"] = context.as_ref().map_or(Value::Null, json::context);
             let mut bytes = std::mem::take(&mut host.out.held);
             bytes.extend_from_slice(&json::line(&result));
             match stdio::finish(&bytes, FINISH_LIMIT) {
@@ -600,7 +641,7 @@ fn answer(
     batch: &mut Batch<'_>,
     rules: &Rules,
     files: &mut Files,
-    shell: &Shell,
+    tools: &Tools,
     runtime: &Runtime,
     scope: &Cancel,
     host: &RefCell<Host<'_>>,
@@ -630,16 +671,39 @@ fn answer(
             host.borrow_mut().activity(&wording::running(&words), "");
         }
         if name == shell::NAME {
+            let ledger_paths = files.seen_paths();
+            let before = Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new());
             let started = Instant::now();
-            shell.answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
-                let stopped = result.is_err() && stopped;
-                let title = wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
-                let body = match result {
-                    Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
-                    _ => String::new(),
-                };
-                host.borrow_mut().activity(&title, &body);
-            })?;
+            let ran =
+                tools
+                    .shell
+                    .answer_shown(runtime, batch, index, scope, &mut |result, stopped| {
+                        let stopped = result.is_err() && stopped;
+                        let title =
+                            wording::ran(&words, started.elapsed(), result.is_ok(), stopped);
+                        let body = match result {
+                            Err(text) if !stopped => wording::tail(text, RESULT_TAIL),
+                            _ => String::new(),
+                        };
+                        host.borrow_mut().activity(&title, &body);
+                    });
+            let after = if batch.check().is_err() {
+                Snapshot::capture_ledger_only(&ledger_paths)
+            } else {
+                Snapshot::capture(files.root(), rules, &ledger_paths, &Cancel::new())
+            };
+            let diff = before.diff(&after, files.root(), rules);
+            if !diff.paths.is_empty() || diff.incomplete {
+                let mut host = host.borrow_mut();
+                if let Err(error) = host.session.command_changes(&CommandChanges {
+                    call_id,
+                    paths: diff.paths,
+                    incomplete: diff.incomplete,
+                }) {
+                    host.session_error.get_or_insert_with(|| error.to_string());
+                }
+            }
+            ran?;
         } else {
             // Worked out only to word the row, as the interactive session
             // shows an applied change with its counts.
@@ -654,15 +718,31 @@ fn answer(
                 move || cancel.cancel()
             })?;
             let result = match files.call(&name, call.arguments, &cancel, rules) {
+                None if name == outputs::NAME => {
+                    let result = tools.outputs.call(call.arguments, &cancel);
+                    if result.is_ok() {
+                        host.borrow_mut().activity(&wording::done(&words, None), "");
+                    }
+                    result
+                }
                 Some(Ok(done)) => {
+                    let mut host = host.borrow_mut();
                     if let Some(seen) = &done.seen {
-                        host.borrow_mut().session.seen(&call_id, seen);
+                        host.session.seen(&call_id, seen);
+                    }
+                    if let Some(applied) = &done.change {
+                        let Host { store, session, .. } = &mut *host;
+                        if let Err(error) =
+                            session::record_file_change(store, session, &call_id, applied)
+                        {
+                            host.session_error.get_or_insert_with(|| error.to_string());
+                        }
                     }
                     let title = match &done.found {
                         Some(found) => wording::searched(&words, found, false),
                         None => wording::done(&words, preview.as_ref()),
                     };
-                    host.borrow_mut().activity(&title, "");
+                    host.activity(&title, "");
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
@@ -741,6 +821,7 @@ pub(crate) fn gate(
                 }),
             )
         }
+        outputs::NAME => rules.check(name, Action::SavedOutput),
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
@@ -785,12 +866,14 @@ fn inside(root: &Path, folder: &str) -> bool {
 impl Host<'_> {
     /// Records one reply's usage and cost, and holds its `step.usage`
     /// event until the reply's items are written.
-    fn spent(&mut self, step: u32, spent: &Spent) {
+    fn spent(&mut self, step: u32, spent: &Spent, context: &Context) {
         self.session.usage(spent);
         self.turn.add(spent);
         self.spent.add(spent);
         if self.json {
-            self.replies.push(json::step_usage(step, spent));
+            let mut reply = json::step_usage(step, spent);
+            reply["context"] = json::context(context);
+            self.replies.push(reply);
         }
     }
 
@@ -802,6 +885,7 @@ impl Host<'_> {
                 step,
                 tokens,
                 threshold,
+                trigger,
             } => {
                 if self.json {
                     let _ = self.replied();
@@ -809,6 +893,7 @@ impl Host<'_> {
                         "type": "compaction.started",
                         "step": step,
                         "automatic": true,
+                        "trigger": trigger.name(),
                         "tokens": tokens,
                         "threshold": threshold,
                     }));

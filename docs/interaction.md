@@ -120,8 +120,12 @@ newline never sends and control sequences are removed. A paste over
 
 **Files and images.** `@` opens a fuzzy picker over an ignore-aware
 index built in the background without starting processes. Changed and
-recent files come first. `@path` or `@path:10-40` attaches a file or
-range on send. An image paste or path becomes a placeholder such as
+recent files come first. ↑ and ↓ choose, Tab completes the path, Enter
+inserts it, and Enter sends when the draft already names that file.
+Esc hides the list. `@path` or `@path:10-40` attaches that file, or
+exactly those lines, as a read when the prompt is sent, so a later edit
+of a file that changed since is refused. A name that was not selected
+is left as text and is not read. An image paste or path becomes a placeholder such as
 `[Image 1 · 1280×720 PNG]`, refused before sending if the model cannot
 take images. Over SSH, image paste needs a terminal clipboard protocol.
 

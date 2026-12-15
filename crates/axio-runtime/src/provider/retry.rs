@@ -117,6 +117,10 @@ pub enum Reason {
     /// The connection failed or timed out before a response head, or the
     /// server answered 408.
     Network,
+    /// The provider refused the request as too long for the model before
+    /// any of the reply, and the host compacted the conversation. The
+    /// policy never plans this; the host sends the request once more.
+    ContextLength,
 }
 
 /// A request about to be sent again, for the host to show.

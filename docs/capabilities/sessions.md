@@ -1050,24 +1050,33 @@ Compaction content and the model's view of history are shared with
   2. A file edited outside Axio since its last write is listed.
   3. A new commit since the session ended is listed.
 - **Verification.** PTY script; Command test; unit test.
-- **Stage.** 06 · **Status.** Partially implemented: statement 1 holds.
+- **Stage.** 06 · **Status.** Partially implemented: statements 1 and 2 hold.
   A resumed interactive session shows the last request, the folded
   answer, how the session ended and each call that may have partly run,
   saying it was not run again (`tests/cli/interactive/resume.rs`
   `a_resumed_session_names_a_call_that_may_have_partly_run`), even when
   a compaction has since replaced the call
   (`crates/axio-runtime/src/session/tests/history.rs`
-  `calls_that_may_have_partly_run_are_reported_after_a_compaction`). `axio ask`
-  writes one stderr line per such call rather than an event
-  (`tests/cli/resume.rs`
-  `continuing_after_a_kill_never_runs_the_interrupted_command_again`),
+  `calls_that_may_have_partly_run_are_reported_after_a_compaction`). It
+  also summarises active file-tool changes from the session, files edited
+  or removed outside Axio since Axio wrote them, and untracked files
+  changed by shell commands (`crates/axio-runtime/src/session/tests/undo.rs`
+  `resume_file_summary_reports_intact_external_and_command_changes`,
+  `tests/cli/interactive/undo.rs`
+  `undo_survives_resume_and_resume_summarises_changed_and_externally_edited_files`).
+  `axio ask` writes one stderr line per interrupted call and for files
+  changed outside Axio, and emits a `resume.files` JSON event when the
+  resumed branch has recorded changes (`tests/cli/resume.rs`
+  `continuing_after_a_kill_never_runs_the_interrupted_command_again`,
+  `ask_records_file_and_command_changes_and_continue_summarises_external_edits`),
   on Windows too (`tests/cli/scenario.rs`
   `a_bug_is_found_fixed_and_tested_across_an_interruption`). After
   Ctrl+C stopped a turn during a command, the resumed session says the
   last turn was stopped and names the command
   (`tests/cli/interactive/scenario.rs`
   `a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue`).
-  Changes, commits, checks and approvals are not summarised yet. · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
+  New commits (statement 3), checks and pending approvals are not
+  summarised yet. · **Docs.** [What changed since you left](../interaction.md#sessions-in-the-interface)
 
 ## SES-049 · Pending requests survive a restart
 

@@ -442,6 +442,29 @@ fn context_use_is_the_last_reported_count_plus_an_estimate_for_what_followed() {
 }
 
 #[test]
+fn context_use_is_reported_only_while_nothing_after_the_count_is_estimated() {
+    let turn = items(&[
+        call("a", r#"{"path":"a.txt"}"#),
+        result("a", "alpha"),
+        message("Done."),
+    ]);
+    // Before any reply, the whole request is estimated.
+    let mut measure = Measure::new(1_000, 0);
+    assert!(!measure.reported(&[]));
+    // The reply's count covers the request and the call it wrote.
+    measure.replied(&[], Some(1_200));
+    assert!(measure.reported(&[]));
+    assert!(measure.reported(&turn[..1]));
+    // The result after it is estimated.
+    assert!(!measure.reported(&turn[..2]));
+    // A reply that reports nothing is estimated too.
+    measure.replied(&turn[..2], None);
+    assert!(!measure.reported(&turn));
+    measure.replied(&turn[..2], Some(1_300));
+    assert!(measure.reported(&turn));
+}
+
+#[test]
 fn a_turn_compacted_in_progress_sends_its_summary_after_its_prompt() {
     let earlier = [prompt("Earlier"), message("Done.")];
     let turn = items(&[

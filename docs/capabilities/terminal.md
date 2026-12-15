@@ -33,7 +33,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-022 | Compose in an external editor |  | 07 | Planned |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
 | TUI-024 | Command list | ✓ | 05 | Partially implemented |
-| TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Planned |
+| TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Partially implemented |
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
 | TUI-027 | Attach images to prompts |  | 08 | Planned |
 | TUI-028 | Copy replies and code | ✓ | 07 | Planned |
@@ -721,10 +721,27 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Building the index starts no child process.
   3. `@path:10-40` sends exactly lines 10 to 40.
 - **Verification.** Unit test; hosted benchmark; PTY script.
-- **Stage.** 08 · **Status.** Planned. Groundwork on main: the walker
-  that `find_files` uses (TOOL-011) lists workspace files with ignore
-  rules and without starting a process; the index, ranking and picker
-  are not built · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
+- **Stage.** 08 · **Status.** Partially implemented. `@` opens a picker
+  over an index built by the same walker as `find_files`, in this
+  process, leaving out ignored paths and paths a `read_file` deny rule
+  covers. Changed files, by modification time, come first. Up and down
+  move, Tab completes and Enter inserts the path; Enter sends only when
+  the draft already names that path. On send, `@path` or `@path:10-40`
+  is read through `read_file`, so an edit of a file that changed since
+  is refused as stale. A prefix or a highlighted row that was not
+  inserted is not read. Statement 2 holds
+  (`crates/axio-runtime/src/files/mention/tests.rs`
+  `the_index_lists_the_walk_and_withholds_ignored_and_denied_paths`).
+  Statement 3 holds
+  (`a_range_reads_those_lines_and_a_changed_file_is_stale`;
+  `tests/cli/interactive/mentions.rs`
+  `a_typed_range_sends_those_lines_and_not_other_files`). The same read
+  guards a later edit
+  (`an_unchanged_file_can_be_edited_after_it_was_attached`;
+  `an_attached_file_is_stale_after_it_changes`). Statement 1 is the
+  ignored release test `querying_one_hundred_thousand_paths`, which
+  fails above 16 ms p95, or 24 ms on Windows. It is not part of routine
+  CI · **Docs.** [Files and images](../interaction.md#the-prompt-editor)
 
 ## TUI-026 · Run your own shell command from the prompt
 

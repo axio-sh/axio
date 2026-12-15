@@ -16,6 +16,7 @@ use crate::usage::{self, Spent, Usage};
 mod history;
 mod listing;
 mod reads;
+mod undo;
 
 /// A private directory removed on drop, whatever the test's outcome.
 struct Scratch(PathBuf);
@@ -144,6 +145,7 @@ fn records_of_every_kind_survive_a_reopen() {
     assert_eq!(
         log.records[0].body,
         Body::Prompt {
+            reads: Vec::new(),
             text: "Fix the \"bug\"\n".into()
         }
     );
@@ -388,7 +390,10 @@ fn a_newer_format_opens_read_only_and_unchanged() {
             Record {
                 seq: 1,
                 parent: Some(0),
-                body: Body::Prompt { text: "hi".into() },
+                body: Body::Prompt {
+                    text: "hi".into(),
+                    reads: Vec::new()
+                },
             },
             Record {
                 seq: 2,
@@ -697,6 +702,7 @@ fn each_step_is_committed_before_the_next_starts_and_before_tools_run() {
     assert_eq!(
         log.records[0].body,
         Body::Prompt {
+            reads: Vec::new(),
             text: "read a.txt".into()
         }
     );
@@ -1419,4 +1425,45 @@ fn a_change_of_reasoning_level_is_recorded_and_a_branch_keeps_its_latest() {
         }
     );
     assert_eq!(log.branch().reasoning, Reasoning::default());
+}
+
+/// Saved output belongs to its session: a resumed run and a branch read
+/// it, and handles keep counting across both.
+#[test]
+fn saved_output_survives_a_resume_and_a_branch() {
+    use crate::process::Kept;
+
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let save = |outputs: &crate::outputs::Outputs, text: &str| {
+        let mut keeper = outputs.keeper();
+        keeper.write(text.as_bytes());
+        keeper.finish()
+    };
+    let read = |outputs: &crate::outputs::Outputs, handle: &str| {
+        let arguments = format!(r#"{{"handle":"{handle}"}}"#);
+        outputs.call(&arguments, &crate::Cancel::new())
+    };
+    let mut writer = store.create("/w").unwrap();
+    let id = writer.id().to_owned();
+    let first = writer.prompt("First").unwrap();
+    let outputs = store.outputs(&writer);
+    assert_eq!(outputs.dir(), store.dir().join(format!("{id}.outputs")));
+    assert!(matches!(save(&outputs, "first\n"), Kept::Saved { handle, .. } if handle == "out-1"));
+    writer.commit().unwrap();
+    drop(writer);
+
+    let (_, mut writer) = store.open(&id).unwrap();
+    let outputs = store.outputs(&writer);
+    assert!(read(&outputs, "out-1").unwrap().contains("first"));
+    writer.prompt("Second").unwrap();
+    writer.commit().unwrap();
+    // A branch from before the second prompt still reads the output the
+    // first turn saved, and its own output gets the next handle.
+    writer.branch(first).unwrap();
+    assert!(read(&outputs, "out-1").unwrap().contains("first"));
+    assert!(matches!(save(&outputs, "branch\n"), Kept::Saved { handle, .. } if handle == "out-2"));
+    // The store's listing is not confused by the folder beside the log.
+    assert_eq!(store.find(&id[..6]).unwrap(), [id]);
+    assert_eq!(store.sessions("/w", 10).unwrap().sessions.len(), 1);
 }

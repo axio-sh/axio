@@ -17,6 +17,7 @@ pub(super) enum Name {
     Reasoning,
     Resume,
     Branch,
+    Undo,
     Permissions,
 }
 
@@ -35,7 +36,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 8] = [
+pub(super) const COMMANDS: [Spec; 9] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -86,6 +87,13 @@ pub(super) const COMMANDS: [Spec; 8] = [
         args: "",
         summary: "Go back to before an earlier prompt",
         busy: Some("Branching waits for the turn to end. Send /branch again when it has."),
+    },
+    Spec {
+        name: Name::Undo,
+        word: "/undo",
+        args: "",
+        summary: "Revert the latest turn's file changes",
+        busy: Some("Undo waits for the turn to end. Send /undo again when it has."),
     },
     Spec {
         name: Name::Permissions,

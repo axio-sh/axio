@@ -113,7 +113,10 @@ fn a_bug_is_fixed_with_approvals_across_ctrl_c_and_continue() {
     assert_eq!(output(&after[0], "test-1"), STOPPED);
     assert!(output(&after[1], "test-2").contains("FAILED 2000: expected leap, got common"));
     let corrected = output(&after[2], "fix-2");
-    assert!(corrected.contains(&format!("\n+{fixed}")), "{corrected}");
+    assert_eq!(
+        corrected,
+        format!("Edited {}: +1 -1, first changed line {line}.", repo.code)
+    );
     let passed = output(&after[3], "test-3");
     assert!(passed.contains("ok 2000 is leap") && !passed.contains("FAILED"));
     assert_eq!(shape(&after[3]), CONVERSATION);

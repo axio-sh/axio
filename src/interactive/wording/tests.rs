@@ -49,6 +49,12 @@ fn each_tool_has_running_done_and_approval_wording() {
         "Wrote new.txt +2 −1"
     );
 
+    let saved = call("read_output", r#"{"handle": "out-3", "pattern": "error"}"#);
+    assert_eq!(running(&saved), "Reading saved output out-3");
+    assert_eq!(done(&saved, None), "Read saved output out-3");
+    assert_eq!(proposal(&saved, None), "Read saved output out-3");
+    assert_eq!(failed(&saved), "Could not read saved output out-3");
+
     let shell = call("shell", r#"{"command": "cargo test\necho done"}"#);
     assert_eq!(running(&shell), "Running cargo test");
     assert_eq!(proposal(&shell, None), "Run cargo test");

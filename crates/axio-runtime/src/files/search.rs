@@ -39,7 +39,7 @@ use super::{
 };
 use crate::Cancel;
 
-mod matcher;
+pub(crate) mod matcher;
 
 use matcher::{Line, Matcher, Scan};
 
@@ -670,6 +670,7 @@ impl Search<'_> {
                 lines: (mode != Mode::Files).then_some(lines),
                 stopped,
             }),
+            change: None,
         }
     }
 }

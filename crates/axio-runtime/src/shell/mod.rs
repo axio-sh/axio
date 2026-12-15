@@ -16,7 +16,8 @@ use axio_core::{Batch, Effect, Stop, Tool};
 use serde_json::{Value, json};
 
 use crate::cancel::Wake;
-use crate::process::{self, Cleanup, End, Limits, Outcome, Progress, Spec};
+use crate::outputs::{self, Outputs};
+use crate::process::{self, Cleanup, End, Kept, Limits, Outcome, Progress, Spec};
 use crate::{Cancel, Runtime};
 
 /// The tool's name in declarations and calls.
@@ -86,6 +87,7 @@ pub struct Shell {
     max_timeout: Duration,
     limits: Limits,
     grace: Duration,
+    outputs: Option<Outputs>,
 }
 
 impl Shell {
@@ -100,7 +102,15 @@ impl Shell {
             max_timeout: MAX_TIMEOUT,
             limits: Limits::default(),
             grace: process::GRACE,
+            outputs: None,
         }
+    }
+
+    /// Saves the whole output of each command whose result is cut in
+    /// `outputs`, so the model can read it back by handle.
+    pub fn outputs(mut self, outputs: Outputs) -> Shell {
+        self.outputs = Some(outputs);
+        self
     }
 
     /// The timeout of a call that sets none, and the most a call may set.
@@ -135,7 +145,9 @@ impl Shell {
         let description = format!(
             "Runs a command line with {} in the session's working directory and returns its \
              exit status, how long it ran and its combined standard output and error. \
-             Standard input is empty. Long output keeps its start and end. The command and \
+             Standard input is empty. Long output keeps its start and end, and when the \
+             session can save it, the result names a handle to read the whole output with \
+             read_output. The command and \
              every process it started are stopped when it exits, when it runs past its \
              timeout and when the turn is cancelled, so nothing keeps running afterwards.",
             program.display()
@@ -206,14 +218,15 @@ impl Shell {
         let spec = spec.arg("-c").arg(command);
         #[cfg(windows)]
         let spec = spec.raw_arg(format!("/d /s /c \"{command}\""));
+        let keep = self.outputs.as_ref().map(Outputs::keeper);
         let outcome = match watch {
-            None => runtime.run_process(spec, cancel),
+            None => runtime.run_child(spec, keep, cancel, None),
             Some(watch) => {
                 let mut show = |progress: Progress<'_>| {
                     let whole = progress.written == progress.recent.len() as u64;
                     watch(&latest(progress.recent, whole, LATEST_LINES));
                 };
-                runtime.watch_process(spec, cancel, PROGRESS, &mut show)
+                runtime.run_child(spec, keep, cancel, Some((PROGRESS, &mut show)))
             }
         };
         let outcome = outcome.map_err(|error| format!("The command could not start: {error}."))?;
@@ -319,9 +332,30 @@ fn describe(outcome: &Outcome) -> String {
         if !text.ends_with('\n') {
             text.push('\n');
         }
+        const NARROW: &str = "run the command again with its output narrowed, for example \
+                              with grep, head or tail";
+        let hint = match &outcome.kept {
+            Some(Kept::Saved {
+                handle,
+                complete: true,
+                ..
+            }) => format!(
+                "The whole output is saved as {handle}: read it with {} by line range, or \
+                 search it with a pattern.",
+                outputs::NAME
+            ),
+            Some(Kept::Saved { handle, bytes, .. }) => format!(
+                "The first {bytes} bytes of the output are saved as {handle}: read them with \
+                 {} by line range, or search them with a pattern. To see the rest, {NARROW}.",
+                outputs::NAME
+            ),
+            Some(Kept::Failed(reason)) => {
+                format!("The whole output could not be saved: {reason}. To see them, {NARROW}.")
+            }
+            None => format!("To see them, {NARROW}."),
+        };
         text.push_str(&format!(
-            "[{} lines ({} bytes) cut from the middle. To see them, run the command again \
-             with its output narrowed, for example with grep, head or tail.]\n",
+            "[{} lines ({} bytes) cut from the middle. {hint}]\n",
             output.omitted_lines(),
             output.omitted_bytes()
         ));

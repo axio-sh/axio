@@ -22,6 +22,7 @@ pub struct Tool {
     description: String,
     parameters: Value,
     effect: Effect,
+    alternatives: &'static [&'static [&'static str]],
 }
 
 const TYPES: [&str; 7] = [
@@ -32,7 +33,8 @@ impl Tool {
     /// The parameters must be a JSON object with `"type": "object"`. It
     /// may also hold `description`, `properties`, `required` and a boolean
     /// `additionalProperties`. Each property may hold a `description` and
-    /// one basic JSON `type`. Every required name must be a property.
+    /// one basic JSON `type`. Arrays may specify an object schema for `items`.
+    /// Every required name must be a property.
     pub fn new(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -49,7 +51,16 @@ impl Tool {
             description: description.into(),
             parameters,
             effect,
+            alternatives: &[],
         })
+    }
+
+    /// Require exactly one complete group of arguments before approval.
+    /// Keep alternatives local so the wire schema remains a plain object.
+    #[must_use]
+    pub fn require_one_of(mut self, groups: &'static [&'static [&'static str]]) -> Self {
+        self.alternatives = groups;
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -99,42 +110,89 @@ impl Tool {
                 type_name(&value)
             ));
         };
-        let empty = Map::new();
-        let properties = match self.parameters.get("properties") {
-            Some(Value::Object(properties)) => properties,
-            _ => &empty,
-        };
         let mut problems = Vec::new();
-        if let Some(Value::Array(required)) = self.parameters.get("required") {
-            for name in required.iter().filter_map(Value::as_str) {
-                if !arguments.contains_key(name) {
-                    problems.push(format!("missing required property {}", pointer(name)));
+        validate_object(&self.parameters, &arguments, "", &mut problems);
+        if !self.alternatives.is_empty() {
+            let mut complete = 0;
+            let mut partial = false;
+            for group in self.alternatives {
+                let present = group
+                    .iter()
+                    .filter(|name| arguments.contains_key(**name))
+                    .count();
+                if present == group.len() {
+                    complete += 1;
+                } else if present > 0 {
+                    partial = true;
                 }
             }
-        }
-        let closed = self.parameters.get("additionalProperties") == Some(&Value::Bool(false));
-        for (name, value) in &arguments {
-            match properties.get(name) {
-                Some(property) => {
-                    if let Some(Value::String(expected)) = property.get("type")
-                        && !has_type(value, expected)
-                    {
-                        problems.push(format!(
-                            "{} must be {}, not {}",
-                            pointer(name),
-                            article(expected),
-                            type_name(value)
-                        ));
-                    }
-                }
-                None if closed => problems.push(format!("unexpected property {}", pointer(name))),
-                None => {}
+            if complete != 1 || partial {
+                let choices = self
+                    .alternatives
+                    .iter()
+                    .map(|group| group.join(" and "))
+                    .collect::<Vec<_>>();
+                problems.push(format!("provide exactly one of {}", choices.join(" or ")));
             }
         }
         if problems.is_empty() {
             Ok(())
         } else {
             Err(problems.join("; "))
+        }
+    }
+}
+
+fn validate_object(
+    schema: &Value,
+    arguments: &Map<String, Value>,
+    prefix: &str,
+    problems: &mut Vec<String>,
+) {
+    let path = |name: &str| format!(r#""{prefix}/{}""#, escape(name));
+    let empty = Map::new();
+    let properties = match schema.get("properties") {
+        Some(Value::Object(properties)) => properties,
+        _ => &empty,
+    };
+
+    if let Some(Value::Array(required)) = schema.get("required") {
+        for name in required.iter().filter_map(Value::as_str) {
+            if !arguments.contains_key(name) {
+                problems.push(format!("missing required property {}", path(name)));
+            }
+        }
+    }
+    let closed = schema.get("additionalProperties") == Some(&Value::Bool(false));
+    for (name, value) in arguments {
+        match properties.get(name) {
+            Some(property) => {
+                if let (Some(items), Some(values)) = (property.get("items"), value.as_array()) {
+                    for (index, item) in values.iter().enumerate() {
+                        let at = format!("{prefix}/{}/{index}", escape(name));
+                        if let Some(object) = item.as_object() {
+                            validate_object(items, object, &at, problems);
+                        } else {
+                            problems.push(format!(
+                                r#""{at}" must be an object, not {}"#,
+                                type_name(item)
+                            ));
+                        }
+                    }
+                }
+                if let Some(Value::String(expected)) = property.get("type")
+                    && !has_type(value, expected)
+                {
+                    problems.push(format!(
+                        "{} must be {}, not {}",
+                        path(name),
+                        article(expected),
+                        type_name(value)
+                    ));
+                }
+            }
+            None if closed => problems.push(format!("unexpected property {}", path(name))),
+            None => {}
         }
     }
 }
@@ -181,6 +239,9 @@ fn check_property(property: &Value) -> Result<(), String> {
     for (key, value) in property {
         match (key.as_str(), value) {
             ("description", Value::String(_)) => {}
+            ("items", items) if property.get("type").and_then(Value::as_str) == Some("array") => {
+                check_schema(items)?
+            }
             ("type", Value::String(kind)) if TYPES.contains(&kind.as_str()) => {}
             _ => return Err(format!("unsupported keyword \"{key}\"")),
         }
@@ -216,8 +277,12 @@ fn article(kind: &str) -> String {
 }
 
 /// A JSON pointer to a top-level property, escaped as RFC 6901 requires.
+fn escape(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
 fn pointer(name: &str) -> String {
-    format!("\"/{}\"", name.replace('~', "~0").replace('/', "~1"))
+    format!("\"/{}\"", escape(name))
 }
 
 /// A tool call from a completed reply, as the planner sees it.
