@@ -188,26 +188,20 @@ names, such as `AXIO_DIR`, may change before the first release.
   other settings but rewriting the formatting. Use `/model ID` to
   switch directly or `axio --model ID` to choose at launch
   ([#70](https://github.com/axio-sh/axio/pull/70)).
-- A request the provider refuses as too long for the model, before any
-  of its reply, compacts the conversation and goes once more, in every
-  wire format and in both the interactive session and `axio ask`. A
-  second refusal ends the turn with `The conversation is too long for
-  the model`. The refused attempt is never shown, recorded or counted,
-  and no tool runs again. The refusal is recognised from the status and
-  structured error fields first, and from Anthropic's or a compatible
-  server's message only when nothing structured says more. Compaction
-  events gain `trigger`, `threshold` or `overflow`, and `step.retrying`
-  gains the reason `context_length`
+- If the provider rejects a request as too long before returning
+  output, Axio tries to compact older work and resend the request
+  once per turn. It keeps completed tool results. If there is no
+  older work to summarise or the retry still overflows, the turn
+  stops. Compaction events now name the trigger, and
+  `step.retrying` reports `context_length`
   ([#71](https://github.com/axio-sh/axio/pull/71)).
-- Each turn's usage line ends with how much of the model's context
-  window the conversation fills, from the latest reply's count, such as
-  `context 529 of 2,000 tokens (26%)`, marked `~` and `estimated` when
-  it is an estimate and `window unknown` when Axio does not know the
-  window. `axio ask --json` reports it as `context` in each reply's
-  `step.usage` and in the result. An endpoint's `context_windows` gives
-  its models a window, and with it an automatic compaction threshold;
-  `compaction.thresholds` still wins
-  ([#71](https://github.com/axio-sh/axio/pull/71)).
+- The usage line shows how much context the latest reply used, such
+  as `context 529 of 2,000 tokens (26%)`. It marks estimates and
+  unknown windows. `axio ask --json` includes `context` in turn
+  `step.usage` events and the result. Set `context_windows` for
+  models at a configured endpoint to show their sizes in `/model`
+  and enable automatic compaction. Explicit `compaction.thresholds`
+  still take precedence ([#71](https://github.com/axio-sh/axio/pull/71)).
 
 ### Removed
 

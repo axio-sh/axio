@@ -429,7 +429,8 @@ and the session records behind the model input are in
   and
   `context_use_is_estimated_before_any_reply_or_without_a_count_and_an_unknown_window_says_so`;
   `tests/cli/interactive.rs`
-  `the_turn_line_shows_context_use_against_the_window`;
+  `the_turn_line_shows_context_use_against_the_window` and
+  `switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation`;
   `crates/axio-core/src/tests/context.rs`
   `context_use_is_reported_only_while_nothing_after_the_count_is_estimated` ·
   **Docs.** [Status line](../interaction.md#showing-work),

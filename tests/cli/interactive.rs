@@ -1530,3 +1530,49 @@ fn reasoning_waits_for_the_turn_to_end() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation() {
+    let workspace = Workspace::new();
+    // This count would trigger compaction on the new model. Its actual
+    // conversation is short, so the new estimate should fit easily.
+    let first = std::str::from_utf8(TEXT)
+        .unwrap()
+        .replace("\"input_tokens\":12", "\"input_tokens\":6000")
+        .replace("\"total_tokens\":18", "\"total_tokens\":6006");
+    let chat = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
+    let server = Server::start(vec![Reply::stream(first.as_bytes()), Reply::stream(chat)]);
+    super::compaction::user_settings(
+        &workspace,
+        json!({"endpoints":{"lab":{
+            "base_url": server.base(), "local": true, "models": ["local-text"],
+            "context_windows": {"local-text": 7000}
+        }}}),
+    );
+    let mut session = Session::responses(&workspace, &server, &["--model", "small-window-model"]);
+    session.type_until(b"First question\r", "Hello, world.");
+    session.idle();
+    shows_wrapped(&mut session, "context 6,006 of 8,000 tokens (75%)");
+    server.request();
+    server.closed();
+    session.send(b"/model\r");
+    session.shows("Choose a model");
+    session.shows("lab:local-text");
+    session.shows("endpoint · 7K window");
+    session.send(b"local-text\r");
+    session.shows("Model: lab:local-text");
+    session.send(b"Second question\r");
+    session.until("the second reply", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    shows_wrapped(&mut session, "context 18 of 7,000 tokens (0%)");
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "local-text");
+    let history = body["messages"].to_string();
+    assert!(history.contains("First question") && history.contains("Second question"));
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+}
