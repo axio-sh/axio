@@ -175,6 +175,23 @@ names, such as `AXIO_DIR`, may change before the first release.
   key and rejected-request errors, including a server error that blames
   the request, still end the turn at once
   ([#67](https://github.com/axio-sh/axio/pull/67)).
+- Slash commands run in Axio and never reach the model. `/` at the
+  start of the draft opens a menu of the commands that filters as you
+  type: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
+  `/help` lists them. A draft whose first word is `/` and an unknown
+  name stays in the editor, unsent, with the closest command named, and
+  a command that takes no argument refuses one; before, either went to
+  the model. A first word with another `/`, such as a path, is still a
+  prompt. `/new` starts a new session, and the current one closes as on
+  exit so `/resume` or `axio --session ID` can continue it. `/model`
+  opens a picker of the bundled registry's models and your endpoints'
+  models, with context windows, prices, reasoning levels and any
+  missing key variable; `/model ID` takes an id, `provider:id` or a
+  part only one model has. The choice applies from the next request,
+  for the session only, and keeps the conversation; Ctrl+S in the
+  picker also saves it as the `model` setting in `user-settings.json`,
+  keeping your other settings and refusing a file it cannot parse.
+  `axio --model ID` chooses the model for an interactive session.
 
 ### Removed
 

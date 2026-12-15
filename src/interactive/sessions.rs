@@ -13,8 +13,6 @@ use super::{BOLD, CHOSEN, DIM};
 #[cfg(test)]
 mod tests;
 
-pub(super) const RESUME: &str = "/resume";
-pub(super) const BUSY: &str = "Resuming waits for the turn to end. Send /resume again when it has.";
 /// The most sessions the picker lists.
 const LIMIT: usize = 100;
 /// The most characters of a first prompt a row keeps before the window

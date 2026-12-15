@@ -11,9 +11,9 @@ router is set out in
 | PRV-001 | Model registry with capability data | ✓ | 04 | Partially implemented |
 | PRV-002 | Registry updates from a remote catalogue |  | 08 | Research required |
 | PRV-003 | Live model lists from provider endpoints |  | 08 | Planned |
-| PRV-004 | Interactive model picker | ✓ | 07 | Planned |
+| PRV-004 | Interactive model picker | ✓ | 07 | Partially implemented |
 | PRV-005 | Choose a model on the command line | ✓ | 07 | Partially implemented |
-| PRV-006 | Saved default model | ✓ | 07 | Planned |
+| PRV-006 | Saved default model | ✓ | 07 | Partially implemented |
 | PRV-007 | Cycle through a short list of models |  | 13 | Planned |
 | PRV-008 | List models on the command line | ✓ | 07 | Planned |
 | PRV-009 | Switch model mid-session | ✓ | 07 | Planned |
@@ -173,7 +173,20 @@ router is set out in
   3. Choosing a provider without credentials opens its prompt inline and
      returns to the picker afterwards.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 07 · **Status.** Partially implemented: `/model` opens an
+  inline picker of the registry's models for the built-in providers and
+  the models of the user's endpoints, with the context window, prices
+  and reasoning levels where known and `local` or the key variable a
+  model still needs. Typing filters it. Statement 2 holds: the choice
+  applies from the next request, for the session only, keeping the
+  conversation, and requests and usage records name the new model
+  (`tests/cli/interactive/commands.rs`
+  `the_model_picker_changes_the_next_request_and_keeps_the_conversation`;
+  `src/interactive/models/tests.rs`). No separate model-change record is
+  written. Choosing a model whose key is missing changes nothing and
+  says which variable it needs; Axio opens no key or sign-in prompt, so
+  statement 3 is not built. Statement 1 is not measured · **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
+  [Commands and keys](../interaction.md#the-prompt-editor)
 
 ## PRV-005 · Choose a model on the command line
 
@@ -207,7 +220,12 @@ router is set out in
   `an_anthropic_model_edits_a_file_through_the_messages_provider` and
   `an_anthropic_model_needs_its_own_key_and_valid_settings`, and
   `tests/cli/reasoning.rs`
-  `a_level_the_model_lacks_becomes_the_nearest_with_a_notice` ·
+  `a_level_the_model_lacks_becomes_the_nearest_with_a_notice`. The
+  interactive session takes the same `--model` flag
+  (`tests/cli/interactive/commands.rs`
+  `the_model_flag_chooses_the_interactive_model`). Inside a session,
+  `/model ID` also takes a part of an id that only one known model has,
+  and refuses an ambiguous one, naming the candidates (PRV-004) ·
   **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Headless tasks](../architecture.md#headless-tasks)
 
@@ -225,7 +243,22 @@ router is set out in
      saved value unchanged.
   3. A resumed session keeps its own model, not the new default.
 - **Verification.** Unit test; PTY script
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 07 · **Status.** Partially implemented: statement 1 holds:
+  Ctrl+S in the `/model` picker saves the model as the `model` setting
+  in `user-settings.json`, under a lock, through a private temporary
+  file renamed over it, keeping every other setting and refusing a file
+  that does not parse, is too large or is a symbolic link. It names the
+  model variable or project settings that still override it
+  (`tests/cli/interactive/commands.rs`
+  `ctrl_s_saves_the_default_model_and_keeps_every_other_setting`;
+  `crates/axio-runtime/src/settings/tests.rs`
+  `saving_the_model_keeps_every_other_setting_and_writes_privately` and
+  `saving_the_model_refuses_a_file_it_cannot_keep_whole`). Statement 2
+  holds: `--model`, `AXIO_MODEL` and a session choice never write the
+  file (`the_model_picker_changes_the_next_request_and_keeps_the_conversation`).
+  Statement 3 is not built: a resumed session uses the model the
+  settings choose, and the saved file's keys come back in sorted order
+  · **Docs.** [Configuration](../target-architecture.md#configuration)
 
 ## PRV-007 · Cycle through a short list of models
 

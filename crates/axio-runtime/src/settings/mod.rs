@@ -37,10 +37,12 @@ use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
 use crate::{files, shell};
 
+mod save;
 #[cfg(test)]
 mod tests;
 mod trust;
 
+pub use save::save_model;
 pub use trust::{Recorded, TRUST_FILE, Trust};
 
 /// The user's settings, in the configuration folder.
@@ -1051,7 +1053,7 @@ impl Settings {
     /// endpoints.
     pub fn endpoint(&self, name: &str) -> Option<Result<Endpoint, String>> {
         let entry = self
-            .endpoints()
+            .endpoint_entries()
             .rev()
             .find(|entry| entry.value["name"] == name)?;
         Some(Endpoint::stored(entry).ok_or_else(|| entry.file.clone().unwrap_or_default()))
@@ -1062,7 +1064,7 @@ impl Settings {
     pub fn key_variables(&self) -> Vec<&str> {
         let mut variables: Vec<&str> = Vec::new();
         let valid = self
-            .endpoints()
+            .endpoint_entries()
             .filter(|entry| Endpoint::stored(entry).is_some());
         for variable in valid.filter_map(|entry| entry.value["key_variable"].as_str()) {
             if !variables.contains(&variable) {
@@ -1072,7 +1074,31 @@ impl Settings {
         variables
     }
 
-    fn endpoints(&self) -> impl DoubleEndedIterator<Item = &Entry> {
+    /// Every endpoint the user's settings define without a mistake, by
+    /// name.
+    pub fn endpoints(&self) -> Vec<Endpoint> {
+        let mut endpoints: Vec<Endpoint> = Vec::new();
+        for endpoint in self.endpoint_entries().filter_map(Endpoint::stored) {
+            match endpoints
+                .iter_mut()
+                .find(|known| known.name == endpoint.name)
+            {
+                Some(known) => *known = endpoint,
+                None => endpoints.push(endpoint),
+            }
+        }
+        endpoints
+    }
+
+    /// These settings with `entry` above every other value of its layer.
+    pub fn with(&self, entry: Entry) -> Settings {
+        let mut entries = self.entries.clone();
+        entries.push(entry);
+        entries.sort_by_key(|entry| entry.layer);
+        Settings { entries }
+    }
+
+    fn endpoint_entries(&self) -> impl DoubleEndedIterator<Item = &Entry> {
         self.entries
             .iter()
             .filter(|entry| entry.key == ENDPOINTS && entry.layer == Layer::User)

@@ -16,18 +16,29 @@ mod usage;
 
 const HELP: &str = "Axio
 
-Usage: axio [SESSION] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
+Usage: axio [SESSION] [--model ID] | axio ask [OPTIONS] [PROMPT] | axio [--help | --version]
 
 With no arguments, when stdin and stdout are both terminals, axio opens
 an interactive session: type a prompt and press Enter. It asks before
 changing files or running commands. Esc stops a command, Ctrl+C stops
-the turn, and Ctrl+D or Ctrl+C twice exits. /resume lists this folder's
-other sessions to continue one. /branch goes back to before an earlier
-prompt to revise it. /compact, with an optional note on what to keep,
-summarises older work, and a turn near a known model's context limit
-does so on its own first. /reasoning shows the model's reasoning levels
-and the one in effect, and /reasoning LEVEL changes it from the next
-request. Otherwise it shows this help.
+the turn, and Ctrl+D or Ctrl+C twice exits. --model ID chooses the
+model for the session, as axio ask's flag does. Otherwise it shows this
+help.
+
+A draft that starts with / and a command name runs the command and is
+never sent to the model; / alone lists them, and the list filters as
+you type. /help lists the commands. /model opens a picker of known
+models with their context windows, prices and reasoning levels, and
+/model ID chooses one; the choice applies from the next request, for
+the session only, unless Ctrl+S in the picker also saves it as your
+default. /new starts a new session and keeps the current one to resume.
+/resume lists this folder's other sessions to continue one. /branch
+goes back to before an earlier prompt to revise it. /compact, with an
+optional note on what to keep, summarises older work, and a turn near a
+known model's context limit does so on its own first. /reasoning shows
+the model's reasoning levels and the one in effect, and /reasoning
+LEVEL changes it from the next request. /permissions lists the approval
+rules that apply.
 
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
@@ -90,10 +101,12 @@ fn main() -> ExitCode {
     if first.as_ref().is_some_and(|flag| {
         flag.to_str()
             .and_then(|flag| flag.split('=').next())
-            .is_some_and(|flag| ["--continue", "--session", "--new-session"].contains(&flag))
+            .is_some_and(|flag| {
+                ["--continue", "--session", "--new-session", "--model"].contains(&flag)
+            })
     }) {
-        let choice = match session::parse(first.into_iter().chain(args)) {
-            Ok(choice) => choice,
+        let (choice, model) = match session::parse(first.into_iter().chain(args)) {
+            Ok(parsed) => parsed,
             Err(message) => return report(2, &message).into(),
         };
         if !terminal {
@@ -104,11 +117,11 @@ fn main() -> ExitCode {
             )
             .into();
         }
-        return interactive::main(choice).into();
+        return interactive::main(choice, model).into();
     }
     let text = match (first, args.next()) {
         (None, None) if terminal => {
-            return interactive::main(session::Choice::New).into();
+            return interactive::main(session::Choice::New, None).into();
         }
         (None, None) => HELP,
         (Some(flag), None) if flag == "--help" || flag == "-h" => HELP,

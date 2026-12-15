@@ -132,6 +132,39 @@ reference documentation, so they cannot disagree. Every binding except
 Ctrl+C can be changed in the user configuration. A conflicting binding
 is reported with its line number, and the default stays.
 
+A draft whose first word is `/` and a name is a command: it runs in
+Axio and never reaches the model. An unknown command stays in the
+editor, nothing is sent, and the closest known command is named. A first
+word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
+While a draft is `/` and the start of a name, a menu lists the matching
+commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
+The built-in commands are:
+
+| Command | Does | While Axio works |
+| --- | --- | --- |
+| `/help` | Lists the commands | Runs |
+| `/model [ID]` | Opens the model picker, or chooses the model `ID` names | Waits |
+| `/new` | Starts a new session; the current one stays resumable | Waits |
+| `/compact [NOTE]` | Summarises older work, keeping what the note asks | Waits |
+| `/reasoning [LEVEL]` | Shows or changes the reasoning level | Waits |
+| `/resume` | Continues another session from this folder | Waits |
+| `/branch` | Goes back to before an earlier prompt | Waits |
+| `/permissions` | Lists the approval rules that apply | Runs |
+
+A command that waits stays in the editor with the reason, to send again
+when the turn ends.
+
+**Choosing a model.** `/model` opens a picker of the models the model
+registry lists for the built-in providers and those your endpoints
+list, each with its context window, prices and reasoning levels where
+they are known, and `local` or the key variable it still needs. Typing
+filters it. Enter uses the model from the next request for this session
+only; Ctrl+S also saves it as the default in your user settings. A
+model whose key is missing, or that cannot be used, changes nothing and
+says why. `/model ID` takes an exact id, `provider:id`, or a part of an
+id that only one model has. Choosing sends nothing, and the conversation
+carries on with the new model. Axio never asks for a key here.
+
 ## Showing work
 
 **Activity rows.** Each step is one plain sentence: present tense while

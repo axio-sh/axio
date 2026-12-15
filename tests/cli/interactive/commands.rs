@@ -1,0 +1,305 @@
+//! Slash commands: the `/` menu, `/help`, unknown commands that stay
+//! local, `/model` and its picker, saving the default model, `/new` and
+//! `--model`. Nothing typed as a command reaches the model.
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::super::Workspace;
+use super::{
+    DEV_KEY, ENDPOINT, KEY, MODELS, Reply, Server, Session, TEXT, fixture, request_parts,
+    shows_wrapped,
+};
+
+/// The menu's hint, shown only while it is open.
+const MENU_HINT: &str = "Enter runs";
+
+/// The ids of the session logs in the workspace, sorted.
+fn logs(workspace: &Workspace) -> Vec<String> {
+    let dir = workspace.data().join("sessions");
+    let mut ids: Vec<String> = fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "jsonl")
+                })
+                .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// The prompts a session log records, in order.
+fn prompts(workspace: &Workspace, id: &str) -> Vec<String> {
+    workspace
+        .get(&format!("data/sessions/{id}.jsonl"))
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["kind"] == "prompt")
+        .map(|record| record["body"]["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn slash_opens_a_menu_that_filters_completes_and_runs_the_choice() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.send(b"/");
+    session.shows(MENU_HINT);
+    for summary in ["List the commands", "List the approval rules that apply"] {
+        session.shows(summary);
+    }
+    // Typing filters the list.
+    session.send(b"re");
+    session.until("the filtered menu", |contents| {
+        contents.contains("/reasoning")
+            && contents.contains("/resume")
+            && !contents.contains("List the commands")
+    });
+    // Enter runs the highlighted command, the first that matches.
+    session.send(b"\r");
+    session.shows("Reasoning: none. The script has no model.");
+    session.until("the menu to close", |contents| {
+        !contents.contains(MENU_HINT)
+    });
+    // Tab completes the name; Enter then runs it.
+    session.send(b"/he\t");
+    session.shows("› /help");
+    session.send(b"\r");
+    session.shows("/model [ID]");
+    session.shows("Start a new session; the current one stays resumable");
+    // Esc hides the menu and keeps the draft.
+    session.send(b"/");
+    session.shows(MENU_HINT);
+    session.send(b"\x1b");
+    session.until("the menu to hide", |contents| !contents.contains(MENU_HINT));
+    session.shows("› /");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(
+        !workspace.data().join("sessions").exists(),
+        "a command starts no session"
+    );
+}
+
+#[test]
+fn unknown_commands_stay_local_and_name_the_closest() {
+    let workspace = Workspace::new();
+    let server = Server::start(Vec::new());
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.send(b"/hlep\r");
+    shows_wrapped(
+        &mut session,
+        "Unknown command /hlep, so nothing was sent. Did you mean /help?",
+    );
+    // The draft stays to correct.
+    session.shows("› /hlep");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"/branch now\r");
+    shows_wrapped(&mut session, "/branch takes nothing after it");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty(), "nothing reached the model");
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
+fn the_model_picker_changes_the_next_request_and_keeps_the_conversation() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT), Reply::stream(TEXT)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "fixture-model");
+    server.closed();
+
+    session.send(b"/model\r");
+    session.shows("Choose a model");
+    // The rows say what the registry knows: window, prices and keys.
+    session.shows("openai:small-window-model");
+    session.shows("8K window · $2 in, $8 out per 1M tokens");
+    session.shows("needs ANTHROPIC_API_KEY");
+    session.send(b"small");
+    session.until("the filtered picker", |contents| {
+        !contents.contains("openai:unpriced-model")
+    });
+    session.send(b"\r");
+    shows_wrapped(
+        &mut session,
+        "Model: openai:small-window-model from the next request, for this session only. \
+         Nothing was sent.",
+    );
+    session.send(b"Again\r");
+    session.until("the second answer", |contents| {
+        contents.matches("Hello, world.").count() == 2
+    });
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "small-window-model");
+    // The conversation goes on: the earlier prompt is in the request.
+    assert!(body["input"].to_string().contains("Say hello"), "{body}");
+    server.closed();
+
+    // A part that matches several models is refused, naming them.
+    session.send(b"/model fixture\r");
+    shows_wrapped(&mut session, "fixture matches 2 models");
+    session.shows("› /model fixture");
+    session.type_until(b"\x03", "Ask Axio");
+    // A provider without its key is refused, and the model stays.
+    session.send(b"/model anthropic:fixture-model\r");
+    shows_wrapped(
+        &mut session,
+        "ANTHROPIC_API_KEY is not set to a usable API key. The model stays \
+         openai:small-window-model.",
+    );
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+    assert!(
+        !workspace.data().join("user-settings.json").exists(),
+        "a session choice saves nothing"
+    );
+}
+
+#[test]
+fn ctrl_s_saves_the_default_model_and_keeps_every_other_setting() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        "{\n  \"permissions\": {\"deny\": [\"shell:rm *\"]},\n  \"compaction\": {\"thresholds\": {\"fixture-model\": 1500}}\n}\n",
+    );
+    let server = Server::start(Vec::new());
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.send(b"/model\r");
+    session.shows("Choose a model");
+    session.send(b"small\x13");
+    shows_wrapped(
+        &mut session,
+        "Model: openai:small-window-model from the next request. Saved it as your default model \
+         in",
+    );
+    // The variable the test sets outranks the saved default.
+    shows_wrapped(
+        &mut session,
+        "AXIO_MODEL is set, so it still chooses the model",
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let saved: Value = serde_json::from_str(&workspace.get("data/user-settings.json")).unwrap();
+    assert_eq!(
+        saved,
+        json!({
+            "permissions": {"deny": ["shell:rm *"]},
+            "compaction": {"thresholds": {"fixture-model": 1500}},
+            "model": "openai:small-window-model"
+        })
+    );
+
+    // A settings file that does not parse is never overwritten.
+    workspace.put("data/user-settings.json", "{\"model\": ");
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.send(b"/model\r");
+    session.shows("Choose a model");
+    session.send(b"small\x13");
+    shows_wrapped(&mut session, "Could not save the default model");
+    shows_wrapped(&mut session, "The choice holds for this session only.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("data/user-settings.json"), "{\"model\": ");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn new_starts_a_fresh_session_and_the_previous_one_stays_resumable() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.send(b"/new\r");
+    session.shows("This session is new already.");
+    session.type_until(b"Say hello\r", "Hello from the script.");
+    session.idle();
+    let [first] = &logs(&workspace)[..] else {
+        panic!("one session log");
+    };
+    session.send(b"/new\r");
+    shows_wrapped(
+        &mut session,
+        &format!(
+            "Started a new session. Continue the previous one with /resume or axio --session {first}."
+        ),
+    );
+    session.send(b"Hi again\r");
+    session.until("the second answer", |contents| {
+        contents.matches("Hello from the script.").count() == 2
+    });
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let ids = logs(&workspace);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let second = ids.iter().find(|id| *id != first).unwrap();
+    assert_eq!(prompts(&workspace, first), ["Say hello"]);
+    assert_eq!(prompts(&workspace, second), ["Hi again"]);
+    session.shows(&format!(
+        "Resume this session with: axio --session {second}"
+    ));
+}
+
+#[test]
+fn the_model_flag_chooses_the_interactive_model() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models.json");
+    let vars = [
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &["--model", "small-window-model"], &vars);
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "small-window-model");
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn without_a_model_configured_one_can_be_chosen_in_the_session() {
+    let workspace = Workspace::new();
+    let server = Server::start(vec![Reply::stream(TEXT)]);
+    let url = server.url();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models.json");
+    let vars = [
+        (DEV_KEY, KEY),
+        (ENDPOINT, url.as_str()),
+        (MODELS, models.to_str().unwrap()),
+    ];
+    let mut session = Session::launch(&workspace, None, &[], &vars);
+    shows_wrapped(&mut session, "or choose one now with /model");
+    session.send(b"/model small-window\r");
+    shows_wrapped(
+        &mut session,
+        "Model: openai:small-window-model from the next request, for this session only.",
+    );
+    session.type_until(b"Say hello\r", "Hello, world.");
+    session.idle();
+    let (_, body) = request_parts(&server.request());
+    assert_eq!(body["model"], "small-window-model");
+    server.closed();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+}

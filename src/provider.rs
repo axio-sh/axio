@@ -193,14 +193,23 @@ fn pick(settings: &Settings) -> Result<Provider, String> {
     })
 }
 
-/// The registry entry for `id` of a built-in provider. The registry is
-/// the bundled catalogue unless [`MODELS_VARIABLE`] names another, which
-/// must be one this version can read.
+/// The registry entry for `id` of a built-in provider.
 fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
-    let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
+    if !is_set(MODELS_VARIABLE) {
         let catalogue = models::bundled()
             .map_err(|error| format!("The bundled model catalogue is invalid: {error}."))?;
         return Ok(catalogue.find(provider, id).cloned());
+    }
+    Ok(catalogue()?.find(provider, id).cloned())
+}
+
+/// The model registry: the bundled catalogue unless [`MODELS_VARIABLE`]
+/// names another, which must be one this version can read.
+pub(crate) fn catalogue() -> Result<Catalogue, String> {
+    let Some(path) = std::env::var_os(MODELS_VARIABLE).filter(|path| !path.is_empty()) else {
+        return models::bundled()
+            .cloned()
+            .map_err(|error| format!("The bundled model catalogue is invalid: {error}."));
     };
     let invalid =
         |problem: String| format!("{MODELS_VARIABLE} must name a model catalogue, but {problem}.");
@@ -213,8 +222,34 @@ fn lookup(provider: &str, id: &str) -> Result<Option<Model>, String> {
     if text.len() as u64 > CATALOGUE_LIMIT {
         return Err(invalid("it is over 1 MiB".into()));
     }
-    let catalogue = Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))?;
-    Ok(catalogue.find(provider, id).cloned())
+    Catalogue::parse(&text).map_err(|error| invalid(error.to_string()))
+}
+
+/// The variable a built-in provider's key would come from, when it is
+/// unset. Only whether it is set is read, never its value.
+pub(crate) fn missing_key(provider: &str) -> Option<&'static str> {
+    let (variable, endpoint) = match provider {
+        PROVIDER_OPENAI => (KEY_VARIABLE, ENDPOINT_VARIABLE),
+        PROVIDER_ANTHROPIC => (anthropic::KEY_VARIABLE, ANTHROPIC_ENDPOINT_VARIABLE),
+        _ => return None,
+    };
+    let variable = if is_set(endpoint) {
+        DEV_KEY_VARIABLE
+    } else {
+        variable
+    };
+    (!is_set(variable)).then_some(variable)
+}
+
+/// Whether the environment variable `name` is set and not empty.
+pub(crate) fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+/// Whether the development script answers every request, whatever the
+/// model.
+pub(crate) fn scripted() -> bool {
+    is_set(script::VARIABLE)
 }
 
 const CATALOGUE_LIMIT: u64 = 1 << 20;
@@ -360,6 +395,12 @@ impl Provider {
             Provider::Messages { .. } => PROVIDER_ANTHROPIC,
             Provider::Chat { endpoint, .. } => endpoint,
         }
+    }
+
+    /// The model as the model setting names it: `openai:ID`,
+    /// `anthropic:ID` or `NAME:ID` for an endpoint. `None` for the script.
+    pub(crate) fn spec(&self) -> Option<String> {
+        Some(format!("{}:{}", self.name(), self.model()?))
     }
 
     pub(crate) fn model(&self) -> Option<&str> {

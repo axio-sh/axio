@@ -18,7 +18,9 @@
 //! | Idle with an empty draft | Nothing | Warn; a second press within 2 s exits |
 //!
 //! A second Esc within a second of stopping a tool stops the turn. Ctrl+D
-//! exits when the draft is empty, and Ctrl+Z suspends.
+//! exits when the draft is empty, and Ctrl+Z suspends. While the host
+//! shows a menu beside the draft ([`Control::set_menu`]), Up, Down, Tab,
+//! Enter and Esc are the menu's, after any picker or prompt.
 //!
 //! A prompt, such as an approval, cannot be answered by stray input: a
 //! paste always goes to the draft, and so does every key in the 300 ms
@@ -81,6 +83,8 @@ pub enum Command {
     ClosePicker,
     /// A key for the open picker.
     PickerKey(Key),
+    /// Up, Down, Tab, Enter or Esc for the menu open beside the draft.
+    MenuKey(Key),
     /// The prompt closed, declined.
     Decline,
     /// A key for the open prompt, typed after its guard window.
@@ -120,6 +124,9 @@ pub struct Control {
     typed: Option<Instant>,
     /// Whether keys typed around the open prompt went to the draft.
     guarded: bool,
+    /// Whether the host shows a menu beside the draft, such as commands
+    /// for a draft that starts with `/`.
+    menu: bool,
 }
 
 impl Control {
@@ -158,6 +165,13 @@ impl Control {
         self.guarded = self
             .typed
             .is_some_and(|typed| now.saturating_duration_since(typed) < GUARD);
+    }
+
+    /// Says whether the host shows a menu beside the draft. While it does,
+    /// Up, Down, Tab, Enter and Esc are the menu's; every other key still
+    /// edits the draft.
+    pub fn set_menu(&mut self, open: bool) {
+        self.menu = open;
     }
 
     /// Closes the picker or prompt, as when the host has its answer.
@@ -222,6 +236,17 @@ impl Control {
                 return;
             }
             Layer::None => {}
+        }
+        let menu_keys = [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::Escape,
+        ];
+        if self.menu && key.mods.is_empty() && menu_keys.contains(&key.code) {
+            out.push(Command::MenuKey(key));
+            return;
         }
 
         if key == CTRL_C {
