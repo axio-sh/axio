@@ -2089,6 +2089,30 @@ class PastFixes(StandIn):
         self.assertEqual(summary["counted_tokens"], 950 + REQUEST + 1150)
         self.assert_cleaned()
 
+    def test_a_fix_that_does_not_pass_keeps_its_transcript_beside_the_record(self):
+        self.write_table(self.entry(token_allowance=900),
+                         self.entry(name="same-day-again", pull_request=8))
+        spent = [STARTED, usage(1, None, tokens=(400, 20)), {"sleep": 0.05},
+                 usage(2, None, tokens=(500, 30)), {"sleep": 30}, result()]
+        code, out, err = self.past(usage=[windows()] * 3,
+                                   runs=[{"steps": spent}, {"steps": FIX_STEPS}])
+        self.assertEqual(code, 1, out + err)
+        first, second, _ = self.runs()
+        kept = Path(first["transcript"])
+        self.assertEqual(kept.parent, self.record.parent / "live-transcripts")
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(kept.parent.stat().st_mode & 0o777, 0o700)
+        events = [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([event["type"] for event in events],
+                         ["turn.started", "step.usage", "step.usage"])
+        self.assertIn(f"same-day (#7): stopped once", out)
+        self.assertIn(f"Kept its transcript in {kept}.", out)
+        self.assert_no_key(out, err, kept.read_text(encoding="utf-8"))
+        # A fix that passes keeps nothing.
+        self.assertNotIn("transcript", second)
+        self.assertEqual(list(kept.parent.iterdir()), [kept])
+        self.assert_cleaned()
+
     def test_the_time_limit_stops_a_past_fix(self):
         with mock.patch.object(live, "PAST_TIMEOUT", 0.3):
             code, out, err = self.past(steps=[STARTED, {"sleep": 30}, result()])
