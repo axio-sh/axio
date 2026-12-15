@@ -37,6 +37,7 @@ evidence behind them.
 | 22 | [Documentation-only pull requests](#22--documentation-only-pull-requests) | Decided. [Decision 24](#24--equivalent-runs-on-main) lets pushes to `main` reuse full platform evidence | Documentation pull requests |
 | 23 | [Resume timing schedule](#23--resume-timing-schedule) | Decided | Faster pushes to `main` |
 | 24 | [Equivalent runs on main](#24--equivalent-runs-on-main) | Decided | Faster pushes to `main` |
+| 25 | [Content search backend](#25--content-search-backend) | Decided | Content search (TOOL-012) |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -69,7 +70,8 @@ budget is raised and the ledger says why.
 **Still needs approval.** Any crate outside this set.
 [Decision 17](#17--terminal-text-tables-and-test-emulator) adds the
 Unicode tables for `axio-term` and a terminal emulator for its tests.
-Every addition is recorded in the size ledger.
+[Decision 25](#25--content-search-backend) adds `regex-lite` for content
+search. Every addition is recorded in the size ledger.
 
 ## 2 · First provider and live testing
 
@@ -366,6 +368,7 @@ Recorded 14 December 2026.
 
 - **Full platform evidence.** Only a run of this repository's `ci.yml` counts, and only when its three `check (…)` jobs ran in full, each on its own platform's standard GitHub-hosted runner, and passed every step. It holds for the one tree those jobs checked out, on the runner images and pinned Rust release they recorded. Documentation-only checks, approval-label rejudgements, runs that reused evidence, failed runs and runners that were never acquired never count.
 - **Checked independently.** Job and step results come from the Actions API, each runner image version from the header its runner writes to the job log, and each tree from the commit GitHub reports. The `gate-<os>` record supplies the tree, image and toolchain, and each fact is checked against those sources.
+- **Re-run jobs.** Re-running failed jobs starts a new attempt that lists each job that passed before again, under a new job id but with the runner, start and end of the run it carries over. A `gate-<os>` record saved in an earlier attempt counts only when that attempt lists one job of the same name that passed, on the same runner with the same start and end as the job the latest attempt lists. A record from an attempt after the job's, a job run again on another runner, or any other difference runs full CI. Pull request #54's run re-ran only macOS after two runner shortages, so its Linux and Windows records come from attempt 1 and count.
 - **Same tree.** A push reuses the last full run of the pull request that merged as its commit, or a full run of an earlier commit on `main` whose tree is byte-identical. A push that changes anything under `.github/` never reuses, since the evidence came from the workflow it changes.
 - **Documentation on top of a verified commit.** A push whose changes since the nearest earlier commit on `main` with full platform evidence are all documentation, by [decision 22](#22--documentation-only-pull-requests)'s rules, reuses that commit's evidence. A documentation-only merge such as #55's no longer builds in full when the commit beneath it has full evidence. #55's own merge would still have, because the run of the commit beneath it was cancelled and that commit changed `.github/`. The run says it adds documentation to a fully verified commit and never counts as evidence for its own tree, so a later push compares with that commit, never with a commit that reused evidence. The search looks back at most 10 commits. One constant in `evidence.py` switches this rule off, so documentation-only merges build in full again.
 - **Same image.** Each `check (…)` job still starts on its own platform and compares its runner image with the recorded one. On a match it builds and tests nothing, and Linux still checks privacy and the CI scripts. Otherwise it runs in full. Only a job on that platform can see the image it would build with, so the macOS job still waits for a runner, but holds it for well under a minute.
@@ -375,3 +378,17 @@ Recorded 14 December 2026.
 - **Nothing else changes.** Pull requests, the required checks, every correctness gate, the owner-only approval labels, cancellation of superseded runs, read-only permissions, pinned actions and disabled caching stay as they are. CI uses only standard GitHub-hosted runners.
 
 **Changes.** [Verification](../CONTRIBUTING.md#verification) and [How these are measured](performance.md#how-these-are-measured) describe the rules, and [OPS-001](capabilities/operations.md#ops-001--cross-platform-ci) records them.
+
+## 25 · Content search backend
+
+Recorded 15 December 2026.
+
+**Decision.** Content search ([TOOL-012](capabilities/tools.md#tool-012--search-file-contents)) runs on Axio's own file walker, the one `find_files` uses, with `regex-lite` 0.1 as its regular expression engine. `regex-lite` is the only runtime crate it adds.
+
+- **Why.** The size budget is part of what Axio is. Most searches look for a literal identifier, which the standard library finds without a regular expression engine. The walker, with its ignore rules, limits and cancellation, already exists.
+- **Literal text first.** Literal text, and a regular expression made only of literal characters, is found with the standard library's substring search and never compiled. Another regular expression gives `regex-lite` only the lines that hold text every match must contain, when the pattern shows such text plainly.
+- **Rejected: the `ignore`, `grep-searcher` and `grep-regex` crates.** They would add about 1.13 MB and about 15 crates.
+- **Rejected: bundling `rg` or starting it.** TOOL-011 and TOOL-012 require a search that starts no child process, and [TOOL-013](capabilities/tools.md#tool-013--automatic-search-binary-provisioning) rules out fetching executables.
+- **Way out.** Switch to the `ignore` and `grep` crates if a search over 100,000 files misses its budget, or if closing gaps between the walker's ignore rules and Git's proves costly.
+
+**Changes.** [Decision 1](#1--foundation-dependencies-and-size-budget) points here for `regex-lite`. The regular expression syntax has no Unicode classes or case folding beyond ASCII, which the tool's description tells the model. The pull request that adds the tool records `regex-lite`'s size in the ledger.

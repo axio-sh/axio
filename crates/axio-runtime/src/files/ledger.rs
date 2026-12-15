@@ -209,7 +209,7 @@ pub fn check_protected(shown: &str, path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn is_protected(name: &OsStr) -> bool {
+pub(super) fn is_protected(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     PROTECTED
         .iter()

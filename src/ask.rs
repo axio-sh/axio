@@ -8,7 +8,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 
-use axio_core::permission::{Action, Decision, Rules, Syntax, Target, Verdict};
+use axio_core::permission::{Action, Decision, Rule, Rules, Syntax, Target, Verdict};
 use axio_core::{
     Batch, Event, History, Item, Measure, Prompt, STEP_LIMIT, Status, Stop, StopToken, Turn,
 };
@@ -20,10 +20,12 @@ use axio_runtime::settings::{self, Entry, Layer};
 use axio_runtime::shell::{self, Shell};
 use axio_runtime::usage::{self, Spent, Totals};
 use axio_runtime::{Cancel, Config, Runtime};
+use axio_term::Sanitizer;
 use serde_json::{Value, json};
 
 use crate::compaction::{Automatic, Progress};
 use crate::provider::{self, Provider};
+use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
@@ -97,6 +99,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     continue;
                 }
                 "--model" => None,
+                "--reasoning" => {
+                    let value = match inline {
+                        Some(value) => value,
+                        None => match args.next().map(OsString::into_string) {
+                            Some(Ok(value)) => value,
+                            Some(Err(_)) => return Err("Expected UTF-8 arguments.".into()),
+                            None => return Err("--reasoning needs a level, such as high.".into()),
+                        },
+                    };
+                    // The value is not repeated, in case it was meant as the
+                    // prompt.
+                    let level = reasoning::parse(&value).ok_or_else(|| {
+                        format!(
+                            "Invalid --reasoning: a level is one of {}.",
+                            reasoning::choices()
+                        )
+                    })?;
+                    options.flags.push(Entry::reasoning(level, Layer::Flag));
+                    continue;
+                }
                 "--allow" => Some(Decision::Allow),
                 "--ask" => Some(Decision::Ask),
                 "--deny" => Some(Decision::Deny),
@@ -178,6 +200,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(provider) => provider,
         Err(message) => return report(2, &message),
     };
+    if let Some(notice) = View::of(&provider).notice() {
+        stdio::diagnostic(&notice);
+    }
     let store = match Store::locate() {
         Ok(store) => store,
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -215,14 +240,20 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(prompt) => prompt,
         Err((code, message)) => return abandon(turn, code, message),
     };
-    let (mut session, branch, spent) = match found {
+    let runtime = match Runtime::start(Config::default()) {
+        Ok(runtime) => runtime,
+        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
+    };
+    let shell = Shell::new(files.root(), provider::environment(&applied));
+    let (mut session, branch, spent, environment) = match found {
         Found::Existing { store, id } => match session::open(&store, &id) {
             Ok(session::Opened {
                 writer: Ok(writer),
                 branch,
                 spent,
+                environment,
                 ..
-            }) => (writer, branch, spent),
+            }) => (writer, branch, spent, environment),
             Ok(session::Opened {
                 writer: Err(reason),
                 ..
@@ -230,12 +261,22 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
             Err(message) => return abandon(turn, 1, &message),
         },
         Found::New(id) => {
-            let created = match id {
-                Some(id) => store.create_named(&id, &workspace),
-                None => store.create(&workspace),
-            };
-            match created {
-                Ok(session) => (session, Default::default(), Totals::default()),
+            // Gathered once, as the session starts, and recorded with it.
+            let environment = context::environment(
+                files.root(),
+                trusted,
+                true,
+                &runtime,
+                &provider,
+                shell.interpreter(),
+            );
+            match store.create_with_environment(id.as_deref(), &workspace, &environment) {
+                Ok(session) => (
+                    session,
+                    Default::default(),
+                    Totals::default(),
+                    Some(environment),
+                ),
                 Err(error) => {
                     return abandon(turn, 1, &format!("Could not start a session: {error}."));
                 }
@@ -269,27 +310,26 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     {
         return abandon(turn, 1, &format!("Could not record the session: {error}."));
     }
-    let seq = match session.prompt(&prompt) {
+    let mut latest = branch.reasoning;
+    let recorded = reasoning::record(&provider, &mut session, &mut latest)
+        .and_then(|()| session.prompt(&prompt));
+    let seq = match recorded {
         Ok(seq) => seq,
         Err(error) => {
             return abandon(turn, 1, &format!("Could not record the session: {error}."));
         }
     };
-    let runtime = match Runtime::start(Config::default()) {
-        Ok(runtime) => runtime,
-        Err(_) => return abandon(turn, 1, "Could not start the I/O thread."),
-    };
     let run = Run {
-        threshold: provider.threshold(&applied),
+        threshold: provider.threshold(provider.threshold_setting(&applied)),
         seq,
         rules: Rules::new(applied.rules()),
-        shell: Shell::new(files.root(), provider::environment(&applied)),
+        shell,
         files,
         runtime,
         provider: provider.session(session.id()),
         history: branch.history,
     };
-    let instructions = context::instructions(&found);
+    let instructions = context::instructions(&found, environment.as_deref());
     let output = Output {
         json: options.json,
         listed,
@@ -377,6 +417,8 @@ impl Run {
                 held: Vec::new(),
                 broken: false,
                 last: None,
+                terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
+                safe: String::new(),
             },
             session,
             session_error: None,
@@ -497,8 +539,7 @@ impl Run {
                 &self.provider,
             );
             let mut bytes = std::mem::take(&mut host.out.held);
-            bytes.extend_from_slice(result.to_string().as_bytes());
-            bytes.push(b'\n');
+            bytes.extend_from_slice(&json::line(&result));
             match stdio::finish(&bytes, FINISH_LIMIT) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
@@ -578,14 +619,23 @@ fn answer(
         if name == shell::NAME {
             shell.answer(runtime, batch, index, scope)?;
         } else {
-            let result = match files.call(&name, call.arguments) {
+            // A search stops early when the turn is interrupted.
+            let cancel = Cancel::new();
+            let registration = batch.stop_token().register({
+                let cancel = cancel.clone();
+                move || cancel.cancel()
+            })?;
+            let result = match files.call(&name, call.arguments, &cancel, rules) {
                 Some(Ok(done)) => {
-                    host.borrow_mut().session.seen(&call_id, &done.seen);
+                    if let Some(seen) = &done.seen {
+                        host.borrow_mut().session.seen(&call_id, seen);
+                    }
                     Ok(done.output)
                 }
                 Some(Err(failure)) => Err(failure.to_string()),
                 None => Err(format!("{name} is not a file tool.")),
             };
+            drop(registration);
             batch.report(index, result)?;
         }
     }
@@ -604,12 +654,13 @@ pub(crate) fn gate(
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
     let verdict = match name {
         shell::NAME => match text("command") {
-            Some(line) => rules.check(
+            Some(line) => rules.check_with(
                 name,
                 Action::Command {
                     line,
                     syntax: SYNTAX,
                 },
+                &|folder| inside(files.root(), folder),
             ),
             None => rules.check(name, Action::Other),
         },
@@ -618,8 +669,11 @@ pub(crate) fn gate(
                 return Ok(rules.check(name, Action::Other));
             };
             let resolved = files.locate(path).map_err(|failure| failure.to_string())?;
-            let absolute = slashes(&resolved);
-            let relative = resolved.strip_prefix(files.root()).ok().map(slashes);
+            let absolute = files::rule_path(&resolved);
+            let relative = resolved
+                .strip_prefix(files.root())
+                .ok()
+                .map(files::rule_path);
             let target = Target {
                 absolute: &absolute,
                 relative: relative.as_deref(),
@@ -630,19 +684,65 @@ pub(crate) fn gate(
                 rules.check(name, Action::Change(target))
             }
         }
+        // A search reads names, or lines, below one folder or of one file,
+        // so rules judge it as a read of that path; no path searches the
+        // working directory.
+        files::FIND | files::SEARCH => {
+            let path = text("path").unwrap_or("");
+            let folder = match name {
+                files::FIND => files.folder(path),
+                _ => files.searched(path),
+            }
+            .map_err(|failure| failure.to_string())?;
+            let absolute = files::rule_path(&folder);
+            let relative = folder.strip_prefix(files.root()).ok().map(files::rule_path);
+            rules.check(
+                name,
+                Action::Read(Target {
+                    absolute: &absolute,
+                    relative: relative.as_deref(),
+                }),
+            )
+        }
         _ => rules.check(name, Action::Other),
     };
     Ok(verdict)
 }
 
-/// A path as rules see it: `/` between folders and no Windows verbatim
-/// prefix.
-fn slashes(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    match text.strip_prefix("//?/") {
-        Some(rest) => rest.to_owned(),
-        None => text,
+/// The exact rules that would let a shell call run without asking, as
+/// [`Rules::exact_rules`] finds them, or `None` for any other call.
+pub(crate) fn exact_rules(
+    rules: &Rules,
+    files: &Files,
+    name: &str,
+    arguments: &str,
+) -> Option<Vec<Rule>> {
+    if name != shell::NAME {
+        return None;
     }
+    let arguments: Value = serde_json::from_str(arguments).ok()?;
+    let line = arguments.get("command")?.as_str()?;
+    let action = Action::Command {
+        line,
+        syntax: SYNTAX,
+    };
+    rules.exact_rules(name, action, &|folder| inside(files.root(), folder))
+}
+
+/// Whether a `cd` to `folder` at the start of a command line stays inside
+/// `root`, the canonical workspace where every command starts: the folder
+/// exists and, through any links, is `root` or inside it. A relative
+/// folder that the shell would look for in `CDPATH` first, which commands
+/// inherit, does not count. The answer can go stale if the file system
+/// changes before the command runs.
+fn inside(root: &Path, folder: &str) -> bool {
+    let searched = !Path::new(folder).is_absolute()
+        && folder != "."
+        && !folder.starts_with("./")
+        && std::env::var_os("CDPATH").is_some_and(|path| !path.is_empty());
+    !searched
+        && std::fs::canonicalize(root.join(folder))
+            .is_ok_and(|resolved| resolved.is_dir() && resolved.starts_with(root))
 }
 
 impl Host<'_> {
@@ -770,7 +870,11 @@ impl Host<'_> {
                     kind: axio_core::Kind::Message,
                     delta,
                     ..
-                } => self.out.write(delta.as_bytes()),
+                } => self.out.text(delta),
+                Event::ItemCompleted {
+                    item: Item::Message { .. },
+                    ..
+                } => self.out.end_text(),
                 _ => Ok(()),
             }
         };
@@ -870,6 +974,7 @@ impl Host<'_> {
             "session": self.session.id(),
             "provider": provider.name(),
             "model": provider.model(),
+            "reasoning": View::of(provider).json(),
             "usage": json::usage(self.turn.usage),
             "cost": json::cost(self.turn.cost()),
             "session_usage": json::usage(self.spent.usage),
@@ -887,13 +992,46 @@ struct Out<'t> {
     held: Vec<u8>,
     broken: bool,
     last: Option<u8>,
+    /// Set when the answer goes to a terminal, which must not receive the
+    /// model's escape sequences and controls. Redirected output keeps the
+    /// model's bytes, so `axio ask … > answer.md` saves what it wrote.
+    terminal: Option<Sanitizer>,
+    /// The safe form of the latest delta, kept for the next.
+    safe: String,
 }
 
 impl Out<'_> {
     fn line(&mut self, value: &Value) -> io::Result<()> {
-        let mut bytes = value.to_string().into_bytes();
-        bytes.push(b'\n');
-        self.write(&bytes)
+        self.write(&json::line(value))
+    }
+
+    /// Writes answer text, made safe first for a terminal even when a
+    /// sequence is split across deltas.
+    fn text(&mut self, delta: &str) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return self.write(delta.as_bytes());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        sanitizer.push(delta, &mut safe);
+        self.write_safe(safe)
+    }
+
+    /// Ends a message's text. On a terminal, a sequence it left open goes
+    /// no further and the next message starts afresh.
+    fn end_text(&mut self) -> io::Result<()> {
+        let Some(sanitizer) = &mut self.terminal else {
+            return Ok(());
+        };
+        let mut safe = std::mem::take(&mut self.safe);
+        std::mem::take(sanitizer).finish(&mut safe);
+        self.write_safe(safe)
+    }
+
+    fn write_safe(&mut self, mut safe: String) -> io::Result<()> {
+        let written = self.write(safe.as_bytes());
+        safe.clear();
+        self.safe = safe;
+        written
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {

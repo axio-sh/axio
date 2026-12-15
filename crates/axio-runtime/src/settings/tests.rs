@@ -9,6 +9,7 @@ use super::trust::{Interrupt, Stop};
 use super::{Entry, File, Found, Layer, Recorded, Settings, Trust, rule};
 use crate::instructions::Limits;
 use crate::places::Places;
+use crate::reasoning::Level;
 
 /// A private folder removed on drop, with a canonical path. `home` is the
 /// home folder, `config` and `data` the user's folders and `home/work`
@@ -451,11 +452,60 @@ fn invalid_values_are_reported_and_the_layer_below_applies() {
 }
 
 #[test]
+fn a_project_may_choose_the_reasoning_level_once_trusted() {
+    let scratch = Scratch::new();
+    scratch.put("config/user-settings.json", r#"{"reasoning": "low"}"#);
+    scratch.put(
+        "home/work/.axio/project-settings.json",
+        r#"{"reasoning": "high"}"#,
+    );
+    let found = scratch.find();
+    assert!(found.notices().is_empty(), "{:?}", found.notices());
+    // The project's level waits for trust, as its model does.
+    let waiting: Vec<&str> = found.waiting().map(|entry| entry.key).collect();
+    assert_eq!(waiting, ["reasoning"]);
+    assert_eq!(
+        found.settings(false, Vec::new()).reasoning(),
+        Some(Level::Low)
+    );
+    assert_eq!(
+        found.settings(true, Vec::new()).reasoning(),
+        Some(Level::High)
+    );
+    // A flag wins over every file.
+    let flagged = found.settings(true, [Entry::reasoning(Some(Level::Off), Layer::Flag)]);
+    assert_eq!(flagged.reasoning(), Some(Level::Off));
+    // Or leave the level to the model, whatever the files chose.
+    let unset = found.settings(true, [Entry::reasoning(None, Layer::Flag)]);
+    assert_eq!(unset.reasoning(), None);
+    assert_eq!(Settings::default().reasoning(), None);
+}
+
+#[test]
+fn a_reasoning_level_is_one_of_the_scale() {
+    for value in [r#""extreme""#, r#""High""#, "3", "null"] {
+        let file = File::parse(
+            &format!(r#"{{"reasoning": {value}}}"#),
+            "user-settings.json",
+            Layer::User,
+        );
+        assert!(file.entries.is_empty(), "{value}");
+        assert_eq!(file.problems.len(), 1, "{value}: {:?}", file.problems);
+        assert!(
+            file.problems[0]
+                .contains("it is one of off, minimal, low, medium, high, xhigh and max"),
+            "{}",
+            file.problems[0]
+        );
+    }
+}
+
+#[test]
 fn rules_and_models_are_checked_the_same_way_everywhere() {
     assert!(rule(Decision::Allow, "shell:cargo test *").is_ok());
     assert_eq!(
         rule(Decision::Deny, "browser").unwrap_err(),
-        "the tool must be read_file, edit_file, write_file or shell"
+        "the tool must be read_file, edit_file, write_file, find_files, search_files or shell"
     );
     assert!(rule(Decision::Ask, "shell:").is_err());
     for (id, valid) in [
@@ -1067,6 +1117,42 @@ fn only_the_user_defines_endpoints_and_a_project_may_choose_among_them() {
     }
     let user = Settings::new([entry("endpoints", valid, Layer::User)]);
     assert!(matches!(user.endpoint("forged"), Some(Ok(_))));
+}
+
+#[test]
+fn an_endpoint_may_list_the_reasoning_levels_it_accepts() {
+    let file = File::parse(
+        r#"{"endpoints": {
+  "levels": {"base_url": "http://127.0.0.1:8080/v1", "models": ["coder"], "local": true,
+             "reasoning": ["high", "low", "medium", "low"]},
+  "none": {"base_url": "http://127.0.0.1:8081/v1", "models": ["coder"], "local": true,
+           "reasoning": []},
+  "plain": {"base_url": "http://127.0.0.1:8082/v1", "models": ["coder"], "local": true},
+  "wrong": {"base_url": "http://127.0.0.1:8083/v1", "models": ["coder"], "local": true,
+            "reasoning": ["loud"]}
+}}"#,
+        "user-settings.json",
+        Layer::User,
+    );
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert!(
+        file.problems[0].contains(
+            "reasoning is a list of the levels the endpoint accepts, from off, minimal, low, \
+             medium, high, xhigh and max"
+        ),
+        "{}",
+        file.problems[0]
+    );
+    let settings = Settings::new(file.entries);
+    let reasoning = |name| settings.endpoint(name).unwrap().unwrap().reasoning;
+    // In increasing order, each once.
+    assert_eq!(
+        reasoning("levels"),
+        Some(vec![Level::Low, Level::Medium, Level::High])
+    );
+    assert_eq!(reasoning("none"), Some(vec![]));
+    assert_eq!(reasoning("plain"), None);
+    assert!(settings.endpoint("wrong").unwrap().is_err());
 }
 
 #[test]

@@ -4,9 +4,12 @@
 
 use std::time::Duration;
 
-use axio_runtime::files::{self, Preview};
+use axio_runtime::files::walk::Stopped;
+use axio_runtime::files::{self, Found, Preview};
 use axio_runtime::shell;
 use serde_json::Value;
+
+use crate::context::grouped;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +24,10 @@ pub(super) struct Call {
     path: Option<String>,
     /// The `command` of a shell call.
     command: Option<String>,
+    /// The `pattern` of a search.
+    pattern: Option<String>,
+    /// Whether a search asked only for the number of matches.
+    count_only: bool,
 }
 
 impl Call {
@@ -33,6 +40,8 @@ impl Call {
             arguments: arguments.to_owned(),
             path: text("path"),
             command: text("command"),
+            pattern: text("pattern"),
+            count_only: parsed.get("count_only").and_then(Value::as_bool) == Some(true),
         }
     }
 
@@ -51,6 +60,17 @@ impl Call {
         command.lines().next().unwrap_or(command)
     }
 
+    /// What a search looks for and, unless it is the working directory,
+    /// where: `**/*.rs in src`.
+    fn search(&self) -> String {
+        let pattern = self.pattern.as_deref().unwrap_or("files");
+        let pattern = pattern.lines().next().unwrap_or(pattern);
+        match self.path.as_deref() {
+            None | Some("" | "." | "./") => pattern.to_owned(),
+            Some(path) => format!("{pattern} in {path}"),
+        }
+    }
+
     /// The whole command line, when it has more than one line.
     pub(super) fn command_lines(&self) -> Vec<&str> {
         match self.command.as_deref().map(str::trim) {
@@ -66,6 +86,8 @@ pub(super) fn action(call: &Call) -> String {
         files::READ => format!("read {}", call.path()),
         files::EDIT => format!("edit {}", call.path()),
         files::WRITE => format!("write {}", call.path()),
+        files::FIND => format!("search for {}", call.search()),
+        files::SEARCH => format!("search files for {}", call.search()),
         shell::NAME => format!("run {}", call.command()),
         name => format!("use {name}"),
     }
@@ -81,6 +103,8 @@ pub(super) fn proposal(call: &Call, preview: Option<&Preview>) -> String {
         }
         (files::WRITE, Some(preview)) => format!("Write {path} · {}", counts(preview)),
         (files::READ, _) => format!("Read {path}"),
+        (files::FIND, _) => format!("Search for {}", call.search()),
+        (files::SEARCH, _) => format!("Search files for {}", call.search()),
         (shell::NAME, _) => format!("Run {}", call.command()),
         _ => format!("Use {}", call.name),
     }
@@ -92,6 +116,8 @@ pub(super) fn running(call: &Call) -> String {
         files::READ => format!("Reading {}", call.path()),
         files::EDIT => format!("Editing {}", call.path()),
         files::WRITE => format!("Writing {}", call.path()),
+        files::FIND => format!("Searching for {}", call.search()),
+        files::SEARCH => format!("Searching files for {}", call.search()),
         shell::NAME => format!("Running {}", call.command()),
         name => format!("Using {name}"),
     }
@@ -110,6 +136,64 @@ pub(super) fn done(call: &Call, preview: Option<&Preview>) -> String {
         (files::WRITE, None) => format!("Wrote {path}"),
         (files::READ, _) => format!("Read {path}"),
         _ => format!("Used {}", call.name),
+    }
+}
+
+/// The row once a search ended: how many files, or for a content search
+/// lines, matched, how many the model was shown when that is fewer, and
+/// why it stopped early. `by_user` when the user stopped it.
+pub(super) fn searched(call: &Call, found: &Found, by_user: bool) -> String {
+    let files = counted(found.matched, "file", "files");
+    let search = call.search();
+    let (mut row, items) = match (call.name == files::SEARCH, found.lines) {
+        (false, _) => {
+            let row = match (call.count_only, found.matched) {
+                (true, _) => format!("Counted {files} matching {search}"),
+                (false, 0) => format!("Found no files matching {search}"),
+                (false, _) => format!("Found {files} matching {search}"),
+            };
+            (row, (!call.count_only).then_some(found.matched))
+        }
+        (true, None) => {
+            let row = match found.matched {
+                0 => format!("Found no files with lines matching {search}"),
+                _ => format!("Found {files} with lines matching {search}"),
+            };
+            (row, Some(found.matched))
+        }
+        (true, Some(count)) => {
+            let lines = counted(count, "line", "lines");
+            match (call.count_only, count) {
+                (true, _) => (
+                    format!("Counted {lines} in {files} matching {search}"),
+                    Some(found.matched),
+                ),
+                (false, 0) => (format!("Found no lines matching {search}"), Some(0)),
+                (false, _) => (
+                    format!("Found {lines} in {files} matching {search}"),
+                    Some(count),
+                ),
+            }
+        }
+    };
+    if items.is_some_and(|items| found.listed < items) {
+        row.push_str(&format!(" · listed {}", grouped(found.listed as u64)));
+    }
+    match found.stopped {
+        Some(Stopped::Cancelled) if by_user => row.push_str(" · stopped by you"),
+        Some(Stopped::Cancelled) => row.push_str(" · stopped"),
+        Some(Stopped::Entries) => row.push_str(" · stopped at the entry limit"),
+        Some(Stopped::Time) => row.push_str(" · stopped at the time limit"),
+        Some(Stopped::Visitor) | None => {}
+    }
+    row
+}
+
+/// "1 file" or "1,250 files".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{} {many}", grouped(count as u64)),
     }
 }
 

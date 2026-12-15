@@ -12,7 +12,7 @@ and the session records behind the model input are in
 | ID | Capability | Core | Stage | Status |
 | --- | --- | :---: | --- | --- |
 | CTX-001 | Compact built-in system prompt | ✓ | 04 | Partially implemented |
-| CTX-002 | Environment context | ✓ | 04 | Planned |
+| CTX-002 | Environment context | ✓ | 04 | Implemented |
 | CTX-003 | Point the model at Axio's documentation |  | 13 | Deferred |
 | CTX-004 | Replace or extend the system prompt |  | 08 | Planned |
 | CTX-005 | `AGENTS.md` instruction files | ✓ | 07 | Partially implemented |
@@ -82,7 +82,33 @@ and the session records behind the model input are in
      repository with 10,000 changed files.
   3. No environment variable value appears in the request.
 - **Verification.** Scripted provider fixture.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Context](../target-architecture.md#context)
+- **Stage.** 04 · **Status.** Implemented, in `axio ask` and the
+  interactive session alike. The section is gathered once when a session
+  is created, recorded in its header and sent unchanged as the last
+  section of the instructions, including after resume, automatic
+  compaction and `/compact`, which replace only the conversation. The
+  summary request has its own instructions, so the section never enters
+  a summary. Values that change during the session are not sent yet; that waits for CTX-014's
+  update notes. The branch comes from reading `HEAD` without running
+  Git. Git reads the working tree only in a project whose settings the
+  user trusted, with its configured fsmonitor hook and filters switched
+  off, and elsewhere the section says it was not read. The fsmonitor,
+  filter and slow-Git tests run on Unix only. Evidence:
+  `src/context.rs`
+  `the_environment_section_names_each_field_and_ends_the_instructions`,
+  `the_environment_section_stays_within_its_budget` and
+  `ten_thousand_changes_keep_the_git_summary_within_its_cap`;
+  `crates/axio-runtime/src/environment/tests.rs`
+  `a_configured_fsmonitor_never_runs`,
+  `configured_filter_drivers_never_run` and
+  `the_branch_comes_from_head_and_an_untrusted_project_runs_no_git`;
+  `tests/cli/environment.rs`
+  `the_environment_reaches_the_model_and_keeps_its_bytes_across_steps_and_resume`,
+  `automatic_compaction_keeps_the_environment_once_in_the_instructions`
+  and `a_trusted_repository_shows_its_working_tree`;
+  `tests/cli/interactive/environment.rs`
+  `the_environment_is_gathered_once_and_kept_through_compaction_and_resume` ·
+  **Docs.** [Instructions and compaction](../architecture.md#instructions-and-compaction)
 
 ## CTX-003 · Point the model at Axio's documentation
 
@@ -299,7 +325,11 @@ and the session records behind the model input are in
      messages.
 - **Verification.** Scripted provider fixture; unit test with allocation
   counts.
-- **Stage.** 04 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 04 · **Status.** Planned. The environment section of
+  CTX-002 ends the instructions and is recorded with the session, so it
+  sends the same bytes in every request of a session, including after
+  resume, and leaves the built-in prompt and instruction files before it
+  unchanged from one session to the next. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## CTX-014 · Context changes appended as notes
 

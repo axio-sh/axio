@@ -56,6 +56,13 @@ fn estimate(usd: f64) -> Value {
 fn a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total() {
     let workspace = Workspace::new();
     workspace.put("work/notes.txt", "one\n");
+    // fixture-model's 2,000-token window would compact the resumed session
+    // once the tools and instructions grow, and a summary request would
+    // change the costs this test counts. Compaction has its own tests.
+    workspace.put(
+        "data/user-settings.json",
+        &json!({"compaction": {"thresholds": {"fixture-model": 100_000}}}).to_string(),
+    );
     let server = Server::start(vec![
         Reply::stream(READ),
         Reply::stream(EDIT),

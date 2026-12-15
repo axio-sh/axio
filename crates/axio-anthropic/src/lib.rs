@@ -13,7 +13,7 @@ mod fields;
 mod request;
 mod sse;
 
-pub use request::{Input, Options, REQUEST_LIMIT, Tool, encode};
+pub use request::{Input, MIN_BUDGET, Options, REQUEST_LIMIT, Reasoning, Tool, encode};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

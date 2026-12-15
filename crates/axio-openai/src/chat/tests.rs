@@ -388,6 +388,7 @@ fn options() -> Options<'static> {
     Options {
         model: "fixture-model",
         max_tokens: None,
+        reasoning_effort: None,
         instructions: Some("Follow AGENTS.md."),
     }
 }
@@ -479,6 +480,36 @@ fn encodes_a_transcript_with_tools_in_order() {
         std::str::from_utf8(&body).unwrap(),
         r#"{"model":"fixture-model","stream":true,"stream_options":{"include_usage":true},"max_tokens":1024,"messages":[{"role":"user","content":"Hi"}]}"#
     );
+}
+
+#[test]
+fn sends_the_reasoning_effort_before_the_tools_and_messages() {
+    for effort in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        let options = Options {
+            max_tokens: Some(1024),
+            reasoning_effort: Some(effort),
+            instructions: None,
+            ..options()
+        };
+        let body = encode(&options, &[], &[Input::User("Hi")]).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            format!(
+                r#"{{"model":"fixture-model","stream":true,"stream_options":{{"include_usage":true}},"max_tokens":1024,"reasoning_effort":"{effort}","messages":[{{"role":"user","content":"Hi"}}]}}"#
+            )
+        );
+    }
+    for bad in ["", "High", "x high"] {
+        let options = Options {
+            reasoning_effort: Some(bad),
+            ..options()
+        };
+        assert_eq!(
+            encode(&options, &[], &[Input::User("Hi")]),
+            Err(Error::Input),
+            "{bad}"
+        );
+    }
 }
 
 #[test]

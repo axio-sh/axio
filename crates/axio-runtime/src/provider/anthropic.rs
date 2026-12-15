@@ -6,13 +6,17 @@
 //! request again as it does. The key travels only in the `x-api-key`
 //! header of this provider's own requests.
 
-use axio_anthropic::{Busy, Decoder, Error as Wire, Input, Options, Thinking, Tool, encode};
+use axio_anthropic::{
+    Busy, Decoder, Error as Wire, Input, MIN_BUDGET, Options, Reasoning, Thinking, Tool, encode,
+};
 use axio_core::{Entry, Item, Status, Stop, Stream};
 
 use super::{
     Class, Failure, Key, Outcome, Policy, Retry, checked_endpoint, open, post, retry, settle,
     settled,
 };
+use crate::models;
+use crate::reasoning::Level;
 use crate::{Bytes, Runtime};
 
 pub use axio_anthropic::Usage;
@@ -41,6 +45,8 @@ pub struct Messages {
     key: Key,
     model: String,
     max_tokens: u32,
+    /// The reasoning level of later requests and how the model thinks.
+    level: Option<(Level, models::Thinking)>,
     /// Thinking decoded in this turn, in transcript order.
     replay: Vec<Thinking>,
     usage: Vec<Option<Usage>>,
@@ -60,6 +66,7 @@ impl Messages {
             key,
             model: model.into(),
             max_tokens: MAX_TOKENS,
+            level: None,
             replay: Vec::new(),
             usage: Vec::new(),
             failure: None,
@@ -88,6 +95,23 @@ impl Messages {
     /// The attempts the latest step made: 1 unless it was sent again.
     pub fn attempts(&self) -> u32 {
         self.attempts
+    }
+
+    /// The reasoning level of later requests and how the model thinks, or
+    /// `None` for the model's own. Only a level the model accepts: off
+    /// turns thinking off, and any other level is an effort for adaptive
+    /// thinking or a [token budget](budget).
+    pub fn set_level(&mut self, level: Option<(Level, models::Thinking)>) {
+        self.level = level;
+    }
+
+    pub fn set_max_tokens(&mut self, tokens: u32) {
+        self.max_tokens = tokens;
+    }
+
+    /// The most output tokens later requests ask for, thinking included.
+    pub fn output_limit(&self) -> u32 {
+        self.max_tokens
     }
 
     /// Usage reported by each reply of the latest turn, in order. `None`
@@ -204,8 +228,29 @@ impl Messages {
             model: &self.model,
             system: Some(request.instructions).filter(|text| !text.trim().is_empty()),
             max_tokens: self.max_tokens,
+            reasoning: self.level.map(|(level, thinking)| match (level, thinking) {
+                (Level::Off, _) => Reasoning::Off,
+                (level, models::Thinking::Adaptive) => Reasoning::Adaptive {
+                    effort: level.name(),
+                },
+                (level, models::Thinking::Budget) => Reasoning::Budget {
+                    tokens: budget(level).min(self.max_tokens.saturating_sub(1)),
+                },
+            }),
         };
         encode(&options, &tools, &input).map_err(|_| Failure::Request)
+    }
+}
+
+/// The thinking budget for a level, below the output limit in use.
+pub fn budget(level: Level) -> u32 {
+    match level {
+        Level::Off | Level::Minimal => MIN_BUDGET,
+        Level::Low => 2_048,
+        Level::Medium => 8_192,
+        Level::High => 16_384,
+        Level::Xhigh => 24_576,
+        Level::Max => 32_000,
     }
 }
 

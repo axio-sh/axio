@@ -8,6 +8,7 @@ mod compaction;
 mod context;
 mod interactive;
 mod provider;
+mod reasoning;
 mod session;
 mod settings;
 mod stdio;
@@ -24,7 +25,9 @@ the turn, and Ctrl+D or Ctrl+C twice exits. /resume lists this folder's
 other sessions to continue one. /branch goes back to before an earlier
 prompt to revise it. /compact, with an optional note on what to keep,
 summarises older work, and a turn near a known model's context limit
-does so on its own first. Otherwise it shows this help.
+does so on its own first. /reasoning shows the model's reasoning levels
+and the one in effect, and /reasoning LEVEL changes it from the next
+request. Otherwise it shows this help.
 
 Requests carry AGENTS.md instruction files: a personal one from
 ~/.config/axio (%APPDATA%\\axio on Windows), then the project's from
@@ -34,8 +37,8 @@ Settings are JSON files: user-settings.json in that same folder, then
 the project's .axio/project-settings.json and .axio/local-settings.json
 once you trust its folder. axio asks once, and again when what those
 files would apply changes. AXIO_MODEL and flags override them. A
-project's settings can choose the model and add ask and deny rules, but
-never allow rules or endpoints.
+project's settings can choose the model and reasoning level and add ask
+and deny rules, but never allow rules or endpoints.
 
 SESSION chooses the session to record into, for axio and axio ask:
   --continue       Continue the latest session in this folder
@@ -51,6 +54,11 @@ SESSION chooses the session to record into, for axio and axio ask:
                    anthropic: for an Anthropic model, whose key comes
                    from ANTHROPIC_API_KEY, or NAME: for a model of the
                    endpoint NAME in your user settings
+    --reasoning LEVEL
+                   Reason at LEVEL: off, minimal, low, medium, high,
+                   xhigh or max, or default for the model's own. A level
+                   the model lacks becomes the nearest it has, and none
+                   is sent to a model whose levels are unknown
     --allow RULE   Run calls that match RULE without approval
     --ask RULE     Require approval for calls that match RULE
     --deny RULE    Refuse calls that match RULE
@@ -59,9 +67,14 @@ SESSION chooses the session to record into, for axio and axio ask:
 
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
-edit_file, write_file and shell. Deny wins over ask, and ask over allow.
-By default reads inside the working directory run, and other calls need
-approval, which a headless run cannot give, so it refuses them.
+edit_file, write_file, find_files, search_files and shell; a
+find_files or search_files pattern matches the folder or file
+searched. Deny wins over ask, and ask over allow. By default reads and
+searches inside the working directory run, and other calls need
+approval, which a headless run cannot give, so it refuses them. A
+search never lists a path that a read_file deny rule or a deny rule
+for that search tool matches, and search_files never reads a file
+that a read_file ask rule matches.
 
 Exit status: 0 success, 1 failure, 2 usage or input error, 130 interrupted.";
 

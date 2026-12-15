@@ -19,7 +19,7 @@ router is set out in
 | PRV-009 | Switch model mid-session | ✓ | 07 | Planned |
 | PRV-010 | Models filtered by usable credentials |  | 13 | Planned |
 | PRV-011 | Router models chosen per request |  | 13 | Research required |
-| PRV-012 | Reasoning levels | ✓ | 08 | Planned |
+| PRV-012 | Reasoning levels | ✓ | 08 | Implemented |
 | PRV-013 | Faster service tier |  | 13 | Planned |
 | PRV-014 | Tool choice on the first request |  | 14 | Deferred |
 | PRV-015 | Side model for auxiliary jobs |  | 08 | Planned |
@@ -100,15 +100,18 @@ router is set out in
   in format 1 records, for verified OpenAI and Anthropic models, the
   context window, input and output limits, input kinds, prices per
   million tokens for input, output, cache reads and cache writes with
-  tiered rates, and the cache lifetime a write buys, each with its
-  official source page and the date it was checked. Statements 1 and 3
-  hold. Statement 2 holds for input kinds and the context window, which
-  `Provider::known` answers or leaves unknown; reasoning levels and
+  tiered rates, the cache lifetime a write buys and the reasoning
+  levels the model accepts, with its default level and, for Anthropic
+  models, how it thinks, each with its official source page and the
+  date it was checked. Statements 1 and 3 hold. Statement 2 holds for
+  input kinds, the context window and reasoning levels, which
+  `Provider::known` and the reasoning choice answer or leave unknown;
   compatibility flags are not recorded yet. Axio has no default model
   (PRV-006), so for statement 4 a unit test checks that every bundled
   entry is complete, with its sources. Overrides wait for PRV-031.
   Evidence: `crates/axio-runtime/src/models/tests.rs`
-  `unknown_fields_and_prices_stay_unknown` (statement 2),
+  `unknown_fields_and_prices_stay_unknown` and
+  `reasoning_levels_are_listed_with_their_source` (statement 2),
   `a_newer_catalogue_format_is_refused` and
   `malformed_catalogues_are_refused` (3) and
   `every_bundled_entry_is_complete_with_its_sources` (4), and
@@ -194,13 +197,17 @@ router is set out in
   id to the Responses provider, and `AXIO_MODEL` (a working name) does
   the same without the flag. A provider and id are written
   `anthropic:ID` for the Messages provider or `openai:ID`, the default.
-  Model choice does not consult the registry (PRV-001), which records
-  no reasoning levels yet, so partial matches, other providers and
-  reasoning suffixes (statements 2 and 3) are not built. Evidence:
+  Model choice does not consult the registry (PRV-001), so partial
+  matches and other providers (statement 2) are not built. A level is
+  chosen with `--reasoning` rather than a suffix, and a level the model
+  lacks becomes the nearest with a notice (PRV-012), so statement 3
+  holds for that flag. Evidence:
   `tests/cli.rs` `the_json_result_names_the_model_and_sums_its_usage`,
   `invalid_provider_settings_exit_2_and_name_the_setting`,
   `an_anthropic_model_edits_a_file_through_the_messages_provider` and
-  `an_anthropic_model_needs_its_own_key_and_valid_settings` ·
+  `an_anthropic_model_needs_its_own_key_and_valid_settings`, and
+  `tests/cli/reasoning.rs`
+  `a_level_the_model_lacks_becomes_the_nearest_with_a_notice` ·
   **Docs.** [Providers and models](../target-architecture.md#providers-and-models),
   [Headless tasks](../architecture.md#headless-tasks)
 
@@ -318,7 +325,57 @@ router is set out in
      the status shows the level used.
   3. A change mid-session is recorded and applies from the next request.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 08 · **Status.** Planned · **Docs.** [08 · Providers and context](../roadmap.md#08--providers-and-context)
+- **Stage.** 08 · **Status.** Implemented for the flag, the command and
+  the setting; no key is bound to the level yet. The scale is off,
+  minimal, low, medium, high, xhigh and max. `axio ask --reasoning
+  LEVEL`, the interactive `/reasoning LEVEL` and the `reasoning`
+  setting choose a level, and `default` leaves the model's own. The
+  model registry lists each model's levels, its default and, for
+  Anthropic models, whether thinking is adaptive or takes a token
+  budget, with the source page; an endpoint in the user's settings may
+  list the levels it accepts. Responses requests carry
+  `reasoning.effort`, Chat Completions requests `reasoning_effort`, and
+  Messages requests `thinking` with `output_config.effort` or a budget
+  below `max_tokens`; off is sent as `none` or as disabled thinking.
+  xhigh and max raise the output limit to 65,536 tokens, within the
+  model's own limit, and the compaction threshold leaves room for it; a
+  compaction's summary request reasons at the turn's level up to high
+  with the usual limit. A level the model lacks becomes the nearest it has,
+  the higher on a tie, with a notice (statement 2); `/reasoning` and the
+  JSON result's `reasoning` field show the level sent. Where the
+  registry or the endpoint does not say which levels a model has,
+  nothing is sent and a notice says so. A change is recorded in the
+  session before the request it applies to (statement 3). Evidence: in
+  `crates/axio-runtime/src/reasoning/tests.rs`,
+  `levels_have_one_name_each_in_increasing_order`,
+  `an_unsupported_level_becomes_the_nearest_supported_one` and
+  `a_level_is_sent_only_where_the_levels_are_known`; in
+  `crates/axio-openai/src/tests/transcript.rs`,
+  `sends_the_reasoning_effort_with_the_settings_of_the_turn`; in
+  `crates/axio-openai/src/chat/tests.rs`,
+  `sends_the_reasoning_effort_before_the_tools_and_messages`; in
+  `crates/axio-anthropic/src/tests/request.rs`,
+  `sends_the_thinking_settings_after_the_output_limit`; in
+  `crates/axio-runtime/src/session/tests.rs`,
+  `a_change_of_reasoning_level_is_recorded_and_a_branch_keeps_its_latest`;
+  in `tests/cli/reasoning.rs`,
+  `each_level_reaches_the_responses_api_as_its_effort` and
+  `each_level_reaches_the_messages_api_as_its_thinking` (statement 1),
+  `a_level_the_model_lacks_becomes_the_nearest_with_a_notice`,
+  `no_level_is_sent_where_the_levels_are_not_known`,
+  `without_a_choice_requests_carry_no_level`,
+  `the_setting_chooses_a_level_and_the_flag_wins`,
+  `an_endpoint_gets_a_level_only_from_the_levels_it_lists` (2),
+  `the_session_records_each_change_of_level_before_the_prompt_it_applies_to`
+  (3),
+  `the_compaction_threshold_leaves_room_for_the_reply_the_level_allows`
+  and `a_summary_request_reasons_at_most_at_high_with_the_usual_output_limit`;
+  in `tests/cli/interactive.rs`,
+  `reasoning_shows_the_levels_and_a_change_applies_from_the_next_request`,
+  `reasoning_waits_for_the_turn_to_end` (2 and 3) and
+  `a_level_chosen_mid_session_moves_the_compaction_threshold` ·
+  **Docs.** [Reasoning levels](../architecture.md#reasoning-levels),
+  [Model registry and usage](../architecture.md#model-registry-and-usage)
 
 ## PRV-013 · Faster service tier
 
@@ -397,8 +454,10 @@ router is set out in
   extends the one before byte for byte. A later turn sends the
   conversation before it first, compaction summaries as user text and
   earlier thinking left out, so its prefix matches the previous turn's
-  requests only up to the first thinking block. Effort
-  settings wait for PRV-012, and no live run has been made
+  requests only up to the first thinking block. A reasoning level
+  (PRV-012) sends adaptive thinking with its effort, a thinking budget
+  below the output limit, or disabled thinking, and no live run has
+  been made
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
   `axio ask` and the interactive session run the provider for a model id
   with the `anthropic:` prefix, and Ctrl+C during an interactive reply
@@ -413,8 +472,9 @@ router is set out in
   from a failure after one; in
   `crates/axio-anthropic/src/tests/request.rs`,
   `encodes_a_transcript_with_tools_in_order`,
-  `the_system_prompt_ends_the_stable_prefix` and
-  `a_longer_transcript_extends_the_earlier_request_byte_for_byte`; in
+  `the_system_prompt_ends_the_stable_prefix`,
+  `a_longer_transcript_extends_the_earlier_request_byte_for_byte` and
+  `sends_the_thinking_settings_after_the_output_limit`; in
   `crates/axio-runtime/src/provider/tests/anthropic.rs`,
   `runs_a_file_task_across_three_requests`,
   `classifies_failures_without_bodies_or_the_key`,
@@ -455,7 +515,8 @@ router is set out in
 - **Stage.** 03 · **Status.** Partially implemented: statements 1 to 4
   hold against synthetic streams, and statement 5 holds at the provider
   for name lookup, the response head and the body, with connect and the
-  TLS handshake covered by the transport's own tests. No live run yet
+  TLS handshake covered by the transport's own tests. A reasoning level
+  (PRV-012) is sent as `reasoning.effort`. No live run yet
   ([decision 2](../decisions.md#2--first-provider-and-live-testing)).
   Evidence: in `crates/axio-openai/src/tests.rs`, `bounded_text_request`,
   `split_unicode_deltas_and_optional_usage`,
@@ -464,8 +525,9 @@ router is set out in
   `a_rate_limit_before_any_item_is_busy`, a rate limit the stream
   reports first, which RUN-033 sends again; in
   `crates/axio-openai/src/tests/transcript.rs`,
-  `encodes_a_transcript_with_tools_in_order` and
-  `a_longer_transcript_extends_the_earlier_request_byte_for_byte`; in
+  `encodes_a_transcript_with_tools_in_order`,
+  `a_longer_transcript_extends_the_earlier_request_byte_for_byte` and
+  `sends_the_reasoning_effort_with_the_settings_of_the_turn`; in
   `crates/axio-openai/src/tests/items.rs`,
   `decodes_every_fixture_at_every_chunk_size`,
   `tool_call_arguments_survive_every_split`,
@@ -507,14 +569,17 @@ router is set out in
   replaying synthetic streams, with arguments split across chunks and
   calls interleaved; a local endpoint answers a three-request file task
   without a key; and statuses, error chunks and broken streams map to
-  the shared failure classes. Vendor flags for differences beyond the
-  subset are PRV-019. Evidence: in `crates/axio-openai/src/chat/tests.rs`,
+  the shared failure classes. A reasoning level (PRV-012) is sent as
+  `reasoning_effort` only from the levels the endpoint lists. Vendor
+  flags for differences beyond the subset are PRV-019. Evidence: in
+  `crates/axio-openai/src/chat/tests.rs`,
   `decodes_every_fixture_at_every_chunk_size`,
   `a_split_at_every_byte_boundary_reports_the_same_events`,
   `reports_failures_after_what_they_follow`,
   `a_rate_limit_or_overload_before_any_delta_is_busy`, an error chunk
   before any delta that RUN-033 sends again, and
-  `encodes_a_transcript_with_tools_in_order`; in
+  `encodes_a_transcript_with_tools_in_order` and
+  `sends_the_reasoning_effort_before_the_tools_and_messages`; in
   `crates/axio-runtime/src/provider/tests/chat.rs`,
   `a_keyless_local_server_runs_a_file_task_across_three_requests` and
   `classifies_failures_without_bodies_or_the_key`; in
@@ -708,15 +773,17 @@ router is set out in
 - **Stage.** 08 · **Status.** Partially implemented: statement 2 holds,
   and statement 3 for keys from the environment. The user's settings
   define named endpoints that speak Chat Completions, each with a base
-  URL, its models, an optional `key_variable` and whether it is local;
-  `--model NAME:ID` chooses one. Project files can never define an
+  URL, its models, an optional `key_variable`, whether it is local and
+  the reasoning levels it accepts, if any; `--model NAME:ID` chooses
+  one. Project files can never define an
   endpoint or name a key variable, and a trusted project may choose only
   among the user's endpoints and the models they list. Responses and
   Messages formats, helper commands for keys, the picker (statement 1)
   and sessions that stay local (statement 4) are later work. Evidence:
   in `crates/axio-runtime/src/settings/tests.rs`,
-  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them`
-  and `an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name`;
+  `only_the_user_defines_endpoints_and_a_project_may_choose_among_them`,
+  `an_endpoint_with_a_mistake_is_reported_and_still_claims_its_name`
+  and `an_endpoint_may_list_the_reasoning_levels_it_accepts`;
   in `tests/cli/endpoints.rs`,
   `a_keyless_local_endpoint_edits_a_file_without_any_key`,
   `a_local_endpoint_sends_only_the_key_configured_for_it` and

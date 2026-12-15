@@ -634,6 +634,9 @@ class Check(Folder):
             self.assertEqual(seen["argv"][:6], ["ask", "--json", "--model",
                                                 f"{provider}:fixture-model", "--allow",
                                                 "edit_file:notes.txt"])
+            # A level of xhigh or max would raise the output limit past
+            # the bound.
+            self.assertNotIn("--reasoning", seen["argv"])
 
     def test_a_development_endpoint_gets_only_the_development_key(self):
         env = self.env(AXIO_DEV_OPENAI_ENDPOINT="http://127.0.0.1:9/v1/responses",
@@ -867,8 +870,12 @@ class EndToEnd(Folder):
         self.assertIn("openai fixture-model: passed in 4 replies. Counted $0.0024.", out)
         # The second request was the summary's, and the third carried it.
         self.assertEqual(len(requests), 4)
-        summary, after = (json.loads(request.partition("\r\n\r\n")[2])
-                          for request in requests[1:3])
+        bodies = [json.loads(request.partition("\r\n\r\n")[2]) for request in requests]
+        # Every request, the summary's too, asks for no more output than
+        # the bound counts.
+        for body in bodies:
+            self.assertLessEqual(body["max_output_tokens"], live.OUTPUT_LIMIT)
+        summary, after = bodies[1:3]
         self.assertNotIn("tools", summary)
         self.assertIn("## Ledger", summary["instructions"])
         self.assertTrue(any(str(item.get("content")).startswith("Summary of earlier work")

@@ -1,0 +1,13 @@
+{
+  "replies": [
+    [
+      { "text": "Looking for the Rust files.\n" },
+      { "tool_call": { "id": "find-1", "name": "find_files", "arguments": { "pattern": "**/*.rs" } } }
+    ],
+    [
+      { "tool_call": { "id": "find-2", "name": "find_files", "arguments": { "pattern": "*", "path": "secret" } } },
+      { "tool_call": { "id": "find-3", "name": "find_files", "arguments": { "pattern": "*", "path": ".." } } }
+    ],
+    [{ "text": "Done.\n" }]
+  ]
+}

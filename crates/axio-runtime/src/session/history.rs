@@ -9,7 +9,7 @@ use std::path::Path;
 
 use axio_core::{Entry, History, Item, Kind, Status, Stop};
 
-use super::{Body, Log, Record};
+use super::{Body, Log, Reasoning, Record};
 use crate::files::{self, Digest, Seen};
 use crate::usage::Totals;
 
@@ -37,6 +37,9 @@ pub struct Branch {
     /// Records on the branch this version cannot interpret, written by a
     /// newer Axio.
     pub unknown: usize,
+    /// The latest reasoning level the branch records, or the default when
+    /// it records none.
+    pub reasoning: Reasoning,
     /// What the model last saw of each file on the branch, as its file
     /// calls recorded it when the branch was rebuilt, sorted by path: the
     /// change ledger a resumed session or a branch starts with.
@@ -146,6 +149,7 @@ fn project(chain: &[&Record]) -> Branch {
                     .history
                     .compact(cut, record.seq, checkpoint.summary.clone());
             }
+            Body::Reasoning(reasoning) => branch.reasoning = *reasoning,
             Body::Instructions(_) | Body::Usage(_) | Body::Commit => {}
         }
     }

@@ -9,6 +9,7 @@ fn options(cache_key: Option<&str>, reasoning: bool) -> Options<'_> {
         cache_key,
         max_output_tokens: 4096,
         reasoning,
+        effort: None,
         instructions: None,
     }
 }
@@ -85,6 +86,48 @@ fn omits_optional_fields_when_unused() {
         json!({"model":"fixture", "store":false, "stream":true, "max_output_tokens":4096,
                "input":[{"type":"message", "role":"user", "content":"hi"}]})
     );
+}
+
+#[test]
+fn sends_the_reasoning_effort_with_the_settings_of_the_turn() {
+    for effort in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        let options = Options {
+            effort: Some(effort),
+            instructions: Some("Be brief."),
+            ..options(None, false)
+        };
+        let bytes = encode(&options, &[], &[Input::User("hi")]).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.starts_with(&format!(
+                r#"{{"model":"fixture","store":false,"stream":true,"max_output_tokens":4096,"reasoning":{{"effort":"{effort}"}},"instructions":"Be brief.","input":["#
+            )),
+            "{text}"
+        );
+    }
+    // Summaries share the reasoning object with the effort.
+    let both = Options {
+        effort: Some("high"),
+        ..options(None, true)
+    };
+    let actual: Value =
+        serde_json::from_slice(&encode(&both, &[], &[Input::User("hi")]).unwrap()).unwrap();
+    assert_eq!(
+        actual["reasoning"],
+        json!({"effort":"high", "summary":"auto"})
+    );
+    // An effort that is not one lowercase word is refused, not sent.
+    for bad in ["", "High", "x high", "-"] {
+        let options = Options {
+            effort: Some(bad),
+            ..options(None, false)
+        };
+        assert_eq!(
+            encode(&options, &[], &[Input::User("hi")]),
+            Err(Error::Input),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
