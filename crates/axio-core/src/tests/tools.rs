@@ -178,3 +178,17 @@ fn an_invalid_call_echoes_a_bounded_copy_of_its_arguments() {
     assert!(message.ends_with(&format!("… ({} bytes in all)", long.len())));
     assert!(message.len() < 1200);
 }
+
+#[test]
+fn batch_edit_schema_checks_each_object_by_index() {
+    let tool=Tool::new("edit","Edit",json!({"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"}},"required":["old"],"additionalProperties":false}}}}),Effect::Mutating).unwrap();
+    tool.validate(r#"{"edits":[{"old":"a"}]}"#).unwrap();
+    for bad in [
+        r#"{"edits":[{}]}"#,
+        r#"{"edits":[{"old":4}]}"#,
+        r#"{"edits":[null]}"#,
+        r#"{"edits":[{"old":"a","extra":1}]}"#,
+    ] {
+        assert!(tool.validate(bad).unwrap_err().contains("/edits/0"));
+    }
+}

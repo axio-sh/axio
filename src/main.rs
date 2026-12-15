@@ -79,8 +79,9 @@ SESSION chooses the session to record into, for axio and axio ask:
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
 edit_file, write_file, find_files, search_files, shell and
-read_output; a find_files or search_files pattern matches the folder
-or file searched. Deny wins over ask, and ask over allow. By default
+read_output. A read_output rule takes no pattern. A find_files or
+search_files pattern matches the folder or file searched. Deny wins
+over ask, and ask over allow. By default
 reads and searches inside the working directory run, as do reads of
 command output the session saved, and other calls need approval,
 which a headless run cannot give, so it refuses them. A

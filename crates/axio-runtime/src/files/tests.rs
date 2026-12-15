@@ -153,6 +153,13 @@ fn declarations_mark_reads_read_only_and_changes_mutating() {
             .validate(r#"{"path":"a","offset":2,"limit":3}"#)
             .is_ok()
     );
+    for bad in [
+        json!({"path":"a"}),
+        json!({"path":"a","old_text":"x","new_text":"y","edits":[]}),
+        json!({"path":"a","new_text":"x","edits":[]}),
+    ] {
+        assert!(tools[1].validate(&bad.to_string()).is_err());
+    }
     assert!(tools[1].validate(r#"{"path":"a","old_text":"x"}"#).is_err());
     assert!(
         tools[3]
@@ -285,6 +292,14 @@ fn an_exact_unique_edit_applies_and_reports_a_diff() {
     scratch.put("a.rs", numbered(1..=10));
     let mut files = scratch.files();
     read(&mut files, "a.rs");
+    let preview = files
+        .preview(
+            EDIT,
+            &json!({"path":"a.rs","old_text":"line 5\n","new_text":"five\nand a half\n"})
+                .to_string(),
+        )
+        .unwrap()
+        .unwrap();
     let output = edit(&mut files, "a.rs", "line 5\n", "five\nand a half\n").unwrap();
     let mut expected = numbered(1..=4);
     expected.push_str("five\nand a half\n");
@@ -292,12 +307,14 @@ fn an_exact_unique_edit_applies_and_reports_a_diff() {
     assert_eq!(scratch.get("a.rs"), expected.as_bytes());
     assert!(output.contains("+2 -1"), "{output}");
     assert!(output.contains("first changed line 5"), "{output}");
-    assert!(output.contains("@@ -2,7 +2,8 @@"), "{output}");
+    assert!(!output.contains("@@"), "{output}");
+    assert!(preview.diff.contains("@@ -2,7 +2,8 @@"), "{}", preview.diff);
     assert!(
-        output.contains("\n-line 5\n+five\n+and a half\n"),
-        "{output}"
+        preview.diff.contains("\n-line 5\n+five\n+and a half\n"),
+        "{}",
+        preview.diff
     );
-    assert!(output.contains("\n line 4\n"), "{output}");
+    assert!(preview.diff.contains("\n line 4\n"), "{}", preview.diff);
     scratch.assert_only(&["a.rs"]);
     let [change] = files.changes() else {
         panic!("{:?}", files.changes())
@@ -341,7 +358,11 @@ fn a_preview_shows_the_change_a_call_would_make_and_writes_nothing() {
         .unwrap()
         .unwrap()
         .output;
-    assert!(output.ends_with(&preview.diff), "{output}");
+    assert_eq!(output, "Edited a.rs: +1 -1, first changed line 5.");
+    assert_eq!(
+        scratch.get("a.rs"),
+        numbered(1..=10).replace("line 5", "five").as_bytes()
+    );
 
     // A new file is shown whole.
     let created = json!({ "path": "new/b.txt", "content": "one\ntwo\n" }).to_string();
@@ -867,7 +888,10 @@ fn a_scripted_turn_reads_then_edits_a_file() {
     assert_eq!(results[0].0, Status::Done);
     assert!(results[0].1.contains("     1\tone"), "{results:?}");
     assert_eq!(results[1].0, Status::Done, "{results:?}");
-    assert!(results[1].1.contains("+two"), "{results:?}");
+    assert_eq!(
+        results[1].1,
+        "Edited notes.txt: +1 -1, first changed line 1."
+    );
     assert_eq!(scratch.get("notes.txt"), b"two\r\nkeep\r\n");
     scratch.assert_only(&["notes.txt"]);
 }
@@ -1463,4 +1487,57 @@ fn a_link_is_withheld_when_a_read_of_it_would_be_denied() {
         ),
         "more.txt\nnotes.txt\n[2 files match *.txt. 1 matching file withheld by deny rules.]"
     );
+}
+
+#[test]
+fn batch_edit_matches_original_bytes_and_previews_one_atomic_change() {
+    let scratch = Scratch::new();
+    scratch.put("a", "\u{feff}one\r\ntwo\nthree one\n");
+    let mut files = scratch.files();
+    read(&mut files, "a");
+    let args = json!({"path":"a","edits":[
+        {"old_text":"three","new_text":"one"},
+        {"old_text":"one","new_text":"two","replace_all":true},
+        {"old_text":"two","new_text":"three"}
+    ]});
+    let preview = files.preview(EDIT, &args.to_string()).unwrap().unwrap();
+    assert!(!preview.diff.contains("+two one") && preview.diff.contains("+one two"));
+    let result = run(&mut files, EDIT, args).unwrap();
+    assert!(!result.contains("@@"));
+    assert_eq!(
+        scratch.get("a"),
+        "\u{feff}two\r\nthree\none two\n".as_bytes()
+    );
+    assert_eq!(files.changes().len(), 1);
+}
+
+#[test]
+fn batch_edit_refuses_overlap_misses_ambiguity_and_omissions_before_writing() {
+    let scratch = Scratch::new();
+    scratch.put("a", "abc abc def");
+    let mut files = scratch.files();
+    read(&mut files, "a");
+    for (old, new, reason) in [
+        ("ef", "x", "overlap"),
+        ("absent", "x", "does not occur"),
+        ("abc", "x", "2 times"),
+        ("abc abc", "// ... rest of code ...", "placeholder"),
+    ] {
+        let args = json!({"path":"a","edits":[{"old_text":"def","new_text":"d"},{"old_text":old,"new_text":new}]});
+        let failure = run(&mut files, EDIT, args).unwrap_err();
+        assert!(
+            failure.message.contains("edit 2") && failure.message.contains(reason),
+            "{failure}"
+        );
+    }
+    for args in [
+        json!({"path":"a","edits":[]}),
+        json!({"path":"a","old_text":"def","new_text":"x","edits":[]}),
+        json!({"path":"a","old_text":"def","new_text":"rest of code…"}),
+        json!({"path":"a","old_text":"abc","new_text":"x","replace_all":"true"}),
+    ] {
+        assert!(run(&mut files, EDIT, args).is_err());
+    }
+    assert_eq!(scratch.get("a"), b"abc abc def");
+    assert!(files.changes().is_empty());
 }

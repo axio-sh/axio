@@ -35,6 +35,8 @@ pub const NAME: &str = "read_output";
 pub const READ_LINES: usize = 2000;
 /// The most bytes one result holds.
 pub const RESULT_BYTES: usize = 64 << 10;
+// Leave room for the longest continuation notice, including line numbers.
+const PAGE_BYTES: usize = RESULT_BYTES - 192;
 /// The matching lines a search lists by default.
 pub const SEARCH_LINES: usize = 100;
 /// The most matching lines a search lists.
@@ -147,7 +149,7 @@ impl Outputs {
     }
 
     /// Runs one call's arguments and describes the result for the model.
-    /// A search stops early once `cancel` is cancelled.
+    /// Both range reads and searches observe cancellation.
     pub fn call(&self, arguments: &str, cancel: &Cancel) -> Result<String, String> {
         self.answer(arguments, cancel)
             .map_err(|failure| failure.to_string())
@@ -186,6 +188,7 @@ impl Outputs {
                 handle,
                 offset,
                 limit.unwrap_or(READ_LINES).min(READ_LINES),
+                cancel,
             ),
             Some(pattern) => {
                 let matcher = Matcher::new(pattern, literal, ignore_case).map_err(invalid)?;
@@ -278,6 +281,7 @@ impl Outputs {
     /// partial files of a run that stopped while saving.
     fn scan(&self, state: &mut State) -> io::Result<()> {
         state.next = 1;
+        state.used = 0;
         for entry in fs::read_dir(&self.0.dir)? {
             let entry = entry?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -305,14 +309,23 @@ impl Outputs {
     }
 
     /// Syncs a finished output, closes it and gives it its handle.
-    fn complete(&self, number: u64, file: BufWriter<File>) -> io::Result<()> {
+    fn complete(
+        &self,
+        number: u64,
+        file: BufWriter<File>,
+        sync: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
         file.sync_data()?;
         // Windows renames a file only once no handle holds it.
         drop(file);
         let saved = self.0.dir.join(format!("{PREFIX}{number}"));
-        fs::rename(self.partial(number), saved)?;
-        storage::sync_directory(&self.0.dir)
+        fs::rename(self.partial(number), &saved)?;
+        if let Err(error) = sync(&self.0.dir) {
+            fs::remove_file(saved)?;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -380,21 +393,33 @@ impl Keep for Saving {
         match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::Idle | Stage::Done => Kept::Failed("there was no output to save".into()),
             Stage::Failed(reason) => Kept::Failed(reason),
-            Stage::Open(open) => match self.outputs.complete(open.number, open.file) {
-                Ok(()) => {
-                    self.outputs.settle(open.limit, open.written);
-                    Kept::Saved {
-                        handle: format!("{PREFIX}{}", open.number),
-                        bytes: open.written,
-                        complete: open.complete,
+            Stage::Open(open) => {
+                match self
+                    .outputs
+                    .complete(open.number, open.file, storage::sync_directory)
+                {
+                    Ok(()) => {
+                        self.outputs.settle(open.limit, open.written);
+                        Kept::Saved {
+                            handle: format!("{PREFIX}{}", open.number),
+                            bytes: open.written,
+                            complete: open.complete,
+                        }
+                    }
+                    Err(error) => {
+                        let _ = fs::remove_file(self.outputs.partial(open.number));
+                        // Keep the reservation if even cleanup failed.
+                        let saved = self.outputs.dir().join(format!("{PREFIX}{}", open.number));
+                        let retained = if saved.try_exists().unwrap_or(true) {
+                            open.written
+                        } else {
+                            0
+                        };
+                        self.outputs.settle(open.limit, retained);
+                        Kept::Failed(format!("it could not be written ({error})"))
                     }
                 }
-                Err(error) => {
-                    let _ = fs::remove_file(self.outputs.partial(open.number));
-                    self.outputs.settle(open.limit, 0);
-                    Kept::Failed(format!("it could not be written ({error})"))
-                }
-            },
+            }
         }
     }
 }
@@ -484,10 +509,13 @@ fn next_line(
 }
 
 /// Lines left in `reader`, which is at the start of a line.
-fn lines_left(reader: &mut impl Read) -> io::Result<u64> {
+fn lines_left(reader: &mut impl Read, cancel: &Cancel) -> io::Result<u64> {
     let mut buffer = vec![0; WRITE_BUFFER];
     let (mut lines, mut last) = (0, b'\n');
     loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("read cancelled"));
+        }
         let read = match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
@@ -512,12 +540,16 @@ fn read(
     handle: &str,
     offset: usize,
     limit: usize,
+    cancel: &Cancel,
 ) -> Result<String, Failure> {
     let failed = |error| io_failure(handle, error);
     let mut line = Vec::new();
     // Lines read so far, including any read but not shown.
     let mut read = 0;
     while read + 1 < offset {
+        if cancel.is_cancelled() {
+            return Err(failed(io::Error::other("read cancelled")));
+        }
         match next_line(&mut reader, &mut line, 0).map_err(failed)? {
             Some(_) => read += 1,
             None => break,
@@ -526,24 +558,25 @@ fn read(
     let mut output = String::new();
     let mut last = offset - 1;
     while last - (offset - 1) < limit {
-        let Some(length) = next_line(&mut reader, &mut line, LINE_BYTES).map_err(failed)? else {
+        let Some(length) = next_line(&mut reader, &mut line, LINE_BYTES + 4).map_err(failed)?
+        else {
             break;
         };
         read += 1;
-        let text = shown(&line);
-        let text = crate::files::text::cut(&text, LINE_BYTES);
+        let visible = shown(&line);
+        let text = crate::files::text::cut(&visible, LINE_BYTES);
         let mut entry = format!("{read:>6}\t{text}");
-        if length > line.len() as u64 {
+        if length > line.len() as u64 || text.len() < visible.len() {
             entry.push_str(&format!(" … [line shortened, {length} bytes in all]"));
         }
         entry.push('\n');
-        if last >= offset && output.len() + entry.len() > RESULT_BYTES {
+        if last >= offset && output.len() + entry.len() > PAGE_BYTES {
             break;
         }
         output.push_str(&entry);
         last = read;
     }
-    let total = read as u64 + lines_left(&mut reader).map_err(failed)?;
+    let total = read as u64 + lines_left(&mut reader, cancel).map_err(failed)?;
     if last < offset {
         return Err(invalid(format!(
             "offset {offset} is past the end; {handle} has {total} lines"
@@ -607,10 +640,8 @@ fn search(
         while block.len() < BLOCK_BYTES {
             match next_line(&mut reader, &mut line, SEARCHED_BYTES).map_err(failed)? {
                 Some(_) => {
-                    if read + 1 > first {
-                        block.push('\n');
-                    }
                     block.push_str(&shown(&line));
+                    block.push('\n');
                     read += 1;
                 }
                 None => {
@@ -634,7 +665,7 @@ fn search(
                         )
                     );
                     if found.listed == limit
-                        || (found.listed > 0 && found.output.len() + entry.len() > RESULT_BYTES)
+                        || (found.listed > 0 && found.output.len() + entry.len() > PAGE_BYTES)
                     {
                         found.more = true;
                         return ControlFlow::Break(());

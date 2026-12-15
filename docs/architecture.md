@@ -739,8 +739,15 @@ first; the [interactive session](#interactive-session) also asks.
   and the offset to continue from. Nothing past the caps is kept, since
   there are no sessions to hold it, and the hint says so. Other files
   are refused with their size, without content.
-- **Edit.** One exact replacement. The old text must occur exactly once,
-  counting overlapping occurrences. A miss returns the closest run of
+- **Edit.** Give `old_text` and `new_text` for one replacement or an
+  `edits` array of 1 to 100 objects with those fields. Each pair may
+  set `replace_all` to true to replace every match. Otherwise its old
+  text must occur exactly once, counting overlapping occurrences.
+  All pairs match the original file. Overlapping matches, more than
+  100,000 matches in total or a standalone omission marker such as
+  `// ... rest of code ...` in the replacement cancel the whole call.
+  Approval covers one preview and the ledger records one atomic write.
+  A miss returns the closest run of
   current lines, scored by shared character pairs, with its line range.
   Old text that does not match as given is tried again with the file's
   line endings, and the new text takes the endings of the text it
@@ -773,7 +780,8 @@ first; the [interactive session](#interactive-session) also asks.
   lists at most `limit` lines or files, 100 by default and 500 at most,
   and 64 KiB, from `offset`, and says how many lines and files matched
   in all and how to see the rest.
-- **Results.** A change returns `+N -M`, the first changed line and one
+- **Results.** An edit returns `+N -M` and the first changed line.
+  The approval preview and whole-file replacement result include one
   unified hunk around the changed lines, with three lines of context and
   at most 80 changed lines. A failure starts with its class, such as
   `not-found`, `several-matches`, `stale`, `unread`, `protected` or
@@ -1371,7 +1379,11 @@ running the command again.
 - **Approval.** A call is judged as `Action::SavedOutput`: rules
   without a pattern decide it, and by default it runs, since the
   command that saved the output was allowed and the model saw its start
-  and end. A `read_output` rule can ask for or deny it.
+  and end. A `read_output` rule can ask for or deny it. Command-line flags
+  reject patterns on this rule. In settings, a pattern produces a
+  warning. An ask or deny rule then covers all saved output, and an
+  allow rule with a pattern is ignored. The tool's search pattern
+  selects lines and has no bearing on approval.
 
 The [saved output tests](../crates/axio-runtime/src/outputs/tests.rs)
 save through a keeper and read back by range and search, check the

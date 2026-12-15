@@ -211,6 +211,9 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
                 .into(),
         );
     }
+    if rule.tool() == outputs::NAME && rule.pattern().is_some() {
+        return Err("read_output does not take a pattern, use read_output alone".into());
+    }
     Ok(rule)
 }
 
@@ -414,6 +417,20 @@ impl File {
                     };
                     match checked {
                         Ok(()) => keep(item),
+                        // Settings errors are normally ignored. Dropping a restriction
+                        // would instead allow the read, so retain it for all handles.
+                        Err(_)
+                            if decision != Decision::Allow
+                                && item
+                                    .as_str()
+                                    .and_then(|s| s.split_once(':'))
+                                    .is_some_and(|(tool, _)| tool == outputs::NAME) =>
+                        {
+                            keep(Value::String(outputs::NAME.to_owned()));
+                            problem(format!(
+                                "a pattern on read_output in {name} in {place}. The rule applies to all saved output"
+                            ));
+                        }
                         Err(why) => problem(format!("a rule in {name} in {place}: {why}")),
                     }
                 }

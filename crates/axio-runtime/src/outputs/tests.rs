@@ -364,3 +364,118 @@ fn exhausted_handles_fail_without_overwriting_saved_output() {
         assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 }
+
+#[test]
+fn saved_regression_blank_lines_at_eof_are_searchable() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    for (n, bytes, line) in [(1, "\n", 1), (2, "a\n\n", 2)] {
+        save(&outputs, bytes.as_bytes());
+        let result = call(
+            &outputs,
+            json!({"handle":format!("out-{n}"),"pattern":"^$"}),
+        )
+        .unwrap();
+        assert!(result.starts_with(&format!("{line}:\n")), "{result}");
+    }
+}
+
+#[test]
+fn saved_regression_repeated_scans_count_each_file_once() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    save(&outputs, b"abc");
+    let mut state = outputs.state();
+    outputs.scan(&mut state).unwrap();
+    assert_eq!(state.used, 3);
+}
+
+#[test]
+fn saved_regression_range_reads_respect_text_boundaries() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    let line = "x".repeat(super::LINE_BYTES);
+    save(&outputs, format!("{line}\r\n{}😀\n", &line[1..]).as_bytes());
+    let result = call(&outputs, json!({"handle":"out-1"})).unwrap();
+    assert_eq!(result.lines().next().unwrap(), format!("     1\t{line}"));
+    assert!(!result.contains('�'));
+    assert!(result.lines().nth(1).unwrap().contains("line shortened"));
+    save(&outputs, &vec![0xff; 900]);
+    assert!(
+        call(&outputs, json!({"handle":"out-2"}))
+            .unwrap()
+            .contains("line shortened")
+    );
+}
+
+#[test]
+fn saved_regression_abandoned_keeper_returns_its_reservation() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    let mut keeper = outputs.keeper();
+    keeper.write(b"abc");
+    drop(keeper);
+    assert_eq!(outputs.state().used, 0);
+    assert_eq!(fs::read_dir(outputs.dir()).unwrap().count(), 0);
+}
+
+#[test]
+fn saved_regression_directory_sync_failure_rolls_back_the_rename() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    let open = outputs.begin().unwrap();
+    let result = outputs.complete(open.number, open.file, |_| {
+        Err(std::io::Error::other("sync failed"))
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(outputs.dir()).unwrap().count(), 0);
+}
+
+#[test]
+fn saved_regression_cancelled_read_stops_before_counting_remaining_lines() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    save(&outputs, &lines(100));
+    let cancel = Cancel::new();
+    cancel.cancel();
+    let result = outputs.call(r#"{"handle":"out-1","limit":1}"#, &cancel);
+    assert!(result.unwrap_err().contains("cancelled"));
+}
+
+#[test]
+fn saved_regression_paging_includes_footer_in_the_byte_budget() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    for (n, width) in [(1, 1016), (2, 1020)] {
+        save(
+            &outputs,
+            format!("{}\n", "x".repeat(width)).repeat(100).as_bytes(),
+        );
+        let mut args = json!({"handle":format!("out-{n}")});
+        if n == 2 {
+            args["pattern"] = json!("x");
+        }
+        let first = call(&outputs, args.clone()).unwrap();
+        assert!(
+            first.len() <= super::RESULT_BYTES,
+            "{} bytes for {args}",
+            first.len()
+        );
+        let next = first.lines().count();
+        assert!(first.contains(&format!("offset {next}.")));
+        args["offset"] = json!(next);
+        let second = call(&outputs, args).unwrap();
+        assert_eq!(next + second.lines().count(), 102);
+    }
+}
+
+#[test]
+fn saved_regression_search_crosses_block_boundary() {
+    let scratch = Scratch::new();
+    let outputs = scratch.outputs();
+    let prefix = format!("{}\n", "x".repeat(1023)).repeat(1023);
+    let bytes = format!("{prefix}{}\n\nend\n", "x".repeat(1022));
+    save(&outputs, bytes.as_bytes());
+    let found = call(&outputs, json!({"handle":"out-1","pattern":"^$|^end$"})).unwrap();
+    assert!(found.starts_with("1025:\n1026:end\n"), "{found}");
+}

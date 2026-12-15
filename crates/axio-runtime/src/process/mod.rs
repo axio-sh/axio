@@ -390,27 +390,24 @@ impl Runtime {
                 next = Some(Instant::now());
             }
         };
-        let kept = || {
-            let keep = handoff.capture.lock().unwrap().take_keep();
-            keep.map(|keep| keep.finish())
-        };
         match waited {
             Waited::Done(result) => {
                 let mut outcome = result.map_err(StartError::Os)?;
-                outcome.kept = kept();
+                let keep = handoff.capture.lock().unwrap().take_keep();
+                outcome.kept = keep.map(|keep| keep.finish());
                 Ok(outcome)
             }
             Waited::Cancelled => {
                 // The wake may not have run yet, and once this call returns
                 // it never will, so stop the child here as well.
                 stop.cancel();
-                let output = handoff.capture.lock().unwrap().output();
+                let (output, keep) = handoff.cancelled_output();
                 Ok(Outcome {
                     end: End::Cancelled,
                     elapsed: started.elapsed(),
                     output,
                     cleanup: Cleanup::Pending,
-                    kept: kept(),
+                    kept: keep.map(|keep| keep.finish()),
                 })
             }
             Waited::Gone => Err(StartError::Closed),
@@ -451,6 +448,13 @@ enum Waited {
 }
 
 impl Handoff {
+    // The process may still be draining. Detach the keeper at exactly the
+    // same byte as the inline result, then finish it outside the lock.
+    fn cancelled_output(&self) -> (Output, Option<Box<dyn Keep>>) {
+        let mut capture = self.capture.lock().unwrap();
+        (capture.output(), capture.take_keep())
+    }
+
     fn new(capture: Capture) -> Handoff {
         Handoff {
             slot: Mutex::default(),

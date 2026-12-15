@@ -25,6 +25,12 @@ names, such as `AXIO_DIR`, may change before the first release.
 
 ### Added
 
+- `edit_file` can apply several replacements to one file in a single
+  approval and write. Set `replace_all` on a replacement to change every
+  occurrence. The model receives counts and the first changed line,
+  while the approval still shows the diff
+  ([#72](https://github.com/axio-sh/axio/pull/72)).
+
 - `axio` with no arguments opens an interactive session: an inline
   transcript, a multi-line prompt editor, approvals that show an edit's
   diff, Esc to stop a running command, Ctrl+C to stop the turn, and
