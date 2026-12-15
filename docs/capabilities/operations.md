@@ -838,7 +838,9 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
       subscription's usage before each fix and stops before one the
       usage refuses. Every build, test run and Axio run has a time
       limit, and each fix's folder, its build output included, is
-      removed when the fix ends.
+      removed when the fix ends. A fix that does not pass keeps Axio's
+      events, keys redacted, beside the record, readable only by the
+      user, and its record entry names the file.
   11. A maintainer command that runs no model and needs no key checks
       that each past fix's regression tests fail at its parent with its
       test files and pass at the fix, and that its report names no code
@@ -850,7 +852,10 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `42b5a02`. It read the subscription's usage before and after, stopped
   Axio during its tests, continued the session and judged the result.
   The edit task's first live run is still to come. The past-fixes
-  task's harness is in place and its live result is pending.
+  task's first live run, on 16 December 2026 UTC at `84cae71`, passed 2
+  of 4 fixes: `terminal-controls` and `killed-commands`. The other two
+  stopped at their token allowances after more than 100 tool calls each
+  without changing a file.
   `--verify-tasks` held for all four of its fixes on macOS on
   16 December 2026.
   Statements 1 to 11 hold offline, against a fake `axio` that plays

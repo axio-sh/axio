@@ -26,7 +26,10 @@ adds its entry under Unreleased.
   fix has its own token allowance, and the check reads the
   subscription's usage before each one. `--verify-tasks` checks the
   table without a model or key
-  ([#102](https://github.com/umbral-au/axio/pull/102)).
+  ([#102](https://github.com/umbral-au/axio/pull/102)). A fix that does
+  not pass keeps Axio's events beside the record, keys redacted, so its
+  run can be read afterwards
+  ([#103](https://github.com/umbral-au/axio/pull/103)).
 
 - The manual **Alpha release** workflow builds and tests the archives
   on all three platforms exactly as the rehearsal does, checks each

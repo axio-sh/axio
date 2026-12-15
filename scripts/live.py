@@ -78,6 +78,7 @@ TIMEOUT = 600.0
 DRAIN = 10.0
 
 RECORD_VARIABLE = "AXIO_LIVE_RECORD"
+TRANSCRIPTS = "live-transcripts"
 RECORD_NAME = "live-spending.json"
 # Format 2 adds runs covered by a subscription, which have no dollar cost.
 RECORD_FORMAT = 2
@@ -816,6 +817,8 @@ class Watched:
     # The command of each shell call, by its call id.
     commands: dict = field(default_factory=dict)
     errors: collections.deque = field(default_factory=lambda: collections.deque(maxlen=20))
+    # Every line Axio wrote to stdout, kept for a run that does not pass.
+    transcript: list = field(default_factory=list)
 
 
 def reply_cost(cost, request):
@@ -909,6 +912,7 @@ def watch(process, plan, allowance, carried=0, tests=None):
                 continue
             if line is None:
                 break
+            seen.transcript.append(line)
             try:
                 event = json.loads(line, parse_float=Decimal)
             except ValueError:
@@ -2034,14 +2038,39 @@ def run_past_fix(plan, axio, env, record, path, head, versions, clock, say, usag
         entry.update(outcome=outcome, reason=reason, counted_tokens=used, tests=results,
                      changed=edited)
         counts(entry, watched)
+        kept = None
+        if outcome != "passed" and seen and seen.transcript:
+            try:
+                kept = keep_transcript(path, entry, seen, env)
+                entry["transcript"] = str(kept)
+            except OSError as error:
+                say(f"{label}: could not keep its transcript: {error.strerror}.", error=True)
         save_record(path, record)
         say(f"{label}: {reason}. {entry['input_tokens']:,} input and {entry['output_tokens']:,} "
             f"output tokens. Counted {used:,} tokens.")
+        if kept:
+            say(f"Kept its transcript in {kept}.")
         return outcome, entry
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         if folder.exists():
             say(f"Could not remove {folder}. Remove it by hand.", error=True)
+
+
+def keep_transcript(path, entry, seen, env):
+    """Writes a past fix's events, and Axio's last lines on stderr, beside
+    the record when the fix did not pass, so what Axio did can be read
+    afterwards. The run's folder is gone by then."""
+    folder = Path(path).parent / TRANSCRIPTS
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lines = [line if line.endswith("\n") else line + "\n" for line in seen.transcript]
+    lines += [json.dumps({"type": "stderr", "text": text.rstrip("\n")}) + "\n"
+              for text in seen.errors]
+    target = folder / f"{entry['time'].replace(':', '')}-{entry['fix']}.jsonl"
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(redacted("".join(lines), env))
+    return target
 
 
 @contextlib.contextmanager

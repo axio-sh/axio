@@ -301,8 +301,10 @@ source. The check then runs the regression tests itself. A fix passes
 when they pass, its test files are still the fix's versions byte for
 byte, only Rust files outside the tests have changed and nothing
 outside the project has.
-Otherwise it fails and names each reason. The task runs on Linux and
-macOS, and needs `git`, `cargo` and a checkout with `main`'s history.
+Otherwise it fails and names each reason. A fix that does not pass
+keeps Axio's events and its last lines on stderr, keys redacted, in
+`live-transcripts` beside the record, readable only by you, so you can
+see what Axio did. The task runs on Linux and macOS, and needs `git`, `cargo` and a checkout with `main`'s history.
 
 ```sh
 just live --task past-fixes --dry-run             # each fix's token bound

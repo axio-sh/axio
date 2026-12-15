@@ -3331,7 +3331,11 @@ and `counted_tokens`, and `usage_before` and `usage_after`, each
 window's percent and status, or null when the usage could not be read
 after the run. A past fix's run has the same fields, with `fix`,
 `fix_commit` and `pull_request`, each regression test's result in
-`tests` and the paths it changed in the project in `changed`. After the
+`tests` and the paths it changed in the project in `changed`. A fix that does not
+pass also has `transcript`, the path of Axio's events from its run, with
+its last lines on stderr and any key redacted. The file is in
+`live-transcripts` beside the record, created readable only by its
+owner, since the run's own folder is removed when the fix ends. After the
 fixes, the check appends one entry with `summary: true`, the fixes it
 was given, how many `passed` of the `total` and the tokens they
 counted. A run is appended as `provisional`
