@@ -357,7 +357,7 @@ The last column lists the work each change depends on.
 | 34 | `feat(interactive): run slash commands locally` | A menu on `/`, with local `/help`, `/model`, `/new` and `--model`. An unknown command never reaches the model | 25, 30 |
 | 35 | `feat(interactive): show command output live` | Show bounded output and elapsed time while a command runs. Open an activity row for details and report activity on stderr in `ask` text mode | 34 |
 | 36 | `feat(tools): keep full tool output retrievable` | Keep the head and tail inline. Save full output for reading by range or search across resume and fork | 31 |
-| 37 | `feat(tools): make several edits in one call` | Apply multiple replacements or replace all matches. Refuse placeholders, preserve untouched bytes and return a compact result | 30 |
+| 37 | `feat(tools): make several edits in one call`, [#72](https://github.com/axio-sh/axio/pull/72) | Apply multiple replacements or replace all matches. Refuse placeholders, preserve untouched bytes and return a compact result | 30 |
 | 38 | `feat(tools): run commands in the background` | Start, poll, read and stop commands by handle. Clean up process groups on exit | 36 |
 | 39 | `feat(interactive): render markdown and wrap words` | Render Markdown, wrap at word boundaries and let users expand a summary of an applied diff | 35 |
 | 40 | `feat(session): undo a turn's file changes` | Check recorded hashes before restoring edited files. Identify changes made by commands and summarise changed files on resume | 37 |
