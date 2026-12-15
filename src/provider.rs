@@ -343,6 +343,20 @@ pub(crate) fn route<'a>(
     settings: &Settings,
     source: &str,
 ) -> Result<Route<'a>, String> {
+    route_with(given, source, |name| settings.endpoint(name).is_some())
+}
+
+pub(crate) fn route_with<'a>(
+    given: &'a str,
+    source: &str,
+    has_endpoint: impl FnOnce(&str) -> bool,
+) -> Result<Route<'a>, String> {
+    if given.starts_with(':') {
+        return Err(format!("{source} has a missing provider before the colon."));
+    }
+    if let Some((_, "")) = given.split_once(':') {
+        return Err(format!("{source} needs a model id after the colon."));
+    }
     if let Some(id) = given.strip_prefix(OPENAI) {
         return Ok(Route::OpenAi(id));
     }
@@ -354,7 +368,7 @@ pub(crate) fn route<'a>(
     }
     match given.split_once(':') {
         None => Ok(Route::OpenAi(given)),
-        Some((name, id)) if settings.endpoint(name).is_some() => Ok(Route::Endpoint { name, id }),
+        Some((name, id)) if has_endpoint(name) => Ok(Route::Endpoint { name, id }),
         Some((name, _)) => Err(unknown(name, given, source)),
     }
 }
@@ -362,7 +376,7 @@ pub(crate) fn route<'a>(
 /// The refusal of `given`, from `source`, whose provider `name` is
 /// neither built in nor one of the user's endpoints. Model ids are not
 /// secret, so it shows how to keep `given` as an OpenAI id.
-pub(crate) fn unknown(name: &str, given: &str, source: &str) -> String {
+fn unknown(name: &str, given: &str, source: &str) -> String {
     format!(
         "{source} names an unknown provider, {name}. Use openai:, anthropic:, opencode-go: or \
          an endpoint from your user settings. To keep a model ID that contains a colon, write \

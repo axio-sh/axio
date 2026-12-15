@@ -101,7 +101,8 @@ const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\
     opencode-go:ID uses OPENCODE_GO_API_KEY.\n\
     Or save a key with axio auth set openai, anthropic or opencode-go.\n\
-    Use NAME:ID on the endpoint NAME in your user settings.";
+    Use NAME:ID on the endpoint NAME in your user settings.\n\
+    For an OpenAI id containing a colon, use openai:ID.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 /// How often the loop wakes without input, to notice a resize, a resume

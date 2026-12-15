@@ -257,8 +257,9 @@ pub(crate) fn filter(rows: &[Row], query: &str) -> Vec<usize> {
 /// is one line naming the candidates, or refusing an unknown provider as
 /// a launch does.
 pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<String, String> {
-    if let Some(row) = rows.iter().find(|row| row.spec == text) {
-        return Ok(row.spec.clone());
+    if text.contains(':') {
+        return crate::provider::route_with(text, "/model", |name| endpoints.contains(&name))
+            .map(|route| route.spec());
     }
     let named: Vec<&Row> = rows
         .iter()
@@ -266,12 +267,6 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
         .collect();
     if let [row] = named[..] {
         return Ok(row.spec.clone());
-    }
-    if let Some((provider, id)) = text.split_once(':')
-        && !id.is_empty()
-        && (BUILT_IN.contains(&provider) || endpoints.contains(&provider))
-    {
-        return Ok(text.to_owned());
     }
     let found: Vec<&Row> = if named.is_empty() {
         filter(rows, text)
@@ -283,18 +278,10 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
     };
     match &found[..] {
         [row] => Ok(row.spec.clone()),
-        // A launch refuses the same provider with the same words.
-        [] => Err(match text.split_once(':') {
-            Some((provider, _))
-                if !BUILT_IN.contains(&provider) && !endpoints.contains(&provider) =>
-            {
-                crate::provider::unknown(provider, text, "/model")
-            }
-            _ => format!(
-                "No model Axio knows matches {text}. To use another, name its provider, such \
-                 as openai:{text}."
-            ),
-        }),
+        [] => Err(format!(
+            "No model Axio knows matches {text}. To use another, name its provider, such \
+             as openai:{text}."
+        )),
         found => {
             let specs: Vec<&str> = found.iter().take(5).map(|row| row.spec.as_str()).collect();
             let listed = match &specs[..] {
