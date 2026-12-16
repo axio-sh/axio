@@ -31,7 +31,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-020 | Prompt history and search | ✓ | 05 | Partially implemented |
 | TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Partially implemented |
 | TUI-022 | Compose in an external editor |  | 07 | Implemented |
-| TUI-023 | User-configurable key bindings |  | 07 | Planned |
+| TUI-023 | User-configurable key bindings |  | 07 | Partially implemented |
 | TUI-024 | Command list | ✓ | 05 | Partially implemented |
 | TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Partially implemented |
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
@@ -723,8 +723,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. A binding that conflicts with another is reported with its line
      number and the default remains active.
   3. Ctrl+C cannot be rebound.
-- **Verification.** Unit test; PTY script.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
+- **Verification.** `exchanges_are_single_step_and_conflicts_fail_closed`,
+  `custom_shortcuts_replace_defaults_and_leave_ctrl_c_available`,
+  `conflicting_shortcuts_report_the_line_and_keep_defaults`,
+  `project_shortcuts_cannot_change_the_draft_keys` and
+  `rebound_enter_cannot_answer_an_approval`.
+- **Stage.** 07 · **Status.** Partially implemented. User key replacements
+  support alternatives and exchanges. A conflict rejects the entire
+  file with a line number. Ctrl+C, approval prompts, hidden credential
+  entry and literal characters stay fixed. Some inline reminders still
+  name default keys. · **Docs.** [Commands and keys](../interaction.md#the-prompt-editor)
 
 ## TUI-024 · Command list
 

@@ -124,7 +124,8 @@ impl Session {
             self.status.cost.map(|cost| crate::usage::cost(Some(cost))),
             folder,
             Some(turn),
-            (!self.details.is_empty()).then(|| "Ctrl+O details".to_owned()),
+            (!self.details.is_empty())
+                .then(|| format!("{} details", self.bindings.label(axio_term::Key::ctrl('o')))),
         ]
         .into_iter()
         .flatten()

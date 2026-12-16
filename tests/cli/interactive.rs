@@ -710,6 +710,21 @@ fn a_file_that_changes_while_its_edit_waits_withdraws_the_approval() {
 }
 
 #[test]
+fn rebound_enter_cannot_answer_an_approval() {
+    let workspace = Workspace::new();
+    workspace.put("data/keybindings.conf", "Enter = F8\n");
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\x1b[19~", PROPOSAL);
+    session.shows("y yes · n no · Esc declines");
+    session.type_until(b"\x1b[19~n", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn stray_input_never_answers_an_approval() {
     let workspace = Workspace::new();
     let script = edit_script(&workspace);

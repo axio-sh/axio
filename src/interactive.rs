@@ -84,6 +84,7 @@ mod copy;
 mod diff;
 mod external;
 mod history;
+mod keys;
 mod layout;
 mod mentions;
 pub(crate) mod models;
@@ -324,6 +325,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     for notice in &loaded.notices {
         transcript.notice(Notice::Failure, notice);
     }
+    let bindings = keys::Bindings::load(places.config.as_deref(), &mut transcript);
     let (profiles, design) = appearance::Profiles::load(places.config.as_deref());
     transcript.presentation(design.appearance(), design.spacing == "compact");
     if profiles.damaged() {
@@ -370,6 +372,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         terminal,
         inline: Inline::new(size, caps),
         profiles,
+        bindings,
         design,
         group: activity::Group::default(),
         searching: None,
@@ -713,6 +716,7 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 struct Session {
     terminal: Terminal,
     inline: Inline,
+    bindings: keys::Bindings,
     profiles: appearance::Profiles,
     design: appearance::Design,
     group: activity::Group,
@@ -941,7 +945,17 @@ impl Session {
             if let Some(Picker::Models(picker)) = &mut self.picker {
                 picker.expire();
             }
-            for event in events.drain(..) {
+            for mut event in events.drain(..) {
+                if let Event::Key(key) = &mut event
+                    && self.approval.is_none()
+                    && !matches!(&self.picker, Some(Picker::Models(p)) if p.hidden())
+                {
+                    let Some(mapped) = self.bindings.resolve(*key) else {
+                        chord = None;
+                        continue;
+                    };
+                    *key = mapped;
+                }
                 if matches!(event, Event::Key(_) | Event::Paste(_)) {
                     let prefix = chord.take();
                     if self.picker.is_none()

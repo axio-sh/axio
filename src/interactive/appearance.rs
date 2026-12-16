@@ -472,8 +472,12 @@ impl Session {
                     return;
                 }
                 format!(
-                    "Appearance shortcut: {}. Choose f2, f4 or off. Ctrl+O details · Ctrl+R history · Ctrl+G providers.",
-                    self.design.shortcut
+                    "Appearance shortcut: {}. Choose f2, f4 or off. {} details · {} history · {} providers.{}",
+                    self.design.shortcut,
+                    self.bindings.label(axio_term::Key::ctrl('o')),
+                    self.bindings.label(axio_term::Key::ctrl('r')),
+                    self.bindings.label(axio_term::Key::ctrl('g')),
+                    self.bindings.summary()
                 )
             }
             _ => unreachable!(),

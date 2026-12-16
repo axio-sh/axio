@@ -1386,3 +1386,46 @@ printf '\377' > "$1"
     assert!(session.exit().success());
     assert!(!workspace.data().join("sessions").exists());
 }
+
+#[test]
+fn custom_shortcuts_replace_defaults_and_leave_ctrl_c_available() {
+    let workspace = Workspace::new();
+    workspace.put("data/keybindings.conf", "Ctrl+R = F8, Alt+R\nF3 = F9\n");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"hello\x12!", "› hello!");
+    assert!(!session.visible().contains("Search prompts:"));
+    for shortcut in [b"\x1b[19~".as_slice(), b"\x1br"] {
+        session.type_until(shortcut, "Search prompts:");
+        session.type_until(b"\x03", "› hello!");
+        session.until("closed search", |s| !s.contains("Search prompts:"));
+    }
+    session.type_until(b"\x1b[20~", "AXIO / workspace");
+    session.type_until(b"\x1b[20~", "› hello!");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn conflicting_shortcuts_report_the_line_and_keep_defaults() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/keybindings.conf",
+        "# my keys\nCtrl+R = F8\nCtrl+O = F8\n",
+    );
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("keybindings.conf line 3");
+    session.type_until(b"\x12", "Search prompts:");
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn project_shortcuts_cannot_change_the_draft_keys() {
+    let workspace = Workspace::new();
+    workspace.put("work/.axio/keybindings.conf", "Ctrl+R = F8\n");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"\x12", "Search prompts:");
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+}

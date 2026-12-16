@@ -39,12 +39,32 @@ use crate::session::storage::{self, Access};
 use crate::{background, files, outputs, shell};
 
 mod save;
+
 #[cfg(test)]
 mod tests;
 mod trust;
 
 pub use save::{appearance, save_appearance, save_model, save_user};
 pub use trust::{Recorded, TRUST_FILE, Trust};
+
+/// Only the user's configuration folder supplies keyboard shortcuts.
+pub fn keybindings(config: &Path) -> io::Result<String> {
+    let path = config.join("keybindings.conf");
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => {}
+    }
+    let mut text = String::new();
+    storage::open(&path, Access::Read)?
+        .take(FILE_LIMIT + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > FILE_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
 
 /// The user's settings, in the configuration folder.
 pub const USER_FILE: &str = "user-settings.json";
