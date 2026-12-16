@@ -226,6 +226,14 @@ impl Transcript {
         self.blocks.is_empty()
     }
 
+    /// Bytes of titles and text waiting for the inline renderer.
+    pub fn pending_bytes(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|block| block.title.len() + block.body.len())
+            .sum()
+    }
+
     /// Capture display preferences at insertion so committed and pending rows agree.
     pub fn presentation(&mut self, appearance: crate::Appearance, compact: bool) {
         self.appearance = appearance;
@@ -285,6 +293,18 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn pending_text_counts_titles_and_replaced_output() {
+        let mut transcript = Transcript::new();
+        let id = transcript.output("Read");
+        transcript.append(id, "notes");
+        assert_eq!(transcript.pending_bytes(), 9);
+        transcript.replace(id, "界");
+        assert_eq!(transcript.pending_bytes(), 7);
+        transcript.pop_front();
+        assert_eq!(transcript.pending_bytes(), 0);
     }
 
     #[test]

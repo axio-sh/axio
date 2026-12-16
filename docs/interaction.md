@@ -46,6 +46,12 @@ large diff. Closing a view restores every mode it changed. Mouse
 reporting is on only inside these views. Pickers, approvals and
 questions stay inline.
 
+F3 or `/inspect` opens a read-only view even while a turn runs. The
+workspace follows the latest reply until you scroll back. End resumes
+following. Esc closes the view without interrupting work. Ctrl+C closes
+it and stops an active turn. Approvals and turn completion return to
+the inline editor with the draft intact.
+
 **Headless and protocol modes.** Without a terminal, or when `axio ask`
 runs one prompt, Axio never enters raw mode or prompts. Answers go to
 stdout and diagnostics to stderr; `--json` writes the event stream to
@@ -154,7 +160,7 @@ word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/queue` and
+`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/queue` and
 `/stop` run immediately. Other commands, including `/exit`, wait in
 the editor for you to submit again.
 The command and file menus keep the divider, prompt and workspace row

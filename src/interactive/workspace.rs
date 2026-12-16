@@ -13,11 +13,16 @@ pub(super) struct Workspace {
     mode: usize,
     selected: usize,
     scroll: usize,
+    follow: bool,
     split: usize,
     count: usize,
 }
 
 impl Workspace {
+    pub(super) fn invalidate(&mut self) {
+        self.painted = None;
+    }
+
     fn position(&self, size: Size) -> Position {
         (size, self.mode, self.selected, self.scroll, self.split)
     }
@@ -28,6 +33,11 @@ impl Workspace {
 
     pub fn key(&mut self, code: KeyCode, height: usize) {
         let page = height.saturating_sub(4).max(1);
+        match code {
+            KeyCode::Up | KeyCode::PageUp | KeyCode::Home => self.follow = false,
+            KeyCode::End | KeyCode::Tab | KeyCode::Left | KeyCode::Right => self.follow = true,
+            _ => {}
+        }
         match code {
             KeyCode::Tab => {
                 self.mode = (self.mode + 1) % MODES.len();
@@ -77,7 +87,12 @@ impl Workspace {
             }
             lines.push(rest);
         }
-        self.scroll = self.scroll.min(lines.len().saturating_sub(room));
+        let bottom = lines.len().saturating_sub(room.max(1));
+        self.scroll = if self.follow && self.mode == 0 && self.selected == 0 {
+            bottom
+        } else {
+            self.scroll.min(bottom)
+        };
         let mut rows = vec![format!(
             "AXIO / {}   ·   {} of {}   ·   Tab view",
             MODES[self.mode],
@@ -117,6 +132,13 @@ impl Workspace {
 }
 
 impl Session {
+    pub(super) fn close_workspace(&mut self) {
+        if matches!(self.picker, Some(Picker::Workspace(_))) {
+            self.picker = None;
+            self.control.close();
+        }
+    }
+
     pub(super) fn open_workspace(&mut self) {
         let mode = MODES
             .iter()
@@ -124,6 +146,7 @@ impl Session {
             .unwrap_or(0);
         self.picker = Some(Picker::Workspace(Workspace {
             mode,
+            follow: self.pending_prompt.is_some(),
             split: 36,
             ..Workspace::default()
         }));
@@ -140,24 +163,27 @@ impl Session {
         let Some(Picker::Workspace(view)) = &mut self.picker else {
             return Ok(());
         };
-        // The inspector is read-only between turns. Re-entry must always paint.
+        // A resumed terminal always needs a frame, even at the same size.
         let size = self.inline.size();
         if self.terminal.in_view() && !view.needs_frame(size) {
             return Ok(());
         }
+        let live = self.turn.is_some();
         let mut side = Vec::new();
         let mut body = String::new();
         match view.mode {
             0 => {
+                let mut prompts = self
+                    .pending_prompt
+                    .iter()
+                    .chain(self.prompts.iter().rev())
+                    .take(100);
                 side.extend(
-                    self.prompts
-                        .iter()
-                        .rev()
-                        .take(100)
+                    prompts
+                        .clone()
                         .map(|p| p.lines().next().unwrap_or("").to_owned()),
                 );
-                let at = self.prompts.len().checked_sub(view.selected + 1);
-                if let Some(prompt) = at.and_then(|i| self.prompts.get(i)) {
+                if let Some(prompt) = prompts.nth(view.selected) {
                     body.push_str("› ");
                     body.push_str(prompt);
                     body.push_str("\n\n");
@@ -197,7 +223,7 @@ impl Session {
                 side.extend(self.details.iter().rev().map(|(title, _)| title.clone()));
                 body = format!(
                     "{} prompts · {} queued · {} recent calls\n\n",
-                    self.prompts.len(),
+                    self.prompts.len() + usize::from(self.pending_prompt.is_some()),
                     self.queued.len(),
                     self.details.len()
                 );
@@ -215,7 +241,26 @@ impl Session {
         view.count = side.len();
         view.selected = view.selected.min(side.len().saturating_sub(1));
         let body = sanitize(&body).replace('\t', "    ");
-        let rows = view.rows(self.inline.size(), &body, &side);
+        if !live {
+            view.follow = false;
+        }
+        let mut rows = view.rows(size, &body, &side);
+        if live && rows.len() > 1 {
+            let stage = if self.compacting.is_some() {
+                "Compacting"
+            } else if self.retrying.is_some() {
+                "Retrying"
+            } else if let Some((title, _)) = &self.searching {
+                title
+            } else if let Some(row) = self.rows.values().next() {
+                &row.title
+            } else if self.text.is_some() {
+                "Receiving reply"
+            } else {
+                "Waiting for reply"
+            };
+            *rows.last_mut().unwrap() = format!("{stage} · Esc close · Ctrl+C stop · Tab view");
+        }
         self.terminal.show_view(&rows, size)?;
         view.painted = Some(view.position(size));
         Ok(())
@@ -225,6 +270,23 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_workspace_tracks_the_tail_until_the_reader_scrolls_back() {
+        let mut view = Workspace {
+            follow: true,
+            ..Workspace::default()
+        };
+        let size = Size { cols: 40, rows: 4 };
+        let rows = view.rows(size, "one\ntwo\nthree", &[]);
+        assert_eq!(rows[2], "three");
+        view.key(KeyCode::Up, 4);
+        let rows = view.rows(size, "one\ntwo\nthree\nfour", &[]);
+        assert_eq!(rows[1], "one");
+        view.key(KeyCode::End, 4);
+        let rows = view.rows(size, "one\ntwo\nthree\nfour\nfive", &[]);
+        assert_eq!(rows[2], "five");
+    }
 
     #[test]
     fn a_static_view_redraws_only_for_visible_changes() {

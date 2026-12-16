@@ -16,7 +16,12 @@ impl Session {
     /// Lays out the footer, then draws.
     pub(super) fn draw(&mut self) -> io::Result<()> {
         if matches!(self.picker, Some(Picker::Workspace(_))) {
-            return self.workspace_rows();
+            // The alternate screen cannot commit lines to normal scrollback.
+            // Return inline before a long turn accumulates too much output.
+            if self.transcript.pending_bytes() < 256 * 1024 {
+                return self.workspace_rows();
+            }
+            self.close_workspace();
         }
         self.terminal.close_view()?;
         self.count_seconds();
