@@ -89,6 +89,52 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+/// Unmatched word and punctuation spans on one side of a replacement.
+/// Break ties consistently when the other side is rendered.
+/// Limit the longest-common-subsequence table even on generated files.
+pub fn changed_words(text: &str, other: &str) -> Vec<std::ops::Range<usize>> {
+    const MAX: usize = 128;
+    if text.len() > 4096 || other.len() > 4096 || text == other {
+        return Vec::new();
+    }
+    let a: Vec<_> = text.split_word_bound_indices().take(MAX + 1).collect();
+    let b: Vec<_> = other.split_word_bounds().take(MAX + 1).collect();
+    if a.len() > MAX || b.len() > MAX {
+        return Vec::new();
+    }
+    let stride = b.len() + 1;
+    let mut lengths = vec![0u8; (a.len() + 1) * stride];
+    for (i, (_, word)) in a.iter().enumerate().rev() {
+        for (j, other) in b.iter().enumerate().rev() {
+            let at = i * stride + j;
+            lengths[at] = if word == other {
+                1 + lengths[at + stride + 1]
+            } else {
+                lengths[at + stride].max(lengths[at + 1])
+            };
+        }
+    }
+    let prefer_other = text < other;
+    let (mut i, mut j) = (0, 0);
+    let mut changed = Vec::new();
+    while let Some(&(start, word)) = a.get(i) {
+        let at = i * stride + j;
+        if b.get(j) == Some(&word) {
+            j += 1;
+        } else if j < b.len()
+            && (lengths[at + 1] > lengths[at + stride]
+                || (lengths[at + 1] == lengths[at + stride] && prefer_other))
+        {
+            j += 1;
+            continue;
+        } else {
+            changed.push(start..start + word.len());
+        }
+        i += 1;
+    }
+    changed
+}
+
 /// Appends a count with thousands separated by commas, such as `1,240`.
 pub(crate) fn push_grouped(text: &mut String, count: usize) {
     let digits = count.to_string();
@@ -534,6 +580,25 @@ mod tests {
         assert_eq!(row.text(), "ab…");
         assert_eq!(row.width(), 3);
         assert_eq!(truncate(&plain("abc"), 0, &mut Pool::default()).width(), 0);
+    }
+
+    #[test]
+    fn changed_words_keep_shared_tokens_and_unicode_clusters_whole() {
+        let old = "let old = café + 42;";
+        let new = "let fresh = café + 52;";
+        let spans: Vec<_> = changed_words(old, new)
+            .into_iter()
+            .map(|r| &old[r])
+            .collect();
+        assert_eq!(spans, ["old", "42"]);
+        let emoji = "a 👩‍💻 e\u{301}";
+        let spans: Vec<_> = changed_words(emoji, "a 🙂 e")
+            .into_iter()
+            .map(|r| &emoji[r])
+            .collect();
+        assert_eq!(spans, ["👩‍💻", "e\u{301}"]);
+        assert!(changed_words("same", "same").is_empty());
+        assert!(changed_words(&"x ".repeat(400), "y").is_empty());
     }
 
     #[test]

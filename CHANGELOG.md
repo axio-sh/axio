@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- See which words changed in paired lines when reviewing a proposed diff with `d`, including with colour disabled. ([#157](https://github.com/umbral-au/axio/pull/157))
+
 - Set multiple shortcuts in the user’s `keybindings.conf`. Conflicts report the line and keep the defaults. ([#153](https://github.com/umbral-au/axio/pull/153))
 
 - Press Ctrl+X then Ctrl+E while idle to edit the draft in `VISUAL` or `EDITOR` and return to Axio for review. ([#151](https://github.com/umbral-au/axio/pull/151))
