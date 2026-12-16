@@ -42,6 +42,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Combine small updates to a streaming line into fewer redraws while keeping input responsive. ([#128](https://github.com/umbral-au/axio/pull/128))
+
 - Keep menu choices visible in short windows and clarify what Enter does in narrow file pickers. ([#126](https://github.com/umbral-au/axio/pull/126))
 
 - Point to `/provider` in the footer and `/status` when setup is incomplete. ([#125](https://github.com/umbral-au/axio/pull/125))

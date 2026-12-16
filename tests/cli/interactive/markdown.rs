@@ -118,3 +118,25 @@ fn an_applied_diff_folds_after_twenty_rows_and_its_details_hold_the_rest() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn streaming_tiny_chunks_keeps_a_live_draft_and_records_the_exact_reply() {
+    let workspace = Workspace::new();
+    let mut steps = vec![json!({"text":"Arrival "}), json!({"pause_ms":400})];
+    let body = "界 café ".repeat(48);
+    steps.extend(body.chars().map(|c| json!({"text":c.to_string()})));
+    steps.push(json!({"text":"finished."}));
+    workspace.put("burst.json", &json!({"replies":[steps]}).to_string());
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("burst.json")));
+    session.type_until(b"go\r", "Arrival");
+    session.type_until(b"next draft", "› next draft");
+    session.shows("finished.");
+    session.idle();
+    assert!(session.visible().contains("› next draft"));
+    session.type_until(b"\x15", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    let reply = records.iter().find(|r| r["kind"] == "item").unwrap();
+    assert_eq!(reply["body"]["text"], format!("Arrival {body}finished."));
+}
