@@ -66,6 +66,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Keep queued prompts in the draft when stopping a turn just as it finishes. ([#155](https://github.com/umbral-au/axio/pull/155))
+
 - Combine small updates to a streaming line into fewer redraws while keeping input responsive. ([#128](https://github.com/umbral-au/axio/pull/128))
 
 - Keep menu choices visible in short windows and clarify what Enter does in narrow file pickers. ([#126](https://github.com/umbral-au/axio/pull/126))

@@ -507,7 +507,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   on, a second Esc within 1 s stops the turn, and Ctrl+C stops the turn
   and its command. Esc reaches a command from the moment its row shows,
   so Esc or a stopped turn during its preparation keeps it from
-  starting. Statement 2 holds with that 1 s window. For
+  starting. Input is handled before later worker updates. Stop keeps
+  queued follow-ups in the draft even when completion races with it.
+  See `stop_input_precedes_a_ready_completion_and_prevents_queue_dispatch`
+  and `stopping_returns_the_queue_and_partial_draft_in_order`.
+  Statement 2 holds with that 1 s window. For
   statement 1, Ctrl+C during a streamed Messages reply stops the turn,
   closes the connection and leaves a ready editor whose next prompt
   runs, but the 100 ms budget is not measured and there are no delegated

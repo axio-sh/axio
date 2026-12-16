@@ -351,7 +351,10 @@ prompts. After a successful turn, Axio sends them together as one new
 prompt. `/queue` shows the count. Up on an empty draft takes back the
 latest prompt. `/queue edit` moves all waiting prompts to the editor in
 order without stopping the turn. `/stop` or Ctrl+C stops the turn and
-returns queued work to the draft. During an approval, use Ctrl+C.
+returns queued work to the draft ahead of any unfinished text.
+The editor reports how many prompts came back. If a stop arrives
+just before the completion message, queued prompts still return
+for review. During an approval, use Ctrl+C.
 
 **Planned steering.** A steer would reach the current turn after a
 running tool or model response and before the next request. Follow-ups

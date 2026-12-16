@@ -386,6 +386,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         backend,
         running: Arc::default(),
         turn: None,
+        stopping: false,
         text: None,
         answer: copy::Answer::default(),
         replies: workspace::Replies::default(),
@@ -733,6 +734,7 @@ struct Session {
     running: Arc<Running>,
     /// Stops the running turn.
     turn: Option<axio_core::Cancel>,
+    stopping: bool,
     /// The assistant text being streamed.
     text: Option<BlockId>,
     /// The text blocks of the reply in progress, which a reply that
@@ -900,13 +902,7 @@ impl Session {
                     }
                     Message::Index { generation, result } => self.indexed(generation, result),
                 }
-                next = match frame {
-                    Some(at) => self
-                        .messages
-                        .recv_timeout(at.saturating_duration_since(Instant::now()))
-                        .ok(),
-                    None => self.messages.try_recv().ok(),
-                };
+                next = next_in_frame(&self.messages, frame, reading);
             }
             if let (Some(wait), Some(since)) = (self.decoder.wait_for(), self.waiting_since)
                 && since.elapsed() >= wait
@@ -1549,8 +1545,9 @@ impl Session {
         self.transcript.notice(notice, why);
     }
 
-    fn stop_turn(&self) {
+    fn stop_turn(&mut self) {
         if let Some(turn) = &self.turn {
+            self.stopping = true;
             turn.request();
         }
         self.running.stop();
@@ -3165,6 +3162,7 @@ impl Session {
     /// user stopped before it was sent. It was not recorded.
     fn refused(&mut self, prompt: String, message: Option<String>) {
         self.pending_prompt = None;
+        self.stopping = false;
         self.turn = None;
         self.control.set_work(Work::Idle);
         if self.approval.take().is_some() {
@@ -3211,6 +3209,7 @@ impl Session {
         if self.approval.take().is_some() {
             self.control.close();
         }
+        let stopping = std::mem::take(&mut self.stopping);
         self.turn = None;
         self.control.set_work(Work::Idle);
         if let Some(usage) = &usage {
@@ -3225,12 +3224,17 @@ impl Session {
         if self.queued.is_empty() || self.closing {
             return;
         }
-        if outcome.is_ok() {
+        if submit_queue(outcome, stopping, failure.as_deref()) {
             let queued = std::mem::take(&mut self.queued);
             self.submit(queued.join("\n\n"));
         } else {
-            // A stopped turn sends nothing more: the drafts come back.
+            let count = self.queued.len();
+            let noun = if count == 1 { "prompt" } else { "prompts" };
             self.restore_drafts(None);
+            self.transcript.notice(
+                Notice::Info,
+                &format!("{count} queued {noun} restored to the draft."),
+            );
         }
     }
 
@@ -3299,6 +3303,28 @@ impl Session {
         while !self.inline.flush(&mut out)? {}
         close_view.and(out.flush())
     }
+}
+
+// Handle input before a later worker event can change what the keys mean.
+fn next_in_frame(
+    messages: &Receiver<Message>,
+    frame: Option<Instant>,
+    reading: bool,
+) -> Option<Message> {
+    if reading {
+        return None;
+    }
+    match frame {
+        Some(at) => messages
+            .recv_timeout(at.saturating_duration_since(Instant::now()))
+            .ok(),
+        None => messages.try_recv().ok(),
+    }
+}
+
+// The worker can have finished successfully just before the stop request.
+fn submit_queue(outcome: Result<(), Stop>, stopping: bool, failure: Option<&str>) -> bool {
+    outcome.is_ok() && !stopping && failure.is_none()
 }
 
 fn stream_deadline(frame: Option<Instant>, message: &Message) -> Option<Instant> {
@@ -3376,6 +3402,44 @@ fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
 #[cfg(test)]
 mod pacing {
     use super::*;
+
+    #[test]
+    fn stop_input_precedes_a_ready_completion_and_prevents_queue_dispatch() {
+        let (sender, receiver) = mpsc::channel();
+        let completed = || {
+            Message::Worker(Update::Ended {
+                outcome: Ok(()),
+                failure: None,
+                usage: None,
+                details: None,
+            })
+        };
+        sender.send(Message::Input(vec![3])).unwrap();
+        sender.send(completed()).unwrap();
+        assert!(matches!(
+            next_in_frame(&receiver, None, false),
+            Some(Message::Input(_))
+        ));
+        assert!(next_in_frame(&receiver, None, true).is_none());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Message::Worker(Update::Ended { .. }))
+        ));
+        assert!(!submit_queue(Ok(()), true, None));
+        assert!(!submit_queue(Ok(()), false, Some("recording failed")));
+        assert!(!submit_queue(Err(Stop::Cancelled), false, None));
+        assert!(submit_queue(Ok(()), false, None));
+        sender.send(completed()).unwrap();
+        sender.send(Message::Input(vec![3])).unwrap();
+        assert!(matches!(
+            next_in_frame(&receiver, None, false),
+            Some(Message::Worker(Update::Ended { .. }))
+        ));
+        assert!(matches!(
+            next_in_frame(&receiver, None, false),
+            Some(Message::Input(_))
+        ));
+    }
 
     #[test]
     fn only_continuing_text_can_wait_for_the_next_frame() {
