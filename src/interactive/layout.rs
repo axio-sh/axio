@@ -407,6 +407,10 @@ impl Session {
             if room_for_menu >= 2 {
                 above.push(vec![(hint.into(), DIM)]);
             }
+        } else if room_for_menu > 0
+            && let Some(value) = self.completion()
+        {
+            above.push(vec![(format!("Tab: {value}"), DIM)]);
         } else if self.mention_token().is_some() && !self.mentions.hidden {
             let draft = self.control.editor().text();
             let cursor = self.control.editor().cursor();

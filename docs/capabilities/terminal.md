@@ -572,6 +572,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** Unit test of the editor state machine; PTY script;
   hosted benchmark.
 - **Stage.** 05 · **Status.** Partially implemented: the `axio-term` editor
+  supports Ctrl+Home and Ctrl+End across the whole draft. It
   edits multiline drafts by grapheme cluster, word and line, wraps words
   at the window width and shows the placeholder. `/composer` selects
   bare, rules, box or band for this session. See
@@ -663,7 +664,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   which the interactive session's approvals rely on. A paste whose end
   never arrives keeps at most 1 MiB and gives way to Ctrl+C next to a
   500 ms pause. Completing a file mention replaces only its token, so a
-  placeholder elsewhere in the draft keeps its paste. A draft that comes
+  placeholder elsewhere in the draft keeps its paste. F6 beside a label
+  expands its content for editing. See
+  `expand_adjacent_paste_edit_and_undo_without_losing_other_blocks`. A draft that comes
   back after a refusal, a declined read or a stop gets its placeholders
   back, ahead of the draft being typed, which keeps its own. Evidence:
   `crates/axio-term/src/editor/tests.rs`
@@ -734,7 +737,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   built-in commands drives the menu that `/` opens, which filters as you
   type, completes with Tab and runs with Enter, and `/help`, and decides
   what a sent draft is. `/palette` searches names and descriptions and
-  inserts a command for review. Short menus keep the selected command
+  inserts a command for review. Tab also completes unique appearance
+  arguments. See `tab_completes_design_arguments_without_running_or_erasing_undo`. Short menus keep the selected command
   above the draft in preference to key hints. Narrow menus omit the
   argument column. See `short_windows_keep_the_choice_visible_above_the_draft`.
   Model, session, activity and branch

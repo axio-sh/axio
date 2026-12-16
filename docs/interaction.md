@@ -112,6 +112,8 @@ line-editing keys, a kill ring and undo (Ctrl+_).
 | --- | --- |
 | Enter | Send. While Axio works, steer the current turn |
 | Alt+Enter | While Axio works, queue a follow-up for after the turn |
+| Ctrl+Home or Ctrl+End | Jump to the start or end of the draft |
+| F6 next to a paste label | Expand the paste for editing. Ctrl+_ undoes expansion. |
 | Shift+Enter, Ctrl+J, or `\` then Enter | New line |
 | Ctrl+G | Open providers while idle, keeping the draft |
 | Up, Down, Ctrl+R | Move between lines, then through history; search history |
@@ -159,6 +161,8 @@ editor, nothing is sent, and the closest known command is named. A first
 word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
+Tab also fills a unique layout, saved profile, theme, composer, activity
+or appearance shortcut prefix at the end of the draft. Enter applies it.
 The [command reference](commands.txt) matches `/help`. During a turn,
 `/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/queue` and
 `/stop` run immediately. Other commands, including `/exit`, wait in

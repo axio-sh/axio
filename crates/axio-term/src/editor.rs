@@ -217,6 +217,20 @@ impl Editor {
             (KeyCode::Right, CTRL | ALT) | (KeyCode::Char('f'), ALT) => {
                 self.cursor = self.word_end(self.cursor)
             }
+            (KeyCode::Home, CTRL) => self.cursor = 0,
+            (KeyCode::End, CTRL) => self.cursor = self.text.len(),
+            (KeyCode::F(6), NONE) => {
+                let Some(block) = self
+                    .ending_at(self.cursor)
+                    .or_else(|| self.starting_at(self.cursor))
+                    .cloned()
+                else {
+                    return false;
+                };
+                self.checkpoint(false);
+                self.cursor = block.range.start + block.content.len();
+                self.replace(block.range, &Fragment::text(&block.content));
+            }
             (KeyCode::Home, NONE) | (KeyCode::Char('a'), CTRL) => {
                 self.cursor = self.line_start(self.cursor)
             }

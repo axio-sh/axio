@@ -404,3 +404,28 @@ fn framing_a_paste_preserves_the_payload_across_resizes() {
     }
     assert_eq!(editor.take(), payload);
 }
+
+#[test]
+fn expand_adjacent_paste_edit_and_undo_without_losing_other_blocks() {
+    let mut e = typed("start\n");
+    let a = "界\n".repeat(24);
+    let b = "other\n".repeat(25);
+    e.paste(&a);
+    e.paste(&b);
+    let labels = e.text().to_owned();
+    press(&mut e, &[plain(KeyCode::Left), plain(KeyCode::F(6))]);
+    assert!(e.text().starts_with(&format!("start\n{a}")));
+    assert!(e.text().contains("[Pasted text 2"));
+    e.key(Key::ctrl('_'));
+    assert_eq!(e.text(), labels);
+    press(
+        &mut e,
+        &[
+            Key::new(KeyCode::Home, CTRL),
+            Key::char('A'),
+            Key::new(KeyCode::End, CTRL),
+            Key::char('Z'),
+        ],
+    );
+    assert_eq!(e.take(), format!("Astart\n{a}{b}Z"));
+}
