@@ -1250,3 +1250,33 @@ fn compact_conversation_changes_only_future_blocks() {
     tape.extend(draw(&mut inline, &mut transcript));
     assert_eq!(emulate(&tape, size), ["› First", "", "Answer", "› Again"]);
 }
+
+#[test]
+fn prompt_marks_follow_committed_prompts_once_and_never_enter_plain_text() {
+    for plain in [false, true] {
+        let mut transcript = Transcript::new();
+        let mut inline = Inline::new(
+            size(32, 12),
+            Capabilities {
+                plain,
+                ..Capabilities::default()
+            },
+        );
+        let mark = b"\x1b]133;A\x07";
+        transcript.prompt("one\ncontinued");
+        let mut bytes = draw(&mut inline, &mut transcript);
+        assert_eq!(count(&bytes, mark), usize::from(!plain));
+        inline.resize(size(24, 12));
+        bytes.extend(draw(&mut inline, &mut transcript));
+        let reply = transcript.text();
+        transcript.append(reply, "reply\x1b]133;A\x1b\\\n");
+        transcript.finish(reply, Outcome::Done);
+        transcript.prompt("two");
+        bytes.extend(draw(&mut inline, &mut transcript));
+        assert_eq!(count(&bytes, mark), if plain { 0 } else { 2 });
+        if !plain {
+            let visible = emulate(&bytes, inline.size());
+            assert_eq!(visible, ["› one", "  continued", "", "reply", "", "› two"]);
+        }
+    }
+}

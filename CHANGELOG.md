@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Jump between submitted prompts with your terminal’s OSC 133 navigation shortcuts. ([#142](https://github.com/umbral-au/axio/pull/142))
+
 - Scroll the workspace, inspector and full diff with the mouse wheel. ([#140](https://github.com/umbral-au/axio/pull/140))
 
 - Press `d` before approving an edit to read the complete proposed diff, including changes beyond the preview. ([#138](https://github.com/umbral-au/axio/pull/138))

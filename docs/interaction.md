@@ -39,6 +39,11 @@ than half the window, and the excess folds into a count such as
 when complete. Memory holds the live region and a bounded window of
 rendered rows. The session file holds the rest.
 
+**Jump between prompts.** Use your terminal’s previous and next
+prompt actions to move between submitted messages in scrollback.
+This requires OSC 133 support. Plain output omits the marks. In the
+F3 workspace, use Left and Right to move between recent turns.
+
 **One full-screen view at a time.** The alternate screen is used only
 for the workspace (F3), its inspector and the proposed diff review
 (`d`). The mouse wheel scrolls three rows per step in terminals that

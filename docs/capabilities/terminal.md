@@ -50,7 +50,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-039 | Reasoning display control |  | 05 | Planned |
 | TUI-040 | Search the session in the detail view |  | 07 | Partially implemented |
 | TUI-041 | Mouse wheel in full-screen views |  | 13 | Implemented |
-| TUI-042 | Jump between prompts |  | 13 | Planned |
+| TUI-042 | Jump between prompts |  | 13 | Partially implemented |
 | TUI-043 | Terminal hyperlinks |  | 07 | Planned |
 | TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
 | TUI-045 | Status line | ✓ | 05 | Partially implemented |
@@ -1202,7 +1202,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Terminals without support show no stray characters.
 - **Verification.** Replay; manual check on terminals that support the
   marks.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Rules](../interaction.md#rules)
+- **Stage.** 13 · **Status.** Partially implemented. Styled output emits
+  one OSC 133 A per committed prompt. Plain output emits none.
+  `prompt_marks_follow_committed_prompts_once_and_never_enter_plain_text`
+  and the terminal replay suite verify the count, partial writes and
+  visible text. Native jump shortcuts still need a manual check.
+  · **Docs.** [Rules](../interaction.md#rules)
 
 ## TUI-043 · Terminal hyperlinks
 
