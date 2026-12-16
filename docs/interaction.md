@@ -613,8 +613,11 @@ text and 3:1 for other marks against the real background. The
 background selects light or dark, and colour-scheme notifications
 (mode 2031) are followed live. Unreadable colours, or a non-empty
 `NO_COLOR`, leave only bold, dim, italic, underline, reverse and
-crossed out. Colour never carries meaning alone. Child processes
-receive `COLORFGBG`.
+crossed out. Colour never carries meaning alone. Colours the terminal
+does not report keep their existing defaults. Axio cannot correct the
+terminal's own default text contrast. When the scheme is known, shell
+commands receive `COLORFGBG` (`0;15` for light, `15;0` for dark)
+unless the environment already sets it.
 
 **Unicode width.** Widths follow the Unicode tables for East Asian
 width, emoji presentation, combining marks, variation selectors and ZWJ

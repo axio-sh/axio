@@ -544,3 +544,32 @@ fn a_cancelled_command_keeps_the_output_saved_so_far() {
     );
     finish(runtime);
 }
+
+#[test]
+fn commands_follow_the_session_colour_scheme_unless_explicitly_set() {
+    let scratch = Scratch::new();
+    let runtime = runtime();
+    let scheme = axio_runtime::shell::ColourScheme::default();
+    for explicit in [false, true] {
+        let vars = base_env()
+            .into_iter()
+            .filter(|(name, _)| name != "COLORFGBG")
+            .chain(explicit.then(|| ("COLORFGBG".into(), "7;4".into())));
+        let shell = Shell::new(scratch.path(), Environment::from_vars(vars, &[]))
+            .with_colour_scheme(scheme.clone());
+        for (light, value) in [(true, "0;15"), (false, "15;0")] {
+            scheme.set_light(light);
+            let ended = turn_with(
+                &shell,
+                &runtime,
+                &command(platform("env", "set")),
+                &Cancel::new(),
+            );
+            let (status, text) = result(&ended);
+            assert_eq!(status, Status::Done);
+            let expected = if explicit { "7;4" } else { value };
+            assert!(text.contains(&format!("COLORFGBG={expected}")));
+        }
+    }
+    finish(runtime);
+}

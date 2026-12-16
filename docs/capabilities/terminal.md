@@ -65,7 +65,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-054 | Notify when a turn ends or Axio waits |  | 07 | Implemented |
 | TUI-055 | Integrations for specific terminals and multiplexers |  | 13 | Deferred |
 | TUI-056 | Theme files and picker |  | 13 | Partially implemented |
-| TUI-057 | Colours follow the terminal palette | ✓ | 05 | Planned |
+| TUI-057 | Colours follow the terminal palette | ✓ | 05 | Implemented |
 | TUI-058 | Colour capability handling | ✓ | 05 | Partially implemented |
 | TUI-059 | Inline images in the transcript |  | 13 | Planned |
 | TUI-060 | Terminal setup guidance |  | 12 | Planned |
@@ -1601,8 +1601,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 13 · **Status.** Partially implemented. `/theme import`
   reads the user catalogue on demand. Custom accents paint a paired
   surface with a 4.5:1 floor on true colour and the standard indexed
-  cube. Basic terminals fall back to native colours. Terminal palette
-  queries and installed bundles remain open. Evidence includes
+  cube. Basic terminals fall back to native colours. Installed bundles remain open. Evidence includes
   `theme_import_previews_user_colours_and_saves_an_independent_copy`,
   `custom_theme_rejects_low_contrast_and_cancel_keeps_the_current_theme`
   and `custom_colours_require_contrast_and_survive_quantisation`.
@@ -1625,9 +1624,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A colour-scheme notification switches between light and dark
      without restart.
 - **Verification.** Unit test of contrast; replay.
-- **Stage.** 05 · **Status.** Planned. The native theme follows the base palette,
-  but the queries, the light and dark choice and the contrast checks are
-  not built. · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 05 · **Status.** Implemented. Reported colours and named accents
+  use a 4.5:1 threshold. Unreported native colours retain their defaults.
+  Evidence includes `colour_reports_refresh_a_live_draft_and_respect_no_color`,
+  `contrast_tracks_each_reported_colour_and_preserves_attributes_and_surfaces`
+  and `commands_follow_the_session_colour_scheme_unless_explicitly_set`. · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-058 · Colour capability handling
 
@@ -1653,8 +1654,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   spans with RGB and indexed colours. The host uses native styles by default and lets users select built-in themes.
   See `themed_footer_degrades_without_losing_text_or_attributes` and
   `theme_changes_preserve_scrollback_and_do_not_leak_styles` in the
-  inline renderer tests. Detecting unreadable colours needs the colour
-  queries. Evidence: `crates/axio-term/src/style.rs`
+  inline renderer tests. See TUI-057 for contrast checks. Evidence: `crates/axio-term/src/style.rs`
   (`environment_selects_colours_and_plain_mode`), `crates/axio-term/src/inline/tests.rs`
   (`without_colour_only_attributes_are_written` and
   `markdown_styles_its_text_and_keeps_marks_without_colour`) and `crates/axio-term/tests/replay.rs`

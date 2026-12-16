@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Follow light and dark terminal changes and drop hard-to-read accents without losing the draft. ([#198](https://github.com/umbral-au/axio/pull/198))
 - Switch between compact, comfortable and detailed layouts while keeping theme and status preferences. ([#196](https://github.com/umbral-au/axio/pull/196))
 - Choose footer fields with `/status fields` and see the approval policy during reviews. ([#194](https://github.com/umbral-au/axio/pull/194))
 - Preview custom colour pairs and import named themes from the user’s `themes.json`. ([#192](https://github.com/umbral-au/axio/pull/192))

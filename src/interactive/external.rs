@@ -106,6 +106,7 @@ impl Session {
         let result = self
             .terminal
             .with_restored(|| command.arg(&path).status())?;
+        self.colours.reenter();
         let (kind, message) = match result {
             Err(_) => (
                 Notice::Failure,

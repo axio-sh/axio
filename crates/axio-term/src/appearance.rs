@@ -23,7 +23,7 @@ pub struct Palette {
     indexed: [u8; 2],
 }
 
-fn luminance([r, g, b]: [u8; 3]) -> f64 {
+pub(crate) fn luminance([r, g, b]: [u8; 3]) -> f64 {
     let linear = |v: u8| {
         let c = f64::from(v) / 255.0;
         if c <= 0.04045 {
@@ -35,7 +35,7 @@ fn luminance([r, g, b]: [u8; 3]) -> f64 {
     0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
 
-fn readable(a: [u8; 3], b: [u8; 3]) -> bool {
+pub(crate) fn readable(a: [u8; 3], b: [u8; 3]) -> bool {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) >= 4.5 * (x.min(y) + 0.05)
 }

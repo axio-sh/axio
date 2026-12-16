@@ -146,6 +146,10 @@ impl fmt::Display for Key {
 /// A terminal's answer to one of the host's queries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reply {
+    /// Default foreground (10), background (11) or a base palette entry (1–6).
+    Colour { slot: u8, rgb: [u8; 3] },
+    /// A mode 2031 colour scheme change.
+    Scheme { light: bool },
     /// The kitty keyboard protocol's current flags, in answer to `CSI ? u`.
     /// Only terminals that support the protocol send it.
     Keyboard(u16),
@@ -192,6 +196,8 @@ pub const PASTE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Decodes terminal input. See the [module](self) documentation.
 #[derive(Debug, Default)]
 pub struct Decoder {
+    colours: bool,
+    osc: bool,
     state: State,
     /// Parameters and intermediates of a sequence, or the bytes of a
     /// character so far.
@@ -229,9 +235,48 @@ enum State {
     Paste,
 }
 
+fn colour(bytes: &[u8]) -> Option<Reply> {
+    let (slot, channels) = match bytes {
+        [b'1', n @ b'0'..=b'1', b';', rest @ ..] => (10 + n - b'0', rest),
+        [b'4', b';', n @ b'1'..=b'6', b';', rest @ ..] => (n - b'0', rest),
+        _ => return None,
+    };
+    let mut parts = channels.strip_prefix(b"rgb:")?.split(|&b| b == b'/');
+    let mut rgb = [0; 3];
+    for component in &mut rgb {
+        let digits = parts.next()?;
+        if !(1..=4).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let value = u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+        let max = (1u32 << (4 * digits.len())) - 1;
+        *component = ((value * 255 + max / 2) / max) as u8;
+    }
+    parts
+        .next()
+        .is_none()
+        .then_some(Reply::Colour { slot, rgb })
+}
+
 impl Decoder {
     pub fn new() -> Decoder {
         Decoder::default()
+    }
+
+    /// Recognise palette replies while the host is tracking terminal colours.
+    pub fn with_colours(mut self) -> Self {
+        self.colours = true;
+        self
+    }
+
+    fn finish_string(&mut self, events: &mut Vec<Event>) {
+        if self.osc
+            && !self.overflow
+            && let Some(reply) = colour(&self.seq)
+        {
+            events.push(Event::Reply(reply));
+        }
+        self.reset();
     }
 
     /// Decodes `bytes`, appending each complete event to `events`.
@@ -368,7 +413,10 @@ impl Decoder {
                 0x1b => events.push(Event::Key(Key::plain(KeyCode::Escape))),
                 b'[' => self.state = State::Csi,
                 b'O' => self.state = State::Ss3,
-                b']' | b'P' | b'X' | b'^' | b'_' => self.state = State::String,
+                b']' | b'P' | b'X' | b'^' | b'_' => {
+                    self.osc = self.colours && byte == b']';
+                    self.state = State::String;
+                }
                 _ => {
                     self.state = State::Ground;
                     self.ground(byte, true, events);
@@ -406,13 +454,17 @@ impl Decoder {
                 }
             },
             State::String => match byte {
-                0x07 | 0x18 | 0x1a => self.reset(),
+                0x07 => self.finish_string(events),
+                0x18 | 0x1a => self.reset(),
                 0x1b => self.state = State::StringEscape,
-                _ => {}
+                _ if self.osc && self.seq.len() < MAX_SEQUENCE => self.seq.push(byte),
+                _ => self.overflow = true,
             },
             State::StringEscape => {
-                self.reset();
-                if byte != b'\\' {
+                if byte == b'\\' {
+                    self.finish_string(events);
+                } else {
+                    self.reset();
                     self.state = State::Escape;
                     self.byte(byte, events);
                 }
@@ -530,6 +582,11 @@ impl Decoder {
             }
             (None, [], last) => {
                 letter_key(last).map(|code| Event::Key(Key::new(code, params.mods(1))))
+            }
+            (Some(b'?'), [], b'n') if self.colours && matches!(seq, b"997;1" | b"997;2") => {
+                Some(Event::Reply(Reply::Scheme {
+                    light: seq == b"997;2",
+                }))
             }
             (Some(b'?'), [], b'u') => Some(Event::Reply(Reply::Keyboard(clamp(
                 params.get(0, 0).unwrap_or(0),

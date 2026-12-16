@@ -14,6 +14,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use axio_core::{Batch, Effect, Stop, Tool};
@@ -82,9 +83,28 @@ impl Environment {
     }
 }
 
+/// A session-local hint shared with the worker that launches commands.
+#[derive(Clone, Debug, Default)]
+pub struct ColourScheme(Arc<AtomicU8>);
+
+impl ColourScheme {
+    pub fn set_light(&self, light: bool) {
+        self.0.store(if light { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
+    fn value(&self) -> Option<&'static str> {
+        match self.0.load(Ordering::Relaxed) {
+            1 => Some("15;0"),
+            2 => Some("0;15"),
+            _ => None,
+        }
+    }
+}
+
 /// The settings of the shell tool.
 #[derive(Clone, Debug)]
 pub struct Shell {
+    scheme: ColourScheme,
     program: OsString,
     dir: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -97,10 +117,16 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub fn with_colour_scheme(mut self, scheme: ColourScheme) -> Self {
+        self.scheme = scheme;
+        self
+    }
+
     /// Runs commands in `dir` with `environment`, the default timeouts and
     /// the door's default output limits and grace.
     pub fn new(dir: impl Into<PathBuf>, environment: Environment) -> Shell {
         Shell {
+            scheme: Default::default(),
             program: interpreter(),
             dir: dir.into(),
             env: environment.vars,
@@ -244,6 +270,17 @@ impl Shell {
             .limits(self.limits)
             .timeout(timeout)
             .grace(self.grace);
+        let spec = match self.scheme.value() {
+            Some(value)
+                if !self
+                    .env
+                    .iter()
+                    .any(|(name, _)| same_name(name, "COLORFGBG")) =>
+            {
+                spec.env("COLORFGBG", value)
+            }
+            _ => spec,
+        };
         #[cfg(unix)]
         let spec = spec.arg("-c").arg(&command);
         #[cfg(windows)]

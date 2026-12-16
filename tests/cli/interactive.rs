@@ -39,6 +39,7 @@ const AFTER_GUARD: Duration = Duration::from_millis(400);
 #[derive(Default)]
 struct Model {
     bells: usize,
+    light: Option<bool>,
     /// Private modes explicitly set (true) or reset (false).
     modes: Vec<(u16, bool)>,
     state: State,
@@ -96,7 +97,21 @@ impl Model {
                     self.modes.push((mode, last == b'h'));
                 }
             }
-            (None, b'c') => self.replies.extend(b"\x1b[?62;22c"),
+            (None, b'c') => {
+                if self.mode(2031) == Some(true)
+                    && let Some(light) = self.light
+                {
+                    if light {
+                        self.replies
+                            .extend(b"\x1b]10;rgb:00/00/00\x07\x1b]11;rgb:ffff/ffff/ffff\x1b\\");
+                    } else {
+                        self.replies
+                            .extend(b"\x1b]10;rgb:ff/ff/ff\x07\x1b]11;rgb:0000/0000/0000\x1b\\");
+                    }
+                    self.replies.extend(b"\x1b]4;6;rgb:00/ff/ff\x07");
+                }
+                self.replies.extend(b"\x1b[?62;22c");
+            }
             _ => {}
         }
     }
@@ -111,6 +126,7 @@ impl Model {
     /// Bracketed paste and synchronized output off and autowrap on: as
     /// before launch.
     fn assert_restored(&self) {
+        assert_ne!(self.mode(2031), Some(true), "colour reports");
         assert_ne!(self.mode(1000), Some(true), "mouse tracking");
         assert_ne!(self.mode(1006), Some(true), "SGR mouse");
         assert_ne!(self.mode(1049), Some(true), "alternate screen");
@@ -1943,6 +1959,56 @@ fn switching_to_an_endpoint_uses_its_window_and_reestimates_the_conversation() {
     session.send(b"\x04");
     assert!(session.exit().success());
     assert!(server.finish().is_empty());
+}
+
+#[test]
+fn colour_reports_refresh_a_live_draft_and_respect_no_color() {
+    for disabled in [false, true] {
+        let workspace = Workspace::new();
+        let mut session = Session::launch(
+            &workspace,
+            Some(&fixture("answer.json")),
+            &[],
+            &[
+                ("COLORTERM", "truecolor"),
+                ("NO_COLOR", if disabled { "1" } else { "" }),
+            ],
+        );
+        session.type_until(b"/theme lagoon\r", "Theme set to lagoon");
+        session.type_until(b"/composer box\r", "╭──");
+        session.type_until(b"draft", "› draft");
+        assert_eq!(session.model.mode(2031) == Some(true), !disabled);
+        for (light, code) in [(true, "2"), (false, "1")] {
+            session.model.light = Some(light);
+            session.model.capture = Some(Vec::new());
+            session.type_until(
+                format!("\x1b[?997;{code}n{code}").as_bytes(),
+                if light { "draft2" } else { "draft21" },
+            );
+            session.type_until(b"\x15redraw", "› redraw");
+            let raw = session.model.capture.take().unwrap();
+            let raw = String::from_utf8_lossy(&raw);
+            assert_eq!(raw.contains("\x1b]11;?"), !disabled);
+            if !disabled {
+                assert!(raw.contains("\x1b]10;?") && raw.contains("\x1b]4;6;?"));
+            }
+            let screen = session.screen.screen();
+            let row = screen.cursor_position().0;
+            let border = screen.cell(row, 0).unwrap();
+            assert_eq!(border.contents(), "│");
+            assert_eq!(
+                border.fgcolor(),
+                if light || disabled {
+                    vt100::Color::Default
+                } else {
+                    vt100::Color::Rgb(133, 226, 204)
+                }
+            );
+            session.type_until(b"\x15draft2", "› draft2");
+        }
+        session.send(b"\x15\x04");
+        assert!(session.exit().success());
+    }
 }
 
 #[test]

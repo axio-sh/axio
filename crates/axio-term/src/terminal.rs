@@ -53,10 +53,11 @@ pub(crate) const PUSH_KEYBOARD: &[u8] = b"\x1b[>1u";
 /// Clears flags a killed run left pushed, then pushes Axio's.
 pub(crate) const RESET_KEYBOARD: &[u8] = b"\x1b[=0;1u\x1b[>1u";
 /// Written on exit. CAN first ends any sequence a signal interrupted.
-pub(crate) const RESTORE: &[u8] = b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l";
+pub(crate) const RESTORE: &[u8] =
+    b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2031l\x1b[?1004l\x1b[?2004l";
 /// Written on exit after the keyboard flags were pushed.
 pub(crate) const RESTORE_KEYBOARD: &[u8] =
-    b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l";
+    b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2031l\x1b[?1004l\x1b[?2004l";
 /// Written when resuming after a suspend.
 #[cfg(unix)]
 pub(crate) const RESUME: &[u8] = b"\x1b[?1004h\x1b[?2004h";
@@ -102,7 +103,7 @@ impl Negotiation {
                     _ => Some(RESET_KEYBOARD),
                 }
             }
-            Reply::Mode { .. } => None,
+            Reply::Mode { .. } | Reply::Colour { .. } | Reply::Scheme { .. } => None,
         }
     }
 }
