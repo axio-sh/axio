@@ -238,7 +238,10 @@ Enter applies it for this session and Esc cancels. Save the pair with
 
 `/settings` previews terminal preferences between turns. Enter saves
 the full design to the startup profile named in the heading, initially
-`default`. Esc or a failed save restores the previous design. Choose
+`default`. Use `/settings workspace` to save a separate copy for the
+current folder. When a copy exists, `/settings` updates it. Run
+`/settings reset-workspace` to remove that copy and load the global
+profile. Esc or a failed save restores the previous design. Choose
 Reasoning → hidden to hide the summary and timer while retaining tool
 activity. Notifications → off silences the bell. These preferences
 change neither model requests nor permissions. `/appearance` still

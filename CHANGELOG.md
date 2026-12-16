@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Save terminal preferences for one folder with `/settings workspace` and restore global defaults with `/settings reset-workspace`. ([#202](https://github.com/umbral-au/axio/pull/202))
 - Choose reduced motion to hide live timers and retry countdowns while keeping wait reasons and stop keys visible. ([#200](https://github.com/umbral-au/axio/pull/200))
 - Follow light and dark terminal changes and drop hard-to-read accents without losing the draft. ([#198](https://github.com/umbral-au/axio/pull/198))
 - Switch between compact, comfortable and detailed layouts while keeping theme and status preferences. ([#196](https://github.com/umbral-au/axio/pull/196))

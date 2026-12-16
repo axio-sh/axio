@@ -182,23 +182,51 @@ pub fn appearance(config: &Path) -> io::Result<serde_json::Map<String, Value>> {
     read(&config.join("appearance.json"))
 }
 
+/// Index folder preferences without recording the canonical path in the file.
+pub fn workspace_key(workspace: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn workspace_appearance(config: &Path) -> io::Result<serde_json::Map<String, Value>> {
+    read(&config.join("workspace-appearance.json"))
+}
+
+pub fn save_workspace_appearance(
+    config: &Path,
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) -> io::Result<()> {
+    replace_profiles(config, "workspace-appearance.json", before, after)
+}
+
 /// Replace only a profile set that still matches what the picker opened.
 pub fn save_appearance(
     config: &Path,
     before: &serde_json::Map<String, Value>,
     after: &serde_json::Map<String, Value>,
 ) -> io::Result<()> {
+    replace_profiles(config, "appearance.json", before, after)
+}
+
+fn replace_profiles(
+    config: &Path,
+    filename: &str,
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) -> io::Result<()> {
     storage::directory(config, true)?;
     let lock = storage::open(&config.join(LOCK_FILE), Access::Lock)?;
     lock.try_lock().map_err(io::Error::other)?;
-    if &appearance(config)? != before {
+    let path = config.join(filename);
+    if &read(&path)? != before {
         return Err(io::Error::other("Appearance changed in another session"));
     }
     let text = serde_json::to_vec_pretty(after).map_err(io::Error::other)?;
     if text.len() as u64 > FILE_LIMIT {
         return Err(io::Error::other("Too many profiles"));
     }
-    let path = config.join("appearance.json");
     let temporary = config.join(format!("appearance.{}.tmp", storage::new_id()));
     let mut file = storage::open(&temporary, Access::New)?;
     let result = (|| {

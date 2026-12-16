@@ -342,12 +342,18 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         transcript.notice(Notice::Failure, notice);
     }
     let bindings = keys::Bindings::load(places.config.as_deref(), &mut transcript);
-    let (profiles, design) = appearance::Profiles::load(places.config.as_deref());
+    let (profiles, design) = appearance::Profiles::load(places.config.as_deref(), &workspace);
+    if profiles.folders_damaged {
+        transcript.notice(
+            Notice::Failure,
+            "Could not load workspace settings. Check workspace-appearance.json.",
+        );
+    }
     transcript.presentation(design.appearance(), design.spacing == "compact");
     if profiles.damaged() {
         transcript.notice(
             Notice::Failure,
-            "Could not load appearance. Using classic. Check appearance.json.",
+            "Could not load appearance. Check appearance.json.",
         );
     }
     let undecided = loaded.undecided();
@@ -2812,12 +2818,22 @@ impl Session {
                             .places
                             .config
                             .as_deref()
-                            .is_some_and(|dir| self.profiles.save(dir, profile, self.design))
+                            .is_some_and(|dir| match profile {
+                                appearance::Target::Profile(name) => {
+                                    self.profiles.save(dir, name, self.design)
+                                }
+                                appearance::Target::Workspace => {
+                                    self.profiles.save_workspace(dir, Some(self.design))
+                                }
+                            })
                         {
-                            (Notice::Info, format!("Settings saved to {profile}."))
+                            (
+                                Notice::Info,
+                                format!("Settings saved to {}.", profile.label()),
+                            )
                         } else {
                             self.design = preview.initial;
-                            (Notice::Failure, "Could not save settings. Preview reverted. Check appearance.json or restart if another session changed it.".into())
+                            (Notice::Failure, "Could not save settings. Preview reverted. Check the user appearance files or restart if another session changed it.".into())
                         }
                     } else {
                         (

@@ -1446,7 +1446,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** Unit test; PTY script.
 - **Stage.** 07 · **Status.** Implemented. `/settings` previews terminal
   preferences including reasoning display and notifications. Enter saves
-  the displayed startup profile. Esc and failed saves revert the preview.
+  the displayed startup profile. `/settings workspace` saves a user-owned
+  snapshot for the canonical folder. `/settings reset-workspace` removes
+  it and restores the global profile. Esc and failed saves revert the
+  preview. See `workspace_settings_follow_the_folder_and_reset_to_the_user_profile`,
+  `workspace_settings_cancel_and_stale_save_leave_the_winning_snapshot_intact`
+  and `damaged_workspace_settings_are_reported_and_preserved`.
   Pasted input stays in the draft. For a session preview, open
   `/appearance`, preview changes with arrow keys, apply with
   Enter or revert with Esc. `/appearance save NAME` writes a named

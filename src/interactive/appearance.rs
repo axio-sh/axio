@@ -301,6 +301,9 @@ impl Design {
 pub(super) struct Profiles {
     data: Map<String, Value>,
     damaged: bool,
+    folders: Map<String, Value>,
+    workspace: String,
+    pub(super) folders_damaged: bool,
 }
 
 fn valid(name: &str) -> bool {
@@ -315,7 +318,50 @@ fn valid(name: &str) -> bool {
 }
 
 impl Profiles {
-    pub fn load(dir: Option<&Path>) -> (Self, Design) {
+    pub fn load(dir: Option<&Path>, workspace: &Path) -> (Self, Design) {
+        let (mut profiles, global) = Self::global(dir);
+        let Some(dir) = dir else {
+            return (profiles, global);
+        };
+        profiles.workspace = settings::workspace_key(workspace);
+        match settings::workspace_appearance(dir) {
+            Ok(folders)
+                if folders.iter().all(|(key, value)| {
+                    key.len() == 64
+                        && key.bytes().all(|b| b.is_ascii_hexdigit())
+                        && Design::decode(value).is_some()
+                }) =>
+            {
+                profiles.folders = folders
+            }
+            _ => profiles.folders_damaged = true,
+        }
+        let design = profiles
+            .folders
+            .get(&profiles.workspace)
+            .and_then(Design::decode)
+            .unwrap_or(global);
+        (profiles, design)
+    }
+
+    pub(super) fn save_workspace(&mut self, dir: &Path, design: Option<Design>) -> bool {
+        if self.folders_damaged {
+            return false;
+        }
+        let mut next = self.folders.clone();
+        if let Some(design) = design {
+            next.insert(self.workspace.clone(), design.encode());
+        } else {
+            next.remove(&self.workspace);
+        }
+        if settings::save_workspace_appearance(dir, &self.folders, &next).is_err() {
+            return false;
+        }
+        self.folders = next;
+        true
+    }
+
+    fn global(dir: Option<&Path>) -> (Self, Design) {
         let fallback = Design::preset("classic").unwrap();
         let Some(dir) = dir else {
             return (Self::default(), fallback);
@@ -345,7 +391,7 @@ impl Profiles {
             (
                 Self {
                     data,
-                    damaged: false,
+                    ..Self::default()
                 },
                 design,
             )
@@ -379,16 +425,30 @@ impl Profiles {
     }
 }
 
+pub(super) enum Target {
+    Profile(String),
+    Workspace,
+}
+
+impl Target {
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::Profile(name) => name,
+            Self::Workspace => "this workspace",
+        }
+    }
+}
+
 pub(super) struct Preview {
     pub initial: Design,
     // Keep colour and status edits while cycling past themed presets.
     density_base: Design,
-    pub target: Option<String>,
+    pub target: Option<Target>,
     row: usize,
 }
 
 impl Preview {
-    fn new(initial: Design, target: Option<String>) -> Self {
+    fn new(initial: Design, target: Option<Target>) -> Self {
         Self {
             initial,
             density_base: initial,
@@ -410,7 +470,12 @@ impl Preview {
         if space >= 3 {
             let title = match &self.target {
                 Some(profile) => {
-                    format!("Settings · {profile}   {}/{}", self.row + 1, self.fields())
+                    format!(
+                        "Settings · {}   {}/{}",
+                        profile.label(),
+                        self.row + 1,
+                        self.fields()
+                    )
                 }
                 None => "Appearance".into(),
             };
@@ -545,18 +610,60 @@ impl Session {
     pub(super) fn choose_design(&mut self, name: super::Name, rest: &str, text: &str) {
         use super::Name;
         let message = match name {
-            Name::Settings => {
-                let profile = self
-                    .profiles
-                    .data
-                    .get("active")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-                self.picker = Some(Picker::Appearance(Preview::new(
-                    self.design,
-                    Some(profile.to_owned()),
-                )));
+            Name::Settings if rest == "reset-workspace" => {
+                if self.profiles.folders_damaged || self.profiles.damaged {
+                    self.transcript.notice(
+                        Notice::Failure,
+                        "Could not reset workspace settings. Check the user appearance files.",
+                    );
+                    return;
+                }
+                if !self.profiles.folders.contains_key(&self.profiles.workspace) {
+                    self.transcript
+                        .notice(Notice::Info, "No saved settings for this workspace.");
+                    return;
+                }
+                let dir = self.start.places.config.as_deref();
+                let (global, design) = Profiles::global(dir);
+                if global.damaged || !dir.is_some_and(|d| self.profiles.save_workspace(d, None)) {
+                    self.transcript.notice(Notice::Failure,"Could not reset workspace settings. Check the user files or restart if another session changed them.");
+                    return;
+                }
+                self.profiles.data = global.data;
+                self.design = design;
+                "Using global settings for this workspace.".to_owned()
+            }
+            Name::Settings if rest.is_empty() || rest == "workspace" => {
+                if self.profiles.folders_damaged {
+                    self.transcript.notice(
+                        Notice::Failure,
+                        "Could not open settings. Check workspace-appearance.json.",
+                    );
+                    return;
+                }
+                let target = if rest == "workspace"
+                    || self.profiles.folders.contains_key(&self.profiles.workspace)
+                {
+                    Target::Workspace
+                } else {
+                    let name = self
+                        .profiles
+                        .data
+                        .get("active")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default");
+                    Target::Profile(name.to_owned())
+                };
+                self.picker = Some(Picker::Appearance(Preview::new(self.design, Some(target))));
                 self.control.open_picker();
+                return;
+            }
+            Name::Settings => {
+                self.refuse(
+                    text,
+                    Notice::Failure,
+                    "Use /settings, /settings workspace or /settings reset-workspace.",
+                );
                 return;
             }
             Name::Appearance if rest.is_empty() => {
@@ -704,7 +811,7 @@ mod tests {
     fn cycling_to_density_keeps_edits_made_in_the_same_preview() {
         let initial = Design::preset("classic").unwrap();
         let mut design = initial;
-        let mut preview = Preview::new(initial, Some("studio".into()));
+        let mut preview = Preview::new(initial, Some(Target::Profile("studio".into())));
         preview.row = 1;
         preview.edit(&mut design, KeyCode::Right);
         preview.edit(&mut design, KeyCode::End);
@@ -723,7 +830,7 @@ mod tests {
     fn settings_show_changed_values_and_position() {
         let initial = Design::preset("classic").unwrap();
         let mut design = initial;
-        let mut preview = Preview::new(initial, Some("studio".into()));
+        let mut preview = Preview::new(initial, Some(Target::Profile("studio".into())));
         preview.edit(&mut design, KeyCode::End);
         preview.edit(&mut design, KeyCode::Right);
         let rows = preview.rows(design, 5, 64);
@@ -743,7 +850,11 @@ mod tests {
     fn preview_always_fits_the_selected_field() {
         for layout in LAYOUTS {
             let initial = Design::preset(layout).unwrap();
-            for target in [None, Some("default".into())] {
+            for target in [
+                None,
+                Some(Target::Profile("default".into())),
+                Some(Target::Workspace),
+            ] {
                 let mut preview = Preview::new(initial, target);
                 for (row, value) in initial.values().iter().take(preview.fields()).enumerate() {
                     preview.row = row;
