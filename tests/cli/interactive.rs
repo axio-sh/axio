@@ -1378,6 +1378,7 @@ fn the_turn_line_shows_context_use_against_the_window() {
     session.type_until(b"Change one to two\r", "notes.txt now says two.");
     session.idle();
     shows_wrapped(&mut session, "· context 529 of 2,000 tokens (26%)");
+    session.type_until(b"/usage\r", "[##--------] 1,471 tokens remaining");
     session.send(b"\x04");
     assert!(session.exit().success());
     let mut resumed = Session::launch(&workspace, None, &["--continue"], &vars);

@@ -1262,7 +1262,10 @@ I/O thread carries it out. See the
   is estimated from the registry's prices (PRV-001), including cache
   reads and writes and tiered rates, and shown per turn and per session
   in the interactive session, on `axio ask`'s stderr and in its JSON
-  events, always marked as an estimate. Statements 1 and 3 hold. No
+  events, always marked as an estimate. For mixed session pricing,
+  `/usage` labels the priced subtotal and coverage separately from the
+  unknown total. See `details_say_honestly_what_is_unknown` and
+  `one_unknown_cost_makes_the_total_unknown`. Statements 1 and 3 hold. No
   provider reports a cost yet, so statement 2 is unproven. Plan usage
   for subscriptions, notices for cache misses and extra charges, and
   spend per agent are not built. Evidence:

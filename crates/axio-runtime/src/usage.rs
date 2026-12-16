@@ -99,7 +99,8 @@ pub struct Totals {
     /// reported stays `None`; the whole is `None` when none reported any.
     pub usage: Option<Usage>,
     picodollars: u64,
-    unknown: bool,
+    priced: u64,
+    overflow: bool,
 }
 
 impl Totals {
@@ -108,11 +109,13 @@ impl Totals {
             replies: 1,
             usage: spent.usage,
             picodollars: spent.cost.unwrap_or(0),
-            unknown: spent.cost.is_none(),
+            priced: u64::from(spent.cost.is_some()),
+            overflow: false,
         });
     }
 
     pub fn merge(&mut self, other: &Totals) {
+        self.overflow |= self.replies.checked_add(other.replies).is_none();
         self.replies = self.replies.saturating_add(other.replies);
         self.usage = match (self.usage, other.usage) {
             (Some(a), Some(b)) => Some(a.plus(b)),
@@ -120,15 +123,24 @@ impl Totals {
         };
         match self.picodollars.checked_add(other.picodollars) {
             Some(sum) => self.picodollars = sum,
-            None => self.unknown = true,
+            None => self.overflow = true,
         }
-        self.unknown |= other.unknown;
+        self.overflow |= other.overflow;
+        self.priced = self.priced.saturating_add(other.priced);
     }
 
     /// The estimated cost in picodollars: `None` without replies, or when
     /// any reply's cost is unknown.
     pub fn cost(&self) -> Option<u64> {
-        (self.replies > 0 && !self.unknown).then_some(self.picodollars)
+        (self.replies > 0 && self.priced == self.replies && !self.overflow)
+            .then_some(self.picodollars)
+    }
+
+    /// Priced reply count and subtotal in picodollars for a mix of priced
+    /// and unpriced replies. Never expose an overflowed sum.
+    pub fn partial_cost(&self) -> Option<(u64, u64)> {
+        (self.priced > 0 && self.priced < self.replies && !self.overflow)
+            .then_some((self.priced, self.picodollars))
     }
 }
 

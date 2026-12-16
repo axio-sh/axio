@@ -234,7 +234,12 @@ at the filesystem root explains the scope of file reads.
 how to resume a recorded session. `/usage` shows the last completed
 turn and session totals. After resume or manual compaction it shows
 session totals until another turn completes. Missing prices and limits
-are explicit here and omitted from the short turn line.
+are explicit here and omitted from the short turn line. When the window
+is known, a ten-step meter shows the share used and how many tokens
+remain or exceed the limit. A tilde marks an estimate. This is the last
+measurement, before any new draft or output allowance. If only some
+replies have prices, a separate session subtotal shows how many it
+covers. The full cost stays unknown.
 
 **History today.** Up and Down move between lines before recalling
 prompts on this branch. Down past the newest returns to the draft.
