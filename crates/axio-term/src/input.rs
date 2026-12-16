@@ -161,6 +161,8 @@ pub enum Reply {
 /// What the terminal sent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Event {
+    WheelUp,
+    WheelDown,
     Key(Key),
     /// Text pasted with bracketed paste. Line endings are line feeds and
     /// control characters and escape sequences are removed, so it is
@@ -475,6 +477,15 @@ impl Decoder {
             return;
         };
         let event = match (private, intermediates, last) {
+            (Some(b'<'), [], b'M')
+                if seq.iter().filter(|&&b| b == b';').count() == 2 && !seq.contains(&b':') =>
+            {
+                match (params.get(0, 0), params.get(1, 0), params.get(2, 0)) {
+                    (Some(64), Some(1..), Some(1..)) => Some(Event::WheelUp),
+                    (Some(65), Some(1..), Some(1..)) => Some(Event::WheelDown),
+                    _ => None,
+                }
+            }
             (None, [], b'~') => match params.get(0, 0) {
                 Some(200) => {
                     self.state = State::Paste;

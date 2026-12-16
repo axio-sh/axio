@@ -96,6 +96,8 @@ fn describe(events: &[Event]) -> Vec<String> {
     events
         .iter()
         .map(|event| match event {
+            Event::WheelUp => "wheel up".into(),
+            Event::WheelDown => "wheel down".into(),
             Event::Key(key) => key.to_string(),
             Event::Paste(text) => format!("paste {text:?}"),
             Event::Resize(size) => format!("resize {}x{}", size.cols, size.rows),

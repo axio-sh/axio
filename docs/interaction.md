@@ -40,10 +40,10 @@ when complete. Memory holds the live region and a bounded window of
 rendered rows. The session file holds the rest.
 
 **One full-screen view at a time.** The alternate screen is used only
-for views you open: the detail view (Ctrl+O), which pages the session
-from disk with every fold expandable and searchable, and the review of a
-large diff. Closing a view restores every mode it changed. Mouse
-reporting is on only inside these views. Pickers, approvals and
+for the workspace (F3), its inspector and the proposed diff review
+(`d`). The mouse wheel scrolls three rows per step in terminals that
+support SGR mouse reports. Closing a view turns reporting off and
+restores native scrolling and selection. Pickers, approvals and
 questions stay inline.
 
 F3 or `/inspect` opens a read-only view even while a turn runs. The
