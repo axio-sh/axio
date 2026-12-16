@@ -31,6 +31,41 @@ impl Session {
         let size = self.inline.size();
         let cols = usize::from(size.cols);
         let half = self.half();
+        if let Some(pending) = &mut self.approval
+            && let Some(editor) = &mut pending.reason
+        {
+            let label = format!("Decline with reason · {}", pending.title);
+            let text = editor.expanded();
+            let hint = if text.trim().len() > super::REASON_BYTES {
+                format!("Shorten to {} bytes · Esc back", super::REASON_BYTES)
+            } else {
+                if cols < 48 {
+                    "Enter sends · Esc back"
+                } else {
+                    "Enter sends to model · Esc back · Ctrl+C stops"
+                }
+                .to_owned()
+            };
+            let view = editor.view(cols, half.saturating_sub(2).clamp(1, 5));
+            let mut rows = Vec::new();
+            if half >= 3 {
+                rows.push(vec![Span::new(&label, BOLD)]);
+            }
+            let mut cursor = view.cursor();
+            cursor.row += rows.len();
+            if editor.is_empty() {
+                rows.push(vec![Span::new("› Type a reason", DIM)]);
+            } else {
+                rows.extend(view.rows());
+            }
+            if half >= 2 {
+                rows.push(vec![Span::new(&hint, DIM)]);
+            }
+            self.inline
+                .set_footer(&rows.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            self.inline.set_cursor(Some(cursor));
+            return self.draw_frame();
+        }
         let mut above = Rows::new();
         let focus_cursor = self.panel_rows(&mut above, half, cols);
         let status = self.menu_rows(&mut above, half, cols);
@@ -383,7 +418,9 @@ impl Session {
         }
         let (yes, hint) = match (&pending.reply, &pending.session) {
             (Reply::Call(_), Some(_)) => ("Yes, once", "y once · s session · n no · Esc declines"),
-            (Reply::Call(_), None) => ("Yes, once", "y yes · n no · Esc declines"),
+            (Reply::Call(_) | Reply::Attachment(_), _) => {
+                ("Yes, once", "y yes · n no · Esc declines")
+            }
             (Reply::Trust, _) => (
                 "Yes, trust",
                 "y trusts · n keeps them off · Esc asks next time",
@@ -417,19 +454,25 @@ impl Session {
                 DIM,
             )]);
         }
-        let hint = if self.control.prompt_opening(Instant::now()) && !guarded {
+        let opening = self.control.prompt_opening(Instant::now());
+        let hint = if opening {
             match pending.reply {
                 Reply::Trust => "Review first · Esc asks next time",
                 Reply::Elsewhere => "Review first · Esc keeps it closed",
-                Reply::Call(_) => "Review first · Esc declines",
+                Reply::Call(_) | Reply::Attachment(_) => "Review first · Esc declines",
             }
         } else {
             hint
         };
-        if pending.has_diff() && !self.control.prompt_opening(Instant::now()) {
+        let hint = if matches!(pending.reply, Reply::Call(_)) && !opening {
+            format!("{hint} · r reason")
+        } else {
+            hint.to_owned()
+        };
+        if pending.has_diff() && !opening {
             above.push(vec![(format!("d full diff · {hint}"), DIM)]);
         } else {
-            above.push(vec![(hint.into(), DIM)]);
+            above.push(vec![(hint, DIM)]);
         }
     }
 

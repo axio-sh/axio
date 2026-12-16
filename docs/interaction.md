@@ -432,7 +432,8 @@ touches. If either changes before it runs, the prompt is withdrawn:
 | `y` | Yes, once | This action only |
 | `s` | Yes for this session | Each command of the line that no rule decides, exactly as written, such as `cargo test` |
 | `a` | Always in this project | The rule, stored in your user settings |
-| `n`, Esc | No | Nothing runs; you may type a reason |
+| `n`, Esc | No | Decline immediately |
+| `r` | Decline with reason | Send an explanation with the refusal |
 
 Arrows and Enter select the highlighted choice, which starts on
 `Yes, once`. A session rule lives in memory until the session ends; a
@@ -456,7 +457,14 @@ attempt stay and are shown. Where no sandbox is available, the status
 line says `no sandbox` and every command asks first.
 
 **Declining changes nothing.** No file is written, no command runs and
-no rule is saved. The model receives `declined` and any reason you gave.
+no rule is saved. The **Why** row explains which rule or default
+prompted a tool review. Press `r` to open a separate editor. Enter
+sends a nonempty reason up to 2,048 UTF-8 bytes as part of the
+refused tool result. The session records that result. Pasting here
+edits the reason and leaves the draft alone. Esc discards the reason
+and returns to review with the 300 ms guard restored. Ctrl+C stops the
+turn. Trust, session location and file attachment questions have no
+reason editor.
 
 **No accidental answers.** Pasted text goes to the draft. Keys typed in
 the 300 ms before or after a prompt appears also go to the draft, and
