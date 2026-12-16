@@ -1,5 +1,6 @@
 //! Read only the rows already prepared for the pending approval.
 use super::{Session, wording};
+use axio_runtime::files::{LineEnding, ReviewDiff};
 use axio_term::{Event, Key, KeyCode, Size, sanitize, split_at_width};
 use std::collections::VecDeque;
 use std::io;
@@ -15,12 +16,33 @@ struct Piece {
 #[derive(Default)]
 pub(super) struct View {
     top: usize,
+    whitespace: bool,
     highlights: Vec<Vec<std::ops::Range<usize>>>,
     painted: Option<(Size, usize)>,
 }
 
+fn display(text: &str, ending: Option<&LineEnding>) -> String {
+    let clean = sanitize(text);
+    let Some(ending) = ending else {
+        return clean.replace('\t', "    ");
+    };
+    let mut shown = clean.replace(' ', "·").replace('\t', "→···");
+    shown.push_str(match ending {
+        LineEnding::Lf => "␊",
+        LineEnding::Crlf => "␍␊",
+        LineEnding::Cr => "␍",
+        LineEnding::Missing => "∅",
+    });
+    shown
+}
+
 impl View {
-    fn page(&mut self, title: &str, source: &str, size: Size) -> Vec<String> {
+    fn page(&mut self, title: &str, source: &ReviewDiff, size: Size) -> Vec<String> {
+        let endings = if self.whitespace {
+            source.endings.as_slice()
+        } else {
+            &[]
+        };
         let width = usize::from(size.cols).max(1);
         let room = usize::from(size.rows).saturating_sub(2);
         // Keep only a screenful, including when End requests the last page.
@@ -42,9 +64,10 @@ impl View {
             total += 1;
             total > end
         };
-        'rows: for (index, (row, _)) in wording::numbered_diff(source).enumerate() {
-            let clean = sanitize(&row).replace('\t', "    ");
-            let prefix = clean.find(['-', '+']).map_or(0, |at| at + 2);
+        'rows: for (index, (mut clean, body, _)) in wording::numbered_diff(&source.text).enumerate()
+        {
+            let prefix = clean.len();
+            clean.push_str(&display(body, endings.get(index)));
             let mut rest = clean.as_str();
             loop {
                 let (part, tail) = split_at_width(rest, width);
@@ -69,11 +92,11 @@ impl View {
         }
         self.top = self.top.min(total.saturating_sub(room.max(1)));
         let mut rows = vec![format!("Proposed diff · {title}")];
-        self.highlights = highlights(source, &lines);
+        self.highlights = highlights(&source.text, endings, &lines);
         rows.extend(lines.into_iter().map(|piece| piece.text));
         let more = if total > end { "↓" } else { "end" };
         rows.push(format!(
-            "Esc back · row {} · {more} · ↑ ↓ scroll · PgUp PgDn · Home End",
+            "Esc back · row {} · {more} · w whitespace · ↑ ↓ scroll · PgUp PgDn · Home End",
             self.top + 1
         ));
         rows
@@ -82,7 +105,11 @@ impl View {
 
 // The file planner emits one hunk, with removed lines before added
 // lines. Pair by ordinal and compare only the rows on this page.
-fn highlights(source: &str, lines: &VecDeque<Piece>) -> Vec<Vec<std::ops::Range<usize>>> {
+fn highlights(
+    source: &str,
+    endings: &[LineEnding],
+    lines: &VecDeque<Piece>,
+) -> Vec<Vec<std::ops::Range<usize>>> {
     let mut marks = vec![Vec::new(); lines.len() + 1];
     let Some(last) = lines.back() else {
         return marks;
@@ -94,7 +121,7 @@ fn highlights(source: &str, lines: &VecDeque<Piece>) -> Vec<Vec<std::ops::Range<
         if old.0 > last.index {
             break;
         }
-        for ((index, text), (_, other)) in [(old, new), (new, old)] {
+        for ((index, text), (other_index, other)) in [(old, new), (new, old)] {
             let first = lines.partition_point(|piece| piece.index < index);
             if lines.get(first).is_none_or(|line| line.index != index)
                 || text.len() > 4097
@@ -102,9 +129,9 @@ fn highlights(source: &str, lines: &VecDeque<Piece>) -> Vec<Vec<std::ops::Range<
             {
                 continue;
             }
-            let clean = |s: &str| sanitize(&s[1..]).replace('\t', "    ");
-            let text = clean(text);
-            let ranges = axio_term::changed_words(&text, &clean(other));
+            let text = display(&text[1..], endings.get(index));
+            let other = display(&other[1..], endings.get(other_index));
+            let ranges = axio_term::changed_words(&text, &other);
             for (i, piece) in lines.iter().enumerate().skip(first) {
                 if piece.index != index {
                     break;
@@ -150,6 +177,10 @@ impl Session {
                 // Trailing input from the viewer must not approve the edit.
                 self.control.open_prompt(Instant::now());
             }
+            KeyCode::Char('w') => {
+                view.whitespace = !view.whitespace;
+                view.painted = None;
+            }
             KeyCode::Up => view.top = view.top.saturating_sub(1),
             KeyCode::Down => view.top = view.top.saturating_add(1),
             KeyCode::PageUp => view.top = view.top.saturating_sub(page),
@@ -169,7 +200,7 @@ impl Session {
         if self.terminal.in_view() && view.painted == Some((size, view.top)) {
             return Ok(());
         }
-        let rows = view.page(&pending.title, pending.full_diff.as_deref().unwrap(), size);
+        let rows = view.page(&pending.title, pending.full_diff.as_ref().unwrap(), size);
         self.terminal
             .show_highlighted(&rows, size, &view.highlights)?;
         view.painted = Some((size, view.top));
@@ -186,7 +217,11 @@ mod tests {
         let mut view = View::default();
         let rows = view.page(
             "file",
-            "--- a/file\n+++ b/file\n@@ -10000 +10000 @@\n-same before\n+same after\n",
+            &ReviewDiff {
+                text: "--- a/file\n+++ b/file\n@@ -10000 +10000 @@\n-same before\n+same after\n"
+                    .into(),
+                endings: vec![LineEnding::Lf; 2],
+            },
             Size { cols: 16, rows: 8 },
         );
         let marked: Vec<_> = rows

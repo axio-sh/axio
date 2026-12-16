@@ -1040,7 +1040,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   Signs remain under `NO_COLOR`. Returning restores the inline prompt
   and restarts its input guard. The full review pairs removed and
   added lines by position and highlights changed words on visible
-  pairs up to 4 KiB and 128 tokens per line. See
+  pairs up to 4 KiB and 128 tokens per line. In this view `w` toggles
+  spaces, tabs and line endings from the proposed change, including
+  missing final newlines. Inline and applied diffs retain plain text.
+  See `proposal_toggles_whitespace_without_approving`,
   `proposal_highlights_only_changed_words_without_colour`,
   `wrapped_words_follow_wide_line_numbers` and
   `changed_words_keep_shared_tokens_and_unicode_clusters_whole`.

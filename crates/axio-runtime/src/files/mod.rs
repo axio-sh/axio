@@ -37,6 +37,7 @@ mod undo;
 pub mod walk;
 mod withheld;
 
+pub use diff::{LineEnding, ReviewDiff};
 pub use ledger::digest;
 use ledger::{Ledger, fail};
 pub use snapshot::{CommandDiff, Snapshot};
@@ -649,12 +650,12 @@ impl Files {
             .map(|result| result.map(|(preview, _)| preview))
     }
 
-    /// Include the complete hunk from the same snapshot when the preview elides lines.
+    /// Include the complete hunk from the same snapshot with original line endings.
     pub fn review_preview(
         &self,
         name: &str,
         arguments: &str,
-    ) -> Option<Result<(Preview, Option<String>), Failure>> {
+    ) -> Option<Result<(Preview, Option<ReviewDiff>), Failure>> {
         self.preview_inner(name, arguments, true)
     }
 
@@ -663,7 +664,7 @@ impl Files {
         name: &str,
         arguments: &str,
         review: bool,
-    ) -> Option<Result<(Preview, Option<String>), Failure>> {
+    ) -> Option<Result<(Preview, Option<ReviewDiff>), Failure>> {
         if ![EDIT, WRITE].contains(&name) {
             return None;
         }
@@ -681,7 +682,16 @@ impl Files {
                     ),
                     None => ("", arguments.text("content")?),
                 };
-                Some(diff::render(path, before, after, usize::MAX).text)
+                let full = diff::render(path, before, after, usize::MAX);
+                Some(ReviewDiff {
+                    text: full.text,
+                    endings: full.endings,
+                })
+            } else if review && !plan.diff.text.is_empty() {
+                Some(ReviewDiff {
+                    text: plan.diff.text.clone(),
+                    endings: plan.diff.endings,
+                })
             } else {
                 None
             };

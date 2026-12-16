@@ -611,6 +611,28 @@ fn the_step_limit_setting_ends_an_interactive_turn_too() {
 }
 
 #[test]
+fn proposal_toggles_whitespace_without_approving() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let original = "keep\r\n\ta draft  \r\nlast";
+    workspace.put("work/notes.txt", original);
+    let mut session = Session::launch(&workspace, Some(&script), &[], &[("NO_COLOR", "1")]);
+    session.type_until(b"Finish the notes\r", "d full diff");
+    session.type_until(b"d", "Proposed diff");
+    session.type_until(b"w", "→···a·draft··␍␊");
+    session.shows("2 + →···a·final··␍␊");
+    session.shows("1   keep␍␊");
+    session.shows("3   last∅");
+    session.type_until(b"yw", "a final");
+    assert!(!session.contents().contains("␊"));
+    session.type_until(b"q", "d full diff");
+    session.type_until(b"n", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), original);
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn proposal_highlights_only_changed_words_without_colour() {
     let workspace = Workspace::new();
     let script = edit_script(&workspace);

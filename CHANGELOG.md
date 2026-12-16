@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Toggle spaces, tabs and line endings with `w` in the full proposed diff. ([#159](https://github.com/umbral-au/axio/pull/159))
 - See which words changed in paired lines when reviewing a proposed diff with `d`, including with colour disabled. ([#157](https://github.com/umbral-au/axio/pull/157))
 
 - Set multiple shortcuts in the user’s `keybindings.conf`. Conflicts report the line and keep the defaults. ([#153](https://github.com/umbral-au/axio/pull/153))
