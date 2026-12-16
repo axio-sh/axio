@@ -261,8 +261,10 @@ impl Processes {
     /// How the command stands and its new output. Once it has ended, the
     /// handle closes.
     fn report(&self, handle: &str, process: &Background) -> String {
-        let output = process.take_output();
+        // Exit is published after the pipes drain. Observe it first so
+        // bytes arriving just after the read cannot lose their handle.
         let exit = process.exit();
+        let output = process.take_output();
         let elapsed = seconds(process.elapsed());
         let mut text = match &exit {
             None => format!("{handle} is running after {elapsed}."),

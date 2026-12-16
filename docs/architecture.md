@@ -1599,7 +1599,10 @@ with it by handle.
   the output since the last poll within the same caps. `poll` returns
   that, never repeating earlier output, with whether the command runs
   or how it ended, and can first wait up to 60 seconds for new output
-  or the end. A cut poll says how much it left out; once the command
+  or the end. A poll checks for exit before draining new output. The
+  runtime publishes exit after the pipes drain, so the last bytes are
+  either in this poll or still available through the open handle.
+  A cut poll says how much it left out. Once the command
   has ended, the poll names the saved output's handle.
 - **Input.** `write` queues text for the child's input, at most 64 KiB
   a call and 1 MiB waiting, and the I/O thread writes it as the child

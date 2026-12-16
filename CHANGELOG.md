@@ -6,6 +6,11 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
+### Fixed
+
+- Polling a background command as it exits no longer loses its last
+  output.
+
 ## 0.1.0-alpha.1 (16 December 2026)
 
 This is the first candidate in a new version series. It does not

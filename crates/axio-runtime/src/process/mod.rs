@@ -481,6 +481,8 @@ impl Runtime {
             .map_err(|_| StartError::Closed)?;
         let background = Background {
             handoff,
+            #[cfg(test)]
+            after_take: None,
             stop,
             input: Mutex::new(Some(input)),
             queued,
@@ -507,6 +509,8 @@ impl Runtime {
 /// [`Runtime::start_process`]. Dropping the handle stops the child.
 pub struct Background {
     handoff: Arc<Handoff>,
+    #[cfg(test)]
+    after_take: Option<fn(&Handoff)>,
     stop: Cancel,
     /// `None` once the input is closed.
     input: Mutex<Option<mpsc::UnboundedSender<Input>>>,
@@ -552,7 +556,12 @@ impl Background {
     /// The output that arrived since the last call, cut in the middle when
     /// it is longer than the spec's limits.
     pub fn take_output(&self) -> Output {
-        self.handoff.capture.lock().unwrap().take_fresh()
+        let output = self.handoff.capture.lock().unwrap().take_fresh();
+        #[cfg(test)]
+        if let Some(after_take) = self.after_take {
+            after_take(&self.handoff);
+        }
+        output
     }
 
     /// How the child ended, or `None` while it runs or is being stopped.
