@@ -60,7 +60,7 @@ use axio_runtime::files::mention::{self, Index};
 use axio_runtime::files::{self, Files};
 use axio_runtime::instructions::{Instructions, Limits};
 use axio_runtime::places::Places;
-use axio_runtime::session::{Branch, Ending, Listing, Store, Writer};
+use axio_runtime::session::{Branch, Ending, Store, Writer};
 use axio_runtime::settings::{self, Layer, Settings};
 use axio_runtime::shell::{Environment, Shell};
 use axio_runtime::usage::Totals;
@@ -146,7 +146,7 @@ enum Message {
     InputClosed,
     Worker(Update),
     /// This folder's sessions, for the `/resume` picker.
-    Sessions(Result<Listing, String>),
+    Sessions(std::sync::Weak<()>, Result<sessions::Catalog, String>),
     Matches(std::sync::Weak<()>, session_search::Results),
     /// The workspace file index, or why it could not be built. `generation`
     /// drops a result from an index that was cancelled.
@@ -938,11 +938,9 @@ impl Session {
                             view.found(token, result);
                         }
                     }
-                    Message::Sessions(listed) => {
-                        if let Some(Picker::Sessions(sessions @ Sessions::Loading)) =
-                            &mut self.picker
-                        {
-                            *sessions = Sessions::listed(listed);
+                    Message::Sessions(token, listed) => {
+                        if let Some(Picker::Sessions(sessions)) = &mut self.picker {
+                            sessions.listed(token, listed);
                         }
                     }
                     Message::Index { generation, result } => self.indexed(generation, result),
@@ -967,7 +965,7 @@ impl Session {
                 && !resumed
                 && events.is_empty()
                 && size == self.inline.size()
-                && !matches!(self.picker, Some(Picker::Sessions(Sessions::Listed { .. })))
+                && !matches!(self.picker, Some(Picker::Sessions(_)))
             {
                 redraw = false;
                 continue;
@@ -1119,6 +1117,11 @@ impl Session {
                 match event {
                     Event::Reply(reply) => self.terminal.reply(reply)?,
                     Event::Resize(size) => self.resize(size),
+                    Event::Paste(ref text) if matches!(self.picker, Some(Picker::Sessions(_))) => {
+                        if let Some(Picker::Sessions(sessions)) = &mut self.picker {
+                            sessions.paste(text);
+                        }
+                    }
                     Event::Paste(ref text) if matches!(self.picker, Some(Picker::Models(_))) => {
                         if let Some(Picker::Models(picker)) = &mut self.picker {
                             picker.paste_search(text);
@@ -1741,7 +1744,7 @@ impl Session {
             }
             Name::Compact => self.turn(text.to_owned(), Some(rest.to_owned())),
             Name::Reasoning => self.reason(text, rest),
-            Name::Resume => self.open_sessions(),
+            Name::Resume => self.open_sessions(rest),
             Name::Branch => self.open_branches(),
             Name::Undo => {
                 if rest.is_empty() {
@@ -2550,7 +2553,7 @@ impl Session {
 
     /// Opens the picker of this folder's other sessions, which are listed
     /// on another thread.
-    fn open_sessions(&mut self) {
+    fn open_sessions(&mut self, query: &str) {
         if matches!(self.backend, Backend::None) {
             self.transcript.notice(Notice::Info, &self.setup_hint());
             return;
@@ -2567,19 +2570,20 @@ impl Session {
         };
         let workspace = self.start.workspace.to_string_lossy().into_owned();
         let current = self.session_id.clone();
+        let (picker, token) = Sessions::loading(query);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("axio-sessions".into())
             .spawn(move || {
                 let listed = sessions::list(&store, &workspace, current.as_deref());
-                let _ = sender.send(Message::Sessions(listed));
+                let _ = sender.send(Message::Sessions(token, listed));
             });
         if spawned.is_err() {
             self.transcript
                 .notice(Notice::Failure, "Could not start listing the sessions.");
             return;
         }
-        self.picker = Some(Picker::Sessions(Sessions::Loading));
+        self.picker = Some(Picker::Sessions(picker));
         self.control.open_picker();
     }
 
@@ -2792,7 +2796,7 @@ impl Session {
                 return;
             }
             Some(Picker::Sessions(sessions)) => {
-                if let Some(id) = sessions.key(key.code) {
+                if let Some(id) = sessions.key(key) {
                     self.picker = None;
                     self.control.close();
                     self.resume(&id);

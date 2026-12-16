@@ -4,7 +4,7 @@
 /new                Start a new session; the current one stays resumable
 /compact [NOTE]     Summarise older work, keeping what the note asks
 /reasoning [LEVEL]  Show or change the reasoning level
-/resume             Continue another session from this folder
+/resume [QUERY]     Continue another session from this folder
 /branch             Go back to before an earlier prompt
 /undo [list|N]      Undo the latest changes, browse with list or review set N
 /permissions        List the approval rules that apply
