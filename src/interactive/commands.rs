@@ -156,8 +156,8 @@ pub(super) const COMMANDS: [Spec; 25] = [
     Spec {
         name: Name::Queue,
         word: "/queue",
-        args: "[edit]",
-        summary: "Count queued prompts or return them to the editor",
+        args: "[ACTION]",
+        summary: "List queued prompts, edit [N] or drop N",
         busy: None,
     },
     Spec {

@@ -375,10 +375,12 @@ Queued messages return to the editor in order. The session records the
 stop, so resuming never reruns the step. Headless runs exit with 130.
 
 **Follow-ups today.** While Axio works, Enter and Alt+Enter queue
-prompts. After a successful turn, Axio sends them together as one new
-prompt. `/queue` shows the count. Up on an empty draft takes back the
-latest prompt. `/queue edit` moves all waiting prompts to the editor in
-order without stopping the turn. `/stop` or Ctrl+C stops the turn and
+prompts. After each successful turn, Axio starts the oldest waiting
+prompt as a separate turn. `/queue` lists first lines with stable numbers.
+Use `/queue edit N` to take one back or `/queue drop N` to withdraw it.
+Numbers stay attached to the same prompts as the queue advances.
+Up on an empty draft takes back the latest prompt. `/queue edit` moves
+all waiting prompts to the editor in order without stopping the turn. `/stop` or Ctrl+C stops the turn and
 returns queued work to the draft ahead of any unfinished text.
 The editor reports how many prompts came back. If a stop arrives
 just before the completion message, queued prompts still return

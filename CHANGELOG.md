@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Run queued follow-ups as separate turns and use `/queue edit N` or `/queue drop N` to manage individual prompts. ([#173](https://github.com/umbral-au/axio/pull/173))
 - Click visible web addresses and workspace file locations in terminal replies. ([#171](https://github.com/umbral-au/axio/pull/171))
 - Search recorded prompts, replies and folded tool results with `/` in the F3 inspector. ([#169](https://github.com/umbral-au/axio/pull/169))
 - Toggle recent activity and available Responses summaries above the draft with Ctrl+T. ([#167](https://github.com/umbral-au/axio/pull/167))

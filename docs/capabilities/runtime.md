@@ -31,7 +31,7 @@ I/O thread carries it out. See the
 | RUN-020 | Output limit fitted to remaining context |  | 08 | Planned |
 | RUN-021 | Images and text-only models |  | 08 | Planned |
 | RUN-022 | Steer the agent mid-turn | ✓ | 05 | Planned |
-| RUN-023 | Follow-up queue | ✓ | 05 | Planned |
+| RUN-023 | Follow-up queue | ✓ | 05 | Partially implemented |
 | RUN-024 | Take back and clear queued messages |  | 05 | Partially implemented |
 | RUN-025 | Undelivered messages survive a crash |  | 06 | Planned |
 | RUN-026 | Cancel a running turn | ✓ | 03 | Partially implemented |
@@ -675,9 +675,11 @@ I/O thread carries it out. See the
   3. With delivery of all at once, both arrive in one turn as separate
      user messages.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned. The terminal currently combines
-  waiting prompts into one message after a successful turn. Separate
-  delivery and protocol events remain open. · **Docs.** [Control](../interaction.md#control)
+- **Stage.** 05 · **Status.** Partially implemented. The terminal
+  starts the oldest queued prompt after each successful turn and keeps
+  unfinished input in the editor. See
+  `queued_follow_ups_start_separate_turns_and_preserve_the_live_draft`.
+  Combined delivery as separate messages and protocol events remain open. · **Docs.** [Control](../interaction.md#control)
 
 ## RUN-024 · Take back and clear queued messages
 
@@ -695,8 +697,10 @@ I/O thread carries it out. See the
      delivered one fails with an error stating it was already delivered.
 - **Verification.** Unit test and PTY script
 - **Stage.** 05 · **Status.** Partially implemented. Up recalls the most
-  recent queued draft. `/queue` counts prompts and `/queue edit` brings
-  all of them back in order. Cancelling a turn with Ctrl+C or `/stop`
+  recent queued draft. `/queue` lists stable numbers, `/queue edit N`
+  takes a prompt back and `/queue drop N` withdraws it. See
+  `numbered_queue_edits_and_withdrawals_never_reach_the_provider`.
+  `/queue edit` brings all waiting prompts back in order. Cancelling a turn with Ctrl+C or `/stop`
   also restores the queue. Protocol withdrawal remains open. See
   `tests/cli/interactive/commands.rs`,
   `queued_prompts_can_be_recalled_together_and_a_turn_stopped_locally`
