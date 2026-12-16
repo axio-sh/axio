@@ -1269,6 +1269,109 @@ fn a_saved_motion_choice_and_shortcut_keep_multiline_drafts() {
 }
 
 #[test]
+fn a_saved_density_name_and_the_builtin_are_both_reachable() {
+    let workspace = Workspace::new();
+    workspace.put("data/appearance.json", r#"{"active":"compact","compact":{"Layout":"focus","Theme":"iris","Composer":"box","Activity":"grouped","Spacing":"normal","Status":"model","Shortcut":"off"}}"#);
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("╭──");
+    session.type_until(b"/layout preset compact\r", "Layout set to preset compact");
+    session.until("bare composer", |s| {
+        !s.contains("╭──") && s.contains("Ask Axio")
+    });
+    session.type_until(b"/layout compa\t", "› /layout compact");
+    session.type_until(b"\r", "Layout set to compact");
+    session.shows("╭──");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn compact_and_comfortable_group_reads_with_distinct_composers() {
+    for layout in ["compact", "comfortable"] {
+        let workspace = Workspace::new();
+        workspace.put("work/a", "one");
+        workspace.put("work/b", "two");
+        workspace.put(
+            "reads.json",
+            r#"{"replies":[
+            [{"tool_call":{"id":"a","name":"read_file","arguments":{"path":"a"}}}],
+            [{"tool_call":{"id":"b","name":"read_file","arguments":{"path":"b"}}}],
+            [{"text":"Finished."}]
+        ]}"#,
+        );
+        let mut session = Session::start(&workspace, Some(&workspace.0.join("reads.json")));
+        session.type_until(
+            format!("/layout {layout}\r").as_bytes(),
+            &format!("Layout set to {layout}"),
+        );
+        session.type_until(b"Read\r", "Finished.");
+        session.shows("2 reads");
+        session.idle();
+        session.type_until(b"draft", "› draft");
+        assert_eq!(
+            session.visible().contains("────"),
+            layout == "comfortable",
+            "{}",
+            session.visible()
+        );
+        session.send(b"\x15\x04");
+        assert!(session.exit().success());
+    }
+}
+
+#[test]
+fn density_layouts_group_or_expand_activity_without_changing_approvals() {
+    for layout in ["compact", "comfortable", "detailed"] {
+        let workspace = Workspace::new();
+        let script = super::edit_script(&workspace);
+        let mut session = Session::start(&workspace, Some(&script));
+        session.type_until(
+            format!("/layout {layout}\r").as_bytes(),
+            &format!("Layout set to {layout}"),
+        );
+        session.type_until(b"Finish\r", "y yes · n no · Esc declines");
+        assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+        session.type_until(b"y", "Done.");
+        session.idle();
+        if layout == "detailed" {
+            session.shows("Activity · 2 calls");
+            session.shows("╭──");
+            session.send(b"\x14");
+            session.until("folded activity", |s| !s.contains("Activity · 2 calls"));
+        } else {
+            assert!(!session.visible().contains("Activity · 2 calls"));
+        }
+        session.send(b"\x04");
+        assert!(session.exit().success());
+        assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+    }
+}
+
+#[test]
+fn density_preserves_custom_fields_and_detailed_reopens_after_restart() {
+    let workspace = Workspace::new();
+    let script = super::edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/theme iris\r", "Theme set to iris");
+    session.type_until(b"/status fields\r \r", "Status fields applied");
+    session.type_until(b"/layout detailed\r", "Layout set to detailed");
+    session.type_until(b"/appearance save studio\r", "Saved appearance studio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let data: Value = serde_json::from_str(&workspace.get("data/appearance.json")).unwrap();
+    assert_eq!(data["studio"]["Theme"], "iris");
+    assert!(data["studio"]["Status"].is_array());
+    let mut session = Session::start(&workspace, Some(&script));
+    session.shows("╭──");
+    assert!(!session.visible().contains("Offline script"));
+    session.type_until(b"Finish\r", "y yes · n no · Esc declines");
+    session.type_until(b"y", "Done.");
+    session.shows("Activity · 2 calls");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn each_layout_restores_a_draft_across_full_screen_and_resize() {
     let workspace = Workspace::new();
     let mut session = Session::launch(
@@ -1278,6 +1381,9 @@ fn each_layout_restores_a_draft_across_full_screen_and_resize() {
         &[("NO_COLOR", "1")],
     );
     for layout in [
+        "compact",
+        "comfortable",
+        "detailed",
         "minimal",
         "inline",
         "conversation",

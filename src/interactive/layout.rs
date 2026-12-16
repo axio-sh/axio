@@ -196,7 +196,9 @@ impl Session {
             let room = half.saturating_sub(above.len() + 3).min(7);
             let summaries = self.design.reasoning == "summary";
             let thought = if summaries { self.fold.heading() } else { None };
-            if room > 0 && (self.expanded || thought.is_some()) {
+            let activity =
+                self.expanded && (self.design.layout != "detailed" || self.fold.calls > 0);
+            if room > 0 && (activity || thought.is_some()) {
                 let key = self.bindings.label(axio_term::Key::ctrl('t'));
                 let calls = self.fold.calls;
                 let heading = thought.unwrap_or_else(|| {

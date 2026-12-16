@@ -1448,7 +1448,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   user profile and makes it the startup default. Permission mode is
   independent. Short windows keep the selected field visible before
   headings and key hints. See `preview_always_fits_the_selected_field`.
-  PTY evidence includes
+  Compact, comfortable and detailed layouts preserve theme and status
+  preferences. PTY evidence includes
+  `density_preserves_custom_fields_and_detailed_reopens_after_restart`,
+  `compact_and_comfortable_group_reads_with_distinct_composers`,
+  `density_layouts_group_or_expand_activity_without_changing_approvals`,
+  `a_saved_density_name_and_the_builtin_are_both_reachable`,
   `settings_save_to_the_active_profile_and_mute_approvals_after_restart`,
   `settings_cancel_and_failed_save_restore_the_previous_design`,
   `hidden_reasoning_keeps_activity_available`,
