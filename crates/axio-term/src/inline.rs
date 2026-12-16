@@ -495,8 +495,15 @@ fn header(block: &Block) -> [Span<'_>; 2] {
 fn body(kind: Kind, index: usize, text: &str) -> [Span<'_>; 2] {
     let first = index == 0;
     match kind {
-        Kind::Prompt => [
-            Span::new(if first { "› " } else { "  " }, theme::PROMPT_MARK),
+        Kind::Prompt(appearance) => [
+            Span::new(
+                if first { "› " } else { "  " },
+                if appearance.theme == crate::Theme::Native {
+                    theme::PROMPT_MARK
+                } else {
+                    appearance.composer().bold()
+                },
+            ),
             Span::new(text, theme::PROMPT),
         ],
         Kind::Text | Kind::Activity => [Span::new("", theme::TEXT), Span::new(text, theme::TEXT)],
@@ -517,7 +524,7 @@ fn body(kind: Kind, index: usize, text: &str) -> [Span<'_>; 2] {
 /// The indent of a block's wrapped rows in the live region.
 fn indent(kind: Kind) -> usize {
     match kind {
-        Kind::Prompt | Kind::Output | Kind::Notice(Notice::Failure) => 2,
+        Kind::Prompt(_) | Kind::Output | Kind::Notice(Notice::Failure) => 2,
         Kind::Text | Kind::Activity | Kind::Notice(Notice::Info) => 0,
     }
 }
@@ -533,7 +540,7 @@ enum Group {
 
 fn group(kind: Kind) -> Group {
     match kind {
-        Kind::Prompt => Group::Prompt,
+        Kind::Prompt(_) => Group::Prompt,
         Kind::Text => Group::Answer,
         Kind::Activity | Kind::Output | Kind::Notice(_) => Group::Work,
     }
@@ -552,7 +559,7 @@ fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut
     }
     block.started = true;
     let group = group(block.kind);
-    if separated(*last, group) {
+    if !block.compact && separated(*last, group) {
         writer.spans(out, &[]);
     }
     *last = Some(group);
@@ -701,7 +708,7 @@ fn layout(
         let group = group(block.kind);
         // The blank row goes in first, so rows come from the pool in
         // layout order, and back out if the block shows nothing.
-        let gap = !block.started && separated(last, group);
+        let gap = !block.compact && !block.started && separated(last, group);
         if gap {
             rows.push(truncate(&[], width, pool));
         }

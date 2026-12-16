@@ -138,3 +138,21 @@ conversation and a note about the change with that prompt.
 Use `/resume` to choose another or `/branch`
 to revise an earlier prompt. See [local commands](../commands.txt) and
 [troubleshooting](troubleshooting.md).
+
+## Personalise the terminal
+
+Open `/appearance` between turns. Use Up and Down to choose a setting,
+Left and Right to preview it, Enter to apply or Esc to go back. Use
+`/keybindings f2` or `/keybindings f4` to open the same picker over a
+draft. `/keybindings off` disables that shortcut.
+
+Try `/layout conversation`, `/theme iris` and `/composer box`. Use
+`/layout` and `/theme` without arguments to list the choices. The
+classic layout keeps the original terminal defaults. A small terminal
+can drop a frame or the status line to keep room for input. Colours
+depend on terminal support and respect `NO_COLOR`.
+
+Changes last for this session. `/appearance save studio` saves or
+replaces the named design in `appearance.json` in the user configuration
+directory and selects it at the next launch. Use `/layout studio` to
+recall it. If another session saved first, restart before saving.

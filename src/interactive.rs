@@ -78,6 +78,7 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod activity;
+mod appearance;
 mod commands;
 mod copy;
 mod history;
@@ -260,6 +261,7 @@ impl Pending {
 
 /// The picker open over the editor.
 enum Picker {
+    Appearance(appearance::Preview),
     Palette(palette::Palette),
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
@@ -287,7 +289,8 @@ enum Reply {
 /// Runs a session that records as `choice` says, with `model`, from
 /// `--model`, over the settings' model.
 pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
-    let caps = Capabilities::from_env(|name| std::env::var_os(name), false);
+    let mut caps = Capabilities::from_env(|name| std::env::var_os(name), false);
+    caps.colours = caps.colours.extended(|name| std::env::var_os(name));
     if caps.plain {
         return report(2, &crate::launcher::hint(DUMB));
     }
@@ -310,6 +313,14 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let mut transcript = Transcript::new();
     for notice in &loaded.notices {
         transcript.notice(Notice::Failure, notice);
+    }
+    let (profiles, design) = appearance::Profiles::load(places.config.as_deref());
+    transcript.presentation(design.appearance(), design.spacing == "compact");
+    if profiles.damaged() {
+        transcript.notice(
+            Notice::Failure,
+            "Could not load appearance. Using classic. Check appearance.json.",
+        );
     }
     let undecided = loaded.undecided();
     if !undecided && let Some(line) = loaded.untrusted() {
@@ -348,11 +359,11 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let mut session = Session {
         terminal,
         inline: Inline::new(size, caps),
-        grouped: false,
+        profiles,
+        design,
         group: activity::Group::default(),
         searching: None,
-        composer: axio_term::Composer::default(),
-        appearance: axio_term::Appearance::default(),
+
         transcript,
         control: Control::new(),
         decoder: Decoder::new(),
@@ -691,11 +702,11 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 struct Session {
     terminal: Terminal,
     inline: Inline,
-    grouped: bool,
+    profiles: appearance::Profiles,
+    design: appearance::Design,
     group: activity::Group,
     searching: Option<(String, Instant)>,
-    composer: axio_term::Composer,
-    appearance: axio_term::Appearance,
+
     transcript: Transcript,
     control: Control,
     decoder: Decoder,
@@ -903,6 +914,17 @@ impl Session {
             }
             for event in events.drain(..) {
                 if let Event::Key(key) = &event
+                    && key.mods.is_empty()
+                    && self.design.shortcut(key.code)
+                    && self.control.work() == Work::Idle
+                    && self.pending_change.is_none()
+                    && self.picker.is_none()
+                    && self.approval.is_none()
+                {
+                    self.open_appearance();
+                    continue;
+                }
+                if let Event::Key(key) = &event
                     && self.control.work() == Work::Idle
                     && self.pending_change.is_none()
                     && self.approval.is_none()
@@ -1029,6 +1051,9 @@ impl Session {
                 self.terminal.suspend()?;
             }
             Command::ClosePicker => {
+                if let Some(Picker::Appearance(ref preview)) = self.picker {
+                    self.design = preview.initial;
+                }
                 if matches!(
                     self.picker.take(),
                     Some(Picker::Undo(_) | Picker::Changes(_))
@@ -1420,13 +1445,18 @@ impl Session {
             return;
         }
         match spec.name {
+            Name::Appearance | Name::Layout | Name::Theme | Name::Keybindings => {
+                self.choose_design(spec.name, rest, text);
+                self.transcript
+                    .presentation(self.design.appearance(), self.design.spacing == "compact");
+            }
             Name::Palette => {
                 self.picker = Some(Picker::Palette(palette::Palette::default()));
                 self.control.open_picker();
             }
             Name::Activity => match rest {
                 "grouped" | "each" => {
-                    self.grouped = rest == "grouped";
+                    self.design.activity = if rest == "grouped" { "grouped" } else { "each" };
                     self.transcript
                         .notice(Notice::Info, &format!("Activity set to {rest}."));
                 }
@@ -1446,12 +1476,11 @@ impl Session {
                 };
             }
             Name::Composer => {
-                use axio_term::Composer;
-                self.composer = match rest {
-                    "bare" => Composer::Bare,
-                    "rules" => Composer::Rules,
-                    "box" => Composer::Box,
-                    "band" => Composer::Band,
+                self.design.frame = match rest {
+                    "bare" => "bare",
+                    "rules" => "rules",
+                    "box" => "box",
+                    "band" => "band",
                     "" => {
                         self.transcript
                             .notice(Notice::Info, "Choose /composer bare, rules, box or band.");
@@ -2340,6 +2369,21 @@ impl Session {
 
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
+            Some(Picker::Appearance(preview)) => {
+                if key.code == KeyCode::Enter {
+                    self.control.close();
+                    self.picker = None;
+                    self.transcript
+                        .presentation(self.design.appearance(), self.design.spacing == "compact");
+                    self.transcript.notice(
+                        Notice::Info,
+                        "Appearance applied. Use /appearance save NAME to keep it.",
+                    );
+                } else {
+                    preview.edit(&mut self.design, key.code);
+                }
+                return;
+            }
             Some(Picker::Palette(palette)) => {
                 if let Some(command) = palette.key(key) {
                     self.picker = None;
@@ -2671,7 +2715,7 @@ impl Session {
                 }
             }
             Update::Started { key, title, search } => {
-                if search && self.grouped {
+                if search && self.design.activity == "grouped" {
                     self.searching = Some((title, Instant::now()));
                     self.control.set_work(Work::Tool);
                     return;
@@ -2702,7 +2746,7 @@ impl Session {
             } => {
                 self.searching = None;
                 self.keep_details(&title, details);
-                if self.grouped
+                if self.design.activity == "grouped"
                     && let Some(op) = operation
                 {
                     self.group.push(&mut self.transcript, op, &title);

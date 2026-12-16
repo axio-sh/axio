@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Preview and save terminal designs with `/appearance`. Choose a layout, theme and shortcut. ([#122](https://github.com/umbral-au/axio/pull/122))
 - Search commands by description with `/palette`. Enter inserts a choice for review. ([#121](https://github.com/umbral-au/axio/pull/121))
 - Fold successful reads and searches with `/activity grouped`. Ctrl+O opens individual calls. ([#120](https://github.com/umbral-au/axio/pull/120))
 - Read highlighted code and use `/copy` or `/copy N` in terminals that allow OSC 52. ([#119](https://github.com/umbral-au/axio/pull/119))

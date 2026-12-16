@@ -807,3 +807,58 @@ fn palette_finds_actions_by_description_and_only_inserts_them() {
     assert!(session.exit().success());
     assert!(logs(&workspace).is_empty());
 }
+
+#[test]
+fn appearance_preview_rolls_back_and_explicit_save_survives_restart() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/appearance\r", "Appearance");
+    session.type_until(b"\x1b[C", "inline");
+    session.send(b"\x1b");
+    session.until("preview closed", |s| !s.contains("Appearance"));
+    session.type_until(b"/layout conversation\r", "Layout set to conversation");
+    session.type_until(b"/theme iris\r", "Theme set to iris");
+    session.type_until(b"/composer box\r", "╭──");
+    session.type_until(b"/appearance save studio\r", "Saved appearance studio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("╭──");
+    session.type_until(b"/layout minimal\r", "Layout set to minimal");
+    session.type_until(b"/layout studio\r", "Layout set to studio");
+    session.shows("╭──");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
+fn corrupt_appearance_is_reported_and_never_replaced() {
+    let workspace = Workspace::new();
+    workspace.put("data/appearance.json", "not json");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.shows("Could not load appearance");
+    session.type_until(b"/appearance save studio\r", "Could not save appearance");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("data/appearance.json"), "not json");
+}
+
+#[test]
+fn a_stale_appearance_editor_cannot_replace_another_sessions_profile() {
+    let workspace = Workspace::new();
+    let mut a = Session::start(&workspace, Some(&fixture("answer.json")));
+    let mut b = Session::start(&workspace, Some(&fixture("answer.json")));
+    a.shows("Ask Axio");
+    b.shows("Ask Axio");
+    a.type_until(b"/appearance save first\r", "Saved appearance first");
+    b.type_until(b"/appearance save second\r", "Could not save appearance");
+    assert_eq!(
+        serde_json::from_str::<Value>(&workspace.get("data/appearance.json")).unwrap()["active"],
+        "first"
+    );
+    for session in [&mut a, &mut b] {
+        session.send(b"\x04");
+        assert!(session.exit().success());
+    }
+}

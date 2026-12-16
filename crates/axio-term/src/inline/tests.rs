@@ -1234,3 +1234,19 @@ fn theme_changes_preserve_scrollback_and_do_not_leak_styles() {
         }
     }
 }
+
+#[test]
+fn compact_conversation_changes_only_future_blocks() {
+    let size = size(60, 24);
+    let mut inline = Inline::new(size, Capabilities::default());
+    let mut transcript = Transcript::new();
+    transcript.prompt("First");
+    let id = transcript.text();
+    transcript.append(id, "Answer");
+    transcript.finish(id, Outcome::Done);
+    let mut tape = draw(&mut inline, &mut transcript);
+    transcript.presentation(crate::Appearance::new(crate::Theme::Ember), true);
+    transcript.prompt("Again");
+    tape.extend(draw(&mut inline, &mut transcript));
+    assert_eq!(emulate(&tape, size), ["› First", "", "Answer", "› Again"]);
+}

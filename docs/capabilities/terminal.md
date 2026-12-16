@@ -56,7 +56,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-045 | Status line | ✓ | 05 | Partially implemented |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
 | TUI-047 | Session status summary |  | 13 | Partially implemented |
-| TUI-048 | Settings picker | ✓ | 07 | Planned |
+| TUI-048 | Settings picker | ✓ | 07 | Partially implemented |
 | TUI-049 | Exit line with resume command | ✓ | 06 | Implemented |
 | TUI-050 | Terminal title |  | 07 | Planned |
 | TUI-051 | Terminal progress reports |  | 07 | Planned |
@@ -1296,7 +1296,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A settings file that does not parse is reported and not
      overwritten.
 - **Verification.** Unit test; PTY script.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Configuration](../target-architecture.md#configuration)
+- **Stage.** 07 · **Status.** Partially implemented. Open `/appearance`, preview changes with arrow keys, apply with
+  Enter or revert with Esc. `/appearance save NAME` writes a named
+  user profile and makes it the startup default. Permission mode is
+  independent. Notification controls remain open. PTY evidence includes
+  `appearance_preview_rolls_back_and_explicit_save_survives_restart`,
+  `corrupt_appearance_is_reported_and_never_replaced` and
+  `a_stale_appearance_editor_cannot_replace_another_sessions_profile`. · **Docs.** [Configuration](../target-architecture.md#configuration)
 
 ## TUI-049 · Exit line with resume command
 
@@ -1450,8 +1456,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A colour-scheme notification switches between light and dark
      without restart.
 - **Verification.** Unit test of contrast; replay.
-- **Stage.** 05 · **Status.** Planned. The `axio-term` theme names only
-  the eight base palette colours, so it already takes the user's colours,
+- **Stage.** 05 · **Status.** Planned. The native theme follows the base palette,
   but the queries, the light and dark choice and the contrast checks are
   not built. · **Docs.** [Colour](../interaction.md#accessibility-and-terminal-compatibility)
 
@@ -1476,7 +1481,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   session's diff signs are text, so they remain without colour, though
   no test runs a diff with `NO_COLOR`. Native styles use the base palette.
   The renderer also supports themed
-  spans with RGB and indexed colours. The host still uses native styles.
+  spans with RGB and indexed colours. The host uses native styles by default and lets users select built-in themes.
   See `themed_footer_degrades_without_losing_text_or_attributes` and
   `theme_changes_preserve_scrollback_and_do_not_leak_styles` in the
   inline renderer tests. Detecting unreadable colours needs the colour

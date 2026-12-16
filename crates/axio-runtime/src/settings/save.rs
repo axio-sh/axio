@@ -171,3 +171,40 @@ fn sweep(config: &Path) {
         }
     }
 }
+
+/// Read only user-owned appearance profiles. Projects never supply them.
+pub fn appearance(config: &Path) -> io::Result<serde_json::Map<String, Value>> {
+    read(&config.join("appearance.json"))
+}
+
+/// Replace only a profile set that still matches what the picker opened.
+pub fn save_appearance(
+    config: &Path,
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) -> io::Result<()> {
+    storage::directory(config, true)?;
+    let lock = storage::open(&config.join(LOCK_FILE), Access::Lock)?;
+    lock.try_lock().map_err(io::Error::other)?;
+    if &appearance(config)? != before {
+        return Err(io::Error::other("Appearance changed in another session"));
+    }
+    let text = serde_json::to_vec_pretty(after).map_err(io::Error::other)?;
+    if text.len() as u64 > FILE_LIMIT {
+        return Err(io::Error::other("Too many profiles"));
+    }
+    let path = config.join("appearance.json");
+    let temporary = config.join(format!("appearance.{}.tmp", storage::new_id()));
+    let mut file = storage::open(&temporary, Access::New)?;
+    let result = (|| {
+        file.write_all(&text)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)?;
+        storage::sync_directory(config)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
