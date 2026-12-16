@@ -77,6 +77,7 @@ use crate::session::{self, Choice, Found, Opened};
 use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
+mod activity;
 mod commands;
 mod copy;
 mod history;
@@ -345,6 +346,9 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let mut session = Session {
         terminal,
         inline: Inline::new(size, caps),
+        grouped: false,
+        group: activity::Group::default(),
+        searching: None,
         composer: axio_term::Composer::default(),
         appearance: axio_term::Appearance::default(),
         transcript,
@@ -685,6 +689,9 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 struct Session {
     terminal: Terminal,
     inline: Inline,
+    grouped: bool,
+    group: activity::Group,
+    searching: Option<(String, Instant)>,
     composer: axio_term::Composer,
     appearance: axio_term::Appearance,
     transcript: Transcript,
@@ -1411,6 +1418,18 @@ impl Session {
             return;
         }
         match spec.name {
+            Name::Activity => match rest {
+                "grouped" | "each" => {
+                    self.grouped = rest == "grouped";
+                    self.transcript
+                        .notice(Notice::Info, &format!("Activity set to {rest}."));
+                }
+                _ => self.refuse(
+                    text,
+                    Notice::Info,
+                    "Use /activity grouped or /activity each.",
+                ),
+            },
             Name::Copy => {
                 match self.answer.copy(rest, &mut io::stdout().lock()) {
                     Ok(()) => self.transcript.notice(
@@ -2596,6 +2615,18 @@ impl Session {
     }
 
     fn update(&mut self, update: Update) {
+        if !matches!(
+            &update,
+            Update::Step
+                | Update::Meter(_)
+                | Update::Started { search: true, .. }
+                | Update::Finished {
+                    operation: Some(_),
+                    ..
+                }
+        ) {
+            self.group.finish(&mut self.transcript);
+        }
         // Whatever else the worker reports, the wait is over.
         self.retrying = None;
         match update {
@@ -2635,7 +2666,12 @@ impl Session {
                     self.transcript.finish(id, Outcome::Done);
                 }
             }
-            Update::Started { key, title } => {
+            Update::Started { key, title, search } => {
+                if search && self.grouped {
+                    self.searching = Some((title, Instant::now()));
+                    self.control.set_work(Work::Tool);
+                    return;
+                }
                 let id = self.transcript.output(&title);
                 let row = LiveRow {
                     id,
@@ -2653,13 +2689,22 @@ impl Session {
             }
             Update::RefreshFiles => self.index_stale = true,
             Update::Finished {
+                operation,
                 key,
                 title,
                 failed,
                 body,
                 details,
             } => {
+                self.searching = None;
                 self.keep_details(&title, details);
+                if self.grouped
+                    && let Some(op) = operation
+                {
+                    self.group.push(&mut self.transcript, op, &title);
+                    self.control.set_work(Work::Responding);
+                    return;
+                }
                 let id = match self.rows.remove(&key) {
                     Some(row) => {
                         // The latest lines go; only the result stays.
@@ -2926,6 +2971,8 @@ impl Session {
     /// Ends the turn's rows and shows what its replies used and cost, and
     /// how it stopped.
     fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
+        self.group.finish(&mut self.transcript);
+        self.searching = None;
         if outcome.is_err() || failure.is_some() {
             self.answer = copy::Answer::default();
         }

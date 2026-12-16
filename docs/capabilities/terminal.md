@@ -44,7 +44,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-033 | Mathematical notation |  | 13 | Deferred |
 | TUI-034 | Diffs for file changes | ✓ | 05 | Partially implemented |
 | TUI-035 | Activity rows in plain sentences | ✓ | 05 | Partially implemented |
-| TUI-036 | Grouped reads and searches |  | 05 | Planned |
+| TUI-036 | Grouped reads and searches |  | 05 | Partially implemented |
 | TUI-037 | Detail view | ✓ | 07 | Partially implemented |
 | TUI-038 | Styled prompt cards |  | 13 | Deferred |
 | TUI-039 | Reasoning display control |  | 05 | Planned |
@@ -1045,7 +1045,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      counts.
   2. A mutation between reads ends the group.
 - **Verification.** Unit test; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Activity rows](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented. With `/activity grouped`, successful reads and complete searches
+  share one row. Ctrl+O lists the underlying calls. Failures, incomplete
+  searches and edits remain separate. See `grouped_activity_keeps_details_and_splits_at_errors`
+  and `grouped_search_reports_counts_and_returns_to_idle`. Counts measure
+  reads and returned source lines, including repeat reads. · **Docs.** [Activity rows](../interaction.md#showing-work)
 
 ## TUI-037 · Detail view
 

@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Fold successful reads and searches with `/activity grouped`. Ctrl+O opens individual calls. ([#120](https://github.com/umbral-au/axio/pull/120))
 - Read highlighted code and use `/copy` or `/copy N` in terminals that allow OSC 52. ([#119](https://github.com/umbral-au/axio/pull/119))
 - Choose a prompt frame with `/composer bare`, `rules`, `box` or `band`. ([#117](https://github.com/umbral-au/axio/pull/117))
 - [Sign in with ChatGPT](README.md#sign-in-with-chatgpt) and choose a

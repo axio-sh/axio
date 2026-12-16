@@ -744,3 +744,49 @@ fn copy_uses_only_finished_replies_from_this_session() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn grouped_activity_keeps_details_and_splits_at_errors() {
+    let workspace = Workspace::new();
+    workspace.put("work/a.txt", "one\ntwo\n");
+    workspace.put("work/b.txt", "three\n");
+    let mut replies: Vec<_> = ["a.txt","b.txt","missing.txt","a.txt"].into_iter().enumerate().map(|(i,path)|json!([{"tool_call":{"id":format!("r-{i}"),"name":"read_file","arguments":{"path":path}}}])).collect();
+    replies.push(json!([{"text":"Finished reading."}]));
+    workspace.put("reads.json", &json!({"replies":replies}).to_string());
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("reads.json")));
+    session.type_until(b"/activity grouped\r", "Activity set to grouped");
+    session.type_until(b"Read\r", "Finished reading.");
+    session.idle();
+    let shown = session.contents();
+    assert!(
+        shown.contains("2 reads") && shown.contains("missing.txt") && shown.contains("Read a.txt"),
+        "{shown}"
+    );
+    session.type_until(b"\x0f", "Read b.txt");
+    session.send(b"\x1b");
+    session.shows("Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn grouped_search_reports_counts_and_returns_to_idle() {
+    let workspace = Workspace::new();
+    workspace.put("work/a.txt", "one\ntwo\n");
+    workspace.put(
+        "search.json",
+        r#"{"replies":[
+        [{"tool_call":{"id":"a","name":"read_file","arguments":{"path":"a.txt"}}}],
+        [{"tool_call":{"id":"b","name":"search_files","arguments":{"pattern":"one"}}}],
+        [{"text":"Search finished."}]
+    ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("search.json")));
+    session.type_until(b"/activity grouped\r", "Activity set to grouped");
+    session.type_until(b"Find\r", "Search finished.");
+    session.idle();
+    session.shows("1 read · 2 lines · 1 search");
+    session.type_until(b"/activity each\r", "Activity set to each");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

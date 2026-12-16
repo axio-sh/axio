@@ -16,3 +16,4 @@
 /stop               Stop the turn and recover queued prompts
 /composer [STYLE]   Choose bare, rules, box or band for this session
 /copy [N]           Copy the last reply or fenced block N
+/activity [MODE]    Group reads and searches or show each call
