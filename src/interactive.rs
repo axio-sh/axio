@@ -928,6 +928,16 @@ impl Session {
             }
             for event in events.drain(..) {
                 if let Event::Key(key) = &event
+                    && *key == axio_term::Key::plain(KeyCode::Tab)
+                    && let Some(value) = self.completion()
+                {
+                    let editor = self.control.editor_mut();
+                    let start = editor.text().find(' ').unwrap() + 1;
+                    editor.replace_range(start..editor.cursor(), &value);
+                    self.refresh_menu();
+                    continue;
+                }
+                if let Event::Key(key) = &event
                     && *key == axio_term::Key::plain(KeyCode::F(3))
                     && self.pending_change.is_none()
                     && self.picker.is_none()

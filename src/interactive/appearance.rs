@@ -352,6 +352,36 @@ impl Preview {
 }
 
 impl Session {
+    pub(super) fn completion(&self) -> Option<String> {
+        let editor = self.control.editor();
+        let draft = editor.text();
+        if self.picker.is_some() || self.approval.is_some() || editor.cursor() != draft.len() {
+            return None;
+        }
+        let (command, prefix) = draft.split_once(' ')?;
+        let options = match command {
+            "/layout" => LAYOUTS,
+            "/theme" => THEMES,
+            "/composer" => FRAMES,
+            "/activity" => FIELDS[3].1,
+            "/keybindings" => FIELDS[6].1,
+            _ => return None,
+        };
+        let saved = self
+            .profiles
+            .data
+            .keys()
+            .map(String::as_str)
+            .filter(|name| command == "/layout" && *name != "active");
+        let mut hits = options
+            .iter()
+            .copied()
+            .chain(saved)
+            .filter(|value| value.starts_with(prefix));
+        let first = hits.next()?;
+        (first != prefix && hits.next().is_none()).then(|| first.to_owned())
+    }
+
     pub(super) fn open_appearance(&mut self) {
         self.picker = Some(Picker::Appearance(Preview {
             initial: self.design,

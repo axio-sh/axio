@@ -1154,3 +1154,19 @@ fn inspect_during_a_turn_can_close_or_stop_without_queuing_a_command() {
     assert!(session.exit().success());
     assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
 }
+
+#[test]
+fn tab_completes_design_arguments_without_running_or_erasing_undo() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/layout con", "Tab: conversation");
+    session.type_until(b"\t", "› /layout conversation");
+    assert!(!session.contents().contains("Layout set"));
+    session.type_until(b"\x1f", "Tab: conversation");
+    session.type_until(b"\t\r", "Layout set to conversation");
+    session.type_until(b"/theme ir\t", "› /theme iris");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}
