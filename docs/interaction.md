@@ -292,6 +292,10 @@ more than 100 ms after it arrives. A burst taller than the live region
 appears at once. Markdown renders as it streams, with code highlighted
 in the terminal's own palette and tables wrapped to the width. Prose
 wraps between words, and a link shows its target after its label.
+Crowded tables first drop the padding around column dividers. If the
+grid still crowds the text, each row becomes a group of labelled values.
+Long headers over 64 bytes appear once with a numbered key. Empty
+headers use the column number.
 
 **Untrusted text.** Model output, tool output and file contents lose
 control characters, escape sequences and bidirectional overrides before

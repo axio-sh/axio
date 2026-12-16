@@ -269,6 +269,68 @@ fn tables_align_their_columns_and_fit_the_width() {
 }
 
 #[test]
+fn crowded_tables_compact_then_stack_without_losing_unicode() {
+    let source = "Stage | Owner | State\n---|---|---\nBuild | Alice | Ready\nTests | 李明 | Wait";
+    let compact = rows(source, Fit::Live(17));
+    assert_eq!(compact[0], "Stage│Owner│State");
+    assert_eq!(compact[2], "Build│Alice│Ready");
+    let stacked = rows(source, Fit::Live(13));
+    assert_eq!(
+        stacked,
+        [
+            "Stage · Build",
+            "Owner · Alice",
+            "State · Ready",
+            "",
+            "Stage · Tests",
+            "Owner · 李明",
+            "State · Wait"
+        ]
+    );
+    for cols in 2..40 {
+        let live = rows(source, Fit::Live(cols));
+        assert_eq!(live, rows(source, Fit::Scrollback(cols)));
+        assert!(
+            live.iter().all(|row| width(row) <= cols),
+            "{cols}: {live:?}"
+        );
+        assert!(live.concat().contains("李明"), "{cols}: {live:?}");
+    }
+    assert_eq!(rows(source, Fit::Plain)[0], "Stage │ Owner │ State");
+}
+
+#[test]
+fn stacked_tables_keep_labels_after_the_streaming_cutoff() {
+    let source = format!(
+        "Stage | Owner | State\n---|---|---\n{}End | Alice | Ready",
+        "Build | Bob | Done\n".repeat(TABLE_ROWS)
+    );
+    let output = rows(&source, Fit::Scrollback(13));
+    assert_eq!(
+        output
+            .iter()
+            .filter(|row| row.as_str() == "Stage · Build")
+            .count(),
+        TABLE_ROWS
+    );
+    assert!(output.ends_with(&[
+        "".into(),
+        "Stage · End".into(),
+        "Owner · Alice".into(),
+        "State · Ready".into()
+    ]));
+}
+
+#[test]
+fn streamed_wide_values_survive_a_fixed_one_cell_column() {
+    let source = format!("a | b\n---|---\n{}界 | y", "x | y\n".repeat(TABLE_ROWS));
+    for fit in [Fit::Live(20), Fit::Scrollback(20), Fit::Plain] {
+        let lines = rows(&source, fit);
+        assert!(lines.last().unwrap().contains('界'), "{:?}", lines.last());
+    }
+}
+
+#[test]
 fn a_long_table_fixes_its_widths_and_lets_rows_through() {
     let mut markdown = Markdown::new();
     let mut items = Vec::new();
