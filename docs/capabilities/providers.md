@@ -1326,6 +1326,9 @@ router is set out in
   repeated progress and extra metadata after text is visible. It checks
   that incomplete items, mismatched snapshots and altered tool arguments
   still fail. A plan limit after a pending edit leaves the file unchanged.
+  `chatgpt_rejects_foreign_or_changing_tool_namespaces_before_editing`
+  checks that only the initial read runs if the edit names a different
+  tool group or its namespace changes between snapshots.
   `plan_notifications_still_require_an_ordered_terminal_event` checks
   split frames, sequence numbers, late errors and the stricter API key
   route.

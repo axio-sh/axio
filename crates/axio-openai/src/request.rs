@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::ser::{SerializeSeq, Serializer};
 use serde_json::Value;
 
-use super::{Error, Reasoning, valid_id};
+use super::{Error, Reasoning, TOOL_NAMESPACE, valid_id};
 
 /// The largest encoded request body.
 pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
@@ -158,7 +158,7 @@ fn encode_body(
         } else if plan {
             Some(Tools::Grouped([Namespace {
                 kind: "namespace",
-                name: "axio",
+                name: TOOL_NAMESPACE,
                 description: "Axio workspace tools",
                 tools,
             }]))
@@ -314,7 +314,7 @@ impl Serialize for WireInput<'_> {
                 name,
                 arguments,
             } => Wire::FunctionCall {
-                namespace: self.1.then_some("axio"),
+                namespace: self.1.then_some(TOOL_NAMESPACE),
                 call_id,
                 name,
                 arguments,

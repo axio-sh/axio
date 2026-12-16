@@ -19,6 +19,8 @@ mod sse;
 
 pub use request::{Function, Input, Options, REQUEST_LIMIT, encode, encode_chatgpt};
 
+const TOOL_NAMESPACE: &str = "axio";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The request cannot be encoded as given.

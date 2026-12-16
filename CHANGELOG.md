@@ -21,8 +21,9 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
   the HTTP status and format if it cannot read a stream. Progress updates,
   annotations and extra metadata can arrive after the answer text. Axio
   checks each item and waits for confirmation even when the final event
-  omits a second copy of the reply. If validation fails, the error names
-  the check.
+  omits a second copy of the reply. Axio rejects tool calls that name
+  a different tool group or change groups mid-reply. If validation
+  fails, the error names the check.
 - On macOS, the first ChatGPT sign-in uses private files by default.
   Programs running as you can read both files. Choose Keychain with
   `axio auth storage chatgpt keychain`. Existing accounts keep their

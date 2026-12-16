@@ -5,7 +5,7 @@ use axio_core::{Item as Core, ItemId};
 use serde::Deserialize;
 
 use super::fields::{ITEM_LIMIT, Object, Str, Text, content, optional, outputs};
-use super::{Busy, Error, Reasoning, Reply, SEPARATOR, Stream, Usage, valid_id};
+use super::{Busy, Error, Reasoning, Reply, SEPARATOR, Stream, TOOL_NAMESPACE, Usage, valid_id};
 
 /// Streamed output of one reply, counting text, function arguments and
 /// reasoning summaries together.
@@ -68,6 +68,8 @@ struct Item<'a> {
     content: Vec<Part<'a>>,
     #[serde(borrow, default)]
     call_id: Option<Str<'a>>,
+    #[serde(borrow, default)]
+    namespace: Option<Str<'a>>,
     #[serde(borrow, default)]
     name: Option<Str<'a>>,
     arguments: Option<Text>,
@@ -189,6 +191,7 @@ enum Body {
     },
     Call {
         call_id: String,
+        namespace: Option<&'static str>,
         name: String,
         arguments: Text,
         finished: bool,
@@ -756,6 +759,13 @@ impl State {
                 let (Some(call_id), Some(name)) = (get(&item.call_id), get(&item.name)) else {
                     return Err(Error::Protocol);
                 };
+                // Some streams omit the namespace throughout. If supplied,
+                // it must match the declaration before Core sees a short name.
+                let namespace = match get(&item.namespace) {
+                    None => None,
+                    Some(TOOL_NAMESPACE) if self.plan => Some(TOOL_NAMESPACE),
+                    Some(_) => return Err(self.protocol("tool namespace")),
+                };
                 if !valid_id(call_id)
                     || !valid_id(name)
                     || item.arguments.as_ref().is_some_and(|a| a.bytes != 0)
@@ -764,6 +774,7 @@ impl State {
                 }
                 let body = Body::Call {
                     call_id: call_id.to_owned(),
+                    namespace,
                     name: name.to_owned(),
                     arguments: Text::default(),
                     finished: false,
@@ -875,6 +886,7 @@ fn check(slot: &Slot, item: &Item<'_>, status: &str) -> Result<(), Error> {
             }
             Body::Call {
                 call_id,
+                namespace,
                 name,
                 arguments,
                 ..
@@ -882,6 +894,7 @@ fn check(slot: &Slot, item: &Item<'_>, status: &str) -> Result<(), Error> {
                 item.kind == "function_call"
                     && get(&item.status) == Some(status)
                     && get(&item.call_id) == Some(call_id)
+                    && get(&item.namespace) == *namespace
                     && get(&item.name) == Some(name)
                     && item.arguments.as_ref() == Some(arguments)
             }

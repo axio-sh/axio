@@ -360,6 +360,66 @@ fn chatgpt_notifications_cannot_change_or_complete_the_reply() {
     });
 }
 
+fn run_edit(runtime: &Runtime, provider: &mut Responses, root: &Path) -> (Ended, usize) {
+    let mut files = Files::new(root).unwrap();
+    let (turn, _) = turn();
+    let mut batches = 0;
+    let end = turn.run_steps(
+        "Change one to two in notes.txt.",
+        &Files::tools(),
+        4,
+        |request, stream| provider.step(runtime, request, stream),
+        |batch| {
+            batches += 1;
+            files.execute(batch)
+        },
+        |_| Ok(()),
+    );
+    (end, batches)
+}
+
+#[test]
+fn chatgpt_rejects_foreign_or_changing_tool_namespaces_before_editing() {
+    let local = Some("axio");
+    let other = Some("other");
+    let cases = [
+        [other, other, other],
+        [local, other, local],
+        [local, local, other],
+        [local, local, None],
+        [None, local, local],
+    ];
+    let mut replies = Vec::new();
+    for [added, done, completed] in cases {
+        replies.push(Reply::stream(READ));
+        replies.push(changed_stream(EDIT, |events| {
+            // The third output item in the edit fixture is the tool call.
+            events[16]["item"]["namespace"] = json!(added);
+            events[21]["item"]["namespace"] = json!(done);
+            events[22]["response"]["output"][2]["namespace"] = json!(completed);
+        }));
+    }
+    with_plan_replies(replies, |runtime, provider| {
+        let work = Folder::new();
+        let path = work.path().join("notes.txt");
+        fs::write(&path, "one\n").unwrap();
+        for namespaces in cases {
+            let (end, batches) = run_edit(runtime, provider, work.path());
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                "one\n",
+                "{namespaces:?}"
+            );
+            assert_eq!(batches, 1, "only the read may run");
+            assert_eq!(end.outcome, Err(Stop::Provider));
+            assert!(matches!(
+                provider.failure(),
+                Some(Failure::PlanProtocol { .. })
+            ));
+        }
+    });
+}
+
 #[test]
 fn chatgpt_requires_completion_before_an_edit_after_notifications() {
     let edit = |failure| {
@@ -391,20 +451,7 @@ fn chatgpt_requires_completion_before_an_edit_after_notifications() {
         let path = work.path().join("notes.txt");
         fs::write(&path, "one\n").unwrap();
         for (failure, expected) in [(Some(PLAN_LIMIT), "one\n"), (None, "two\n")] {
-            let mut files = Files::new(work.path()).unwrap();
-            let (turn, _) = turn();
-            let mut batches = 0;
-            let end = turn.run_steps(
-                "Change one to two in notes.txt.",
-                &Files::tools(),
-                4,
-                |request, stream| provider.step(runtime, request, stream),
-                |batch| {
-                    batches += 1;
-                    files.execute(batch)
-                },
-                |_| Ok(()),
-            );
+            let (end, batches) = run_edit(runtime, provider, work.path());
             assert_eq!(provider.failure(), failure);
             assert_eq!(end.outcome.is_ok(), failure.is_none());
             assert_eq!(batches, if failure.is_some() { 1 } else { 2 });
