@@ -967,6 +967,54 @@ fn palette_finds_actions_by_description_and_only_inserts_them() {
 }
 
 #[test]
+fn settings_save_to_the_active_profile_and_mute_approvals_after_restart() {
+    let workspace = Workspace::new();
+    let script = super::edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/appearance save studio\r", "Saved appearance studio");
+    session.type_until(b"/settings\r", "Settings · studio");
+    session.type_until(b"\x1b[F\x1b[C", "off ← bell");
+    session.type_until(b"\x1b[H\x1b[C", "inline");
+    session.send(b"\x1b[200~/mode allow\x1b[201~");
+    session.type_until(b"\r", "Settings saved to studio");
+    session.shows("› /mode allow");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    let profile: Value = serde_json::from_str(&workspace.get("data/appearance.json")).unwrap();
+    assert_eq!(profile["studio"]["Notifications"], "off");
+    assert_eq!(profile["studio"]["Layout"], "inline");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", "y yes · n no · Esc declines");
+    session.type_until(b"y", "Done.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(session.model.bells, 0);
+}
+
+#[test]
+fn settings_cancel_and_failed_save_restore_the_previous_design() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/settings\r", "Settings · default");
+    session.type_until(b"\x1b[C", "inline");
+    session.send(b"\x1b");
+    session.until("cancelled settings", |s| !s.contains("Settings · default"));
+    assert!(!workspace.data().join("appearance.json").exists());
+    session.type_until(b"/settings\r", "classic");
+    session.type_until(b"\x1b[C", "inline");
+    workspace.put("data/appearance.json", "broken");
+    session.type_until(b"\r", "Could not save settings");
+    session.type_until(b"/settings\r", "classic");
+    session.send(b"\x1b");
+    session.until("closed settings", |s| !s.contains("Settings · default"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("data/appearance.json"), "broken");
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
 fn appearance_preview_rolls_back_and_explicit_save_survives_restart() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, Some(&fixture("answer.json")));

@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Preview and save terminal preferences with `/settings`, including reasoning display and notifications. ([#190](https://github.com/umbral-au/axio/pull/190))
 - Ring the terminal bell for approvals and long turns unless focused. ([#188](https://github.com/umbral-au/axio/pull/188))
 - Show remaining context and partial session costs in `/usage`. ([#185](https://github.com/umbral-au/axio/pull/185))
 - Filter `/resume` by session ID or first prompt while the list loads. ([#183](https://github.com/umbral-au/axio/pull/183))

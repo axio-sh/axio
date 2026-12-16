@@ -77,7 +77,7 @@ resume command, /usage shows totals, and /exit closes the session.
 /jobs manages background work. /tasks shows the plan. /queue lists drafts.
 /stop stops the turn and restores pending drafts.
 /copy requests a clipboard copy of the reply. /palette searches commands.
-/composer and /activity change the display. /config shows settings.
+/config inspects settings. /settings saves /composer and /activity choices.
 /appearance previews /layout and /theme. /keybindings picks its shortcut.
 Ctrl+G opens providers with a draft. F3 or /inspect opens session details.
 
