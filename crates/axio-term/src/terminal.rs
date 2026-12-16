@@ -22,7 +22,7 @@ static VIEW: AtomicBool = AtomicBool::new(false);
 
 fn leave_view() -> io::Result<()> {
     if VIEW.load(Ordering::Acquire) {
-        sys::write_all(b"\x18\x1b[0m\x1b[?7h\x1b[?1049l\x1b[?25h")?;
+        sys::write_all(b"\x18\x1b[0m\x1b[?7h\x1b[?1000l\x1b[?1006l\x1b[?1049l\x1b[?25h")?;
         VIEW.store(false, Ordering::Release);
     }
     Ok(())
@@ -122,7 +122,7 @@ impl Terminal {
     pub fn show_view(&mut self, rows: &[String], size: Size) -> io::Result<()> {
         let mut frame = String::new();
         if !VIEW.swap(true, Ordering::AcqRel) {
-            frame.push_str("\x1b[?1049h");
+            frame.push_str("\x1b[?1049h\x1b[?1006h\x1b[?1000h");
         }
         frame.push_str("\x1b[?25l\x1b[?7l\x1b[H\x1b[2J");
         for (i, row) in rows.iter().take(usize::from(size.rows)).enumerate() {

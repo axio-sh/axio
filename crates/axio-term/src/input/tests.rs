@@ -319,3 +319,11 @@ fn modifiers_combine_and_name_themselves() {
         "Alt+F5"
     );
 }
+
+#[test]
+fn wheel_reports_survive_chunking_and_exclude_clicks_and_releases() {
+    assert_eq!(
+        split(b"\x1b[<64;2;3M\x1b[<65;80;2M\x1b[<0;3;4M\x1b[<64;2;3m\x1b[<65;3M\x1b[<64;0;1M"),
+        [Event::WheelUp, Event::WheelDown]
+    );
+}

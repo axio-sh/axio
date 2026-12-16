@@ -49,7 +49,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-038 | Styled prompt cards |  | 13 | Deferred |
 | TUI-039 | Reasoning display control |  | 05 | Planned |
 | TUI-040 | Search the session in the detail view |  | 07 | Partially implemented |
-| TUI-041 | Mouse wheel in full-screen views |  | 13 | Planned |
+| TUI-041 | Mouse wheel in full-screen views |  | 13 | Implemented |
 | TUI-042 | Jump between prompts |  | 13 | Planned |
 | TUI-043 | Terminal hyperlinks |  | 07 | Planned |
 | TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
@@ -1179,8 +1179,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Acceptance.**
   1. The wheel scrolls the detail view and the diff review.
   2. Mouse reporting is off whenever no full-screen view is open.
-- **Verification.** Replay; PTY script.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+- **Verification.** Decoder replay in
+  `wheel_reports_survive_chunking_and_exclude_clicks_and_releases`,
+  PTY tests `wheel_scrolls_the_workspace_without_editing_the_draft`
+  and `large_proposal_is_read_only_until_an_explicit_inline_answer`.
+- **Stage.** 13 · **Status.** Implemented. The workspace and diff
+  review enable SGR mouse reporting only on the alternate screen.
+  Every PTY exit checks that both mouse modes are off.
+  · **Docs.** [Surfaces](../interaction.md#surfaces)
 
 ## TUI-042 · Jump between prompts
 

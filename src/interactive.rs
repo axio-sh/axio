@@ -937,6 +937,23 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                // Never send wheel reports to the editor or an approval, even
+                // when a report arrives in the same read as a view closing.
+                if matches!(event, Event::WheelUp | Event::WheelDown) {
+                    let code = if event == Event::WheelUp {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    };
+                    for _ in 0..3 {
+                        if !self.diff_event(&Event::Key(axio_term::Key::plain(code)))
+                            && let Some(Picker::Workspace(view)) = &mut self.picker
+                        {
+                            view.key(code, usize::from(self.inline.size().rows));
+                        }
+                    }
+                    continue;
+                }
                 if self.diff_event(&event) {
                     continue;
                 }

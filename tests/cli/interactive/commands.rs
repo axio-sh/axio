@@ -865,6 +865,31 @@ fn a_stale_appearance_editor_cannot_replace_another_sessions_profile() {
 }
 
 #[test]
+fn wheel_scrolls_the_workspace_without_editing_the_draft() {
+    let workspace = Workspace::new();
+    let body: String = (1..=50).map(|i| format!("line {i:02}\n")).collect();
+    workspace.put(
+        "wheel.json",
+        &json!({"replies":[[{"text":body}]]}).to_string(),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("wheel.json")));
+    session.type_until(b"Hello\r", "line 50");
+    session.idle();
+    session.type_until(b"draft\x1bOR", "AXIO / workspace");
+    assert_eq!(session.model.mode(1000), Some(true));
+    assert_eq!(session.model.mode(1006), Some(true));
+    session.type_until(b"\x1b[H", "line 01");
+    session.type_until(b"\x1b[<65;10;5M", "4 of ");
+    assert!(!session.visible().contains("line 01"));
+    session.type_until(b"\x1b[<64;10;5M", "line 01");
+    session.type_until(b"q\x1b[<64;10;5M!", "› draft!");
+    assert_eq!(session.model.mode(1000), Some(false));
+    assert_eq!(session.model.mode(1006), Some(false));
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn workspace_opens_a_separate_view_and_returns_to_a_live_draft() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, Some(&fixture("answer.json")));

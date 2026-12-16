@@ -213,7 +213,7 @@ impl Control {
                 self.editor.paste(&text);
                 out.push(Command::Redraw);
             }
-            Event::Resize(_) | Event::Reply(_) => {}
+            Event::Resize(_) | Event::Reply(_) | Event::WheelUp | Event::WheelDown => {}
         }
     }
 

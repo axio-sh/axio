@@ -99,6 +99,8 @@ impl Model {
     /// Bracketed paste and synchronized output off and autowrap on: as
     /// before launch.
     fn assert_restored(&self) {
+        assert_ne!(self.mode(1000), Some(true), "mouse tracking");
+        assert_ne!(self.mode(1006), Some(true), "SGR mouse");
         assert_ne!(self.mode(1049), Some(true), "alternate screen");
         assert_eq!(self.mode(2004), Some(false), "bracketed paste");
         assert_ne!(self.mode(2026), Some(true), "synchronized output");

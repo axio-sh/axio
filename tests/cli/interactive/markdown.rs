@@ -168,6 +168,10 @@ fn large_proposal_is_read_only_until_an_explicit_inline_answer() {
     session.shows("d full diff");
     session.type_until(b"d", "Proposed diff");
     assert_eq!(session.model.mode(1049), Some(true));
+    assert_eq!(session.model.mode(1000), Some(true));
+    assert_eq!(session.model.mode(1006), Some(true));
+    session.type_until(b"\x1b[<65;1;2M", "row 4");
+    session.type_until(b"\x1b[<64;1;2M", "row 1 ");
     let first = session.visible();
     assert!(
         first.contains("4   old 4") && first.contains("5 - old 5"),
