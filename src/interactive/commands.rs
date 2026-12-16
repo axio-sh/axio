@@ -10,6 +10,10 @@ mod tests;
 /// A command the session runs itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Name {
+    Keybindings,
+    Theme,
+    Layout,
+    Appearance,
     Palette,
     Activity,
     Copy,
@@ -47,7 +51,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 20] = [
+pub(super) const COMMANDS: [Spec; 24] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -189,6 +193,34 @@ pub(super) const COMMANDS: [Spec; 20] = [
         args: "",
         summary: "Find a command by name or description",
         busy: Some("Wait for the turn to end before opening the palette."),
+    },
+    Spec {
+        name: Name::Appearance,
+        word: "/appearance",
+        args: "[SAVE]",
+        summary: "Preview or save a design",
+        busy: Some("Wait for the turn to end before changing appearance."),
+    },
+    Spec {
+        name: Name::Layout,
+        word: "/layout",
+        args: "[NAME]",
+        summary: "List or apply a layout",
+        busy: Some("Wait for the turn to end before changing appearance."),
+    },
+    Spec {
+        name: Name::Theme,
+        word: "/theme",
+        args: "[NAME]",
+        summary: "List or change theme",
+        busy: Some("Wait for the turn to end before changing appearance."),
+    },
+    Spec {
+        name: Name::Keybindings,
+        word: "/keybindings",
+        args: "[KEY]",
+        summary: "Set appearance shortcut",
+        busy: Some("Wait for the turn to end before changing appearance."),
     },
 ];
 

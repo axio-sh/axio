@@ -34,7 +34,7 @@ pub enum Notice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     /// The user's prompt. Finished when added.
-    Prompt,
+    Prompt(crate::Appearance),
     /// Assistant text, which streams in and is rendered as Markdown.
     Text,
     /// One activity row whose sentence the host rewrites.
@@ -66,6 +66,7 @@ pub(crate) struct Block {
     /// Whether any row of the block, or the blank row before it, has
     /// been committed.
     pub(crate) started: bool,
+    pub(crate) compact: bool,
 }
 
 impl Block {
@@ -81,6 +82,7 @@ impl Block {
             header_committed: false,
             announced: false,
             started: false,
+            compact: false,
         }
     }
 
@@ -102,6 +104,8 @@ fn one_line(text: &str) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
     blocks: VecDeque<Block>,
+    appearance: crate::Appearance,
+    compact: bool,
     /// The id of `blocks[0]`, or of the next block when empty.
     first: u64,
 }
@@ -113,7 +117,11 @@ impl Transcript {
 
     /// Adds the user's prompt, finished.
     pub fn prompt(&mut self, text: &str) -> BlockId {
-        let id = self.add(Block::new(Kind::Prompt, "", Some(Outcome::Done)));
+        let id = self.add(Block::new(
+            Kind::Prompt(self.appearance),
+            "",
+            Some(Outcome::Done),
+        ));
         self.write(id, text);
         id
     }
@@ -218,7 +226,14 @@ impl Transcript {
         self.blocks.is_empty()
     }
 
-    fn add(&mut self, block: Block) -> BlockId {
+    /// Capture display preferences at insertion so committed and pending rows agree.
+    pub fn presentation(&mut self, appearance: crate::Appearance, compact: bool) {
+        self.appearance = appearance;
+        self.compact = compact;
+    }
+
+    fn add(&mut self, mut block: Block) -> BlockId {
+        block.compact = self.compact;
         self.blocks.push_back(block);
         BlockId(self.first + self.blocks.len() as u64 - 1)
     }
@@ -293,7 +308,7 @@ mod tests {
             bodies(&transcript),
             [
                 (
-                    Kind::Prompt,
+                    Kind::Prompt(crate::Appearance::default()),
                     "".into(),
                     "Fix the build".into(),
                     Some(Outcome::Done)

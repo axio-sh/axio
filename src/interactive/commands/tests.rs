@@ -74,7 +74,8 @@ fn the_menu_filters_by_the_start_of_a_name_then_any_part() {
             "/compact",
             "/resume",
             "/permissions",
-            "/composer"
+            "/composer",
+            "/theme"
         ])
     );
     assert_eq!(words("/help"), Some(vec!["/help"]));

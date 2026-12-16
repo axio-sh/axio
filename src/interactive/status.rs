@@ -108,7 +108,10 @@ impl Session {
             }
         };
         let plan = model.starts_with("chatgpt:");
-        let mut row = vec![(model, Style::PLAIN.fg(axio_term::Colour::Cyan))];
+        let mut row = vec![(model, self.design.appearance().accent())];
+        if self.design.status == "model" && !plan {
+            return row;
+        }
         let mut used = width(&row[0].0);
         for field in [
             plan.then(|| "Using ChatGPT plan".to_owned()),

@@ -24,14 +24,21 @@ impl Session {
         let status = self.menu_rows(&mut above, half, cols);
         let reviewing = self.approval.is_some();
         let focused = reviewing || self.picker.is_some();
-        let show_editor = !focused || !self.control.editor().is_empty();
+        let show_editor = matches!(self.picker, Some(Picker::Appearance(_)))
+            || !focused
+            || !self.control.editor().is_empty();
+        if self.design.spacing == "airy" && !focused && half >= above.len() + 5 {
+            above.push(Vec::new());
+        }
         let layout = size.footer(above.len(), status);
         let status = layout.show_status.then(|| self.status_row(cols));
         let editor_rows = layout.editor_rows;
-        let view =
-            self.control
-                .editor_mut()
-                .composer(cols, editor_rows, self.composer, self.appearance);
+        let view = self.control.editor_mut().composer(
+            cols,
+            editor_rows,
+            self.design.composer(),
+            self.design.appearance(),
+        );
         let mut footer: Vec<Vec<Span>> = above
             .iter()
             .map(|row| {
@@ -79,6 +86,8 @@ impl Session {
         let mut focus_cursor = None;
         if let Some(change) = self.pending_change {
             above.push(vec![(format!("{change} · wait to send"), DIM)]);
+        } else if let Some(Picker::Appearance(preview)) = &self.picker {
+            above.extend(preview.rows(self.design, space.saturating_sub(3)));
         } else if let Some(Picker::Palette(palette)) = &self.picker {
             let row = above.len();
             let column = palette.render(above, space, cols);
@@ -285,8 +294,12 @@ impl Session {
     fn menu_rows(&self, above: &mut Rows, half: usize, cols: usize) -> bool {
         // Reserve the editor and its workspace line before sizing the list.
         let frame = self.approval.is_none() && self.picker.is_none();
-        let status = frame && half >= above.len() + 4 && cols >= 24;
-        let divider = status && half >= above.len() + 5 && cols >= 36;
+        let status = self.design.status != "off" && frame && half >= above.len() + 4 && cols >= 24;
+        let divider = self.design.frame == "bare"
+            && self.design.spacing != "compact"
+            && status
+            && half >= above.len() + 5
+            && cols >= 36;
         let room_for_menu =
             half.saturating_sub(above.len() + 1 + usize::from(status) + usize::from(divider));
         if divider {
