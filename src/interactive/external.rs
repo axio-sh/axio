@@ -17,13 +17,13 @@ impl Scratch {
             .unwrap_or_default()
             .as_nanos();
         let path = std::env::temp_dir().join(format!("axio-draft-{}-{stamp}", std::process::id()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
         }
-        builder.create(&path)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
