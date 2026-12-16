@@ -115,7 +115,7 @@ fn bound(key: Key) -> bool {
     match (key.code, key.mods) {
         (F(2 | 3 | 4 | 6), Modifiers::NONE) => true,
         (F(_), _) => false,
-        (Char(c), Modifiers::CTRL) => "abdefghjknoprsuwxyz_/-".contains(c),
+        (Char(c), Modifiers::CTRL) => "abdefghjknoprstuwxyz_/-".contains(c),
         (Char(c), Modifiers::ALT) => "bdfy".contains(c),
         (Char('-'), m) => m == Modifiers::CTRL | Modifiers::SHIFT,
         (Char(_), _) => false,

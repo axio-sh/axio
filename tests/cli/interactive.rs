@@ -985,6 +985,56 @@ fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
 }
 
 #[test]
+fn summary_fold_preserves_the_draft_and_only_shows_provider_summaries() {
+    let workspace = Workspace::new();
+    let reply = include_bytes!("../../crates/axio-openai/tests/fixtures/reasoning.sse");
+    let server = Server::start(vec![Reply::stream(reply), Reply::stream(reply)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"First\r", "Short answer.");
+    session.idle();
+    assert!(!session.contents().contains("Weighing the question."));
+    session.shows("Thought ·");
+    session.type_until(b"draft\x14", "Weighing the question.");
+    session.shows("Answering briefly.");
+    session.shows("› draft");
+    session.send(b"\x14");
+    session.until("fold summary", |s| !s.contains("Weighing the question."));
+    session.type_until(b"\x14", "Answering briefly.");
+    session.type_until(b"\x15Second\r", "› Second");
+    session.idle();
+    session.shows("Weighing the question.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    server.request();
+    server.closed();
+    server.request();
+}
+
+#[test]
+fn activity_fold_excludes_unlabelled_reasoning() {
+    let workspace = Workspace::new();
+    workspace.put("work/note", "line\n");
+    workspace.put("activity.json", r#"{"replies":[
+        [{"reasoning":"private marker"},{"tool_call":{"id":"r","name":"read_file","arguments":{"path":"note"}}}],
+        [{"text":"Ready."}]
+    ]}"#);
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("activity.json")));
+    session.model.capture = Some(Vec::new());
+    session.type_until(b"Read\r", "Ready.");
+    session.idle();
+    session.type_until(b"\x14", "Activity · 1 call");
+    session.shows("Read note");
+    session.send(b"\x14");
+    session.until("fold activity", |s| !s.contains("Activity · 1 call"));
+    assert!(
+        !String::from_utf8_lossy(session.model.capture.as_ref().unwrap())
+            .contains("private marker")
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn a_retry_wait_counts_down_and_escape_stops_the_turn() {
     let workspace = Workspace::new();
     let limited = Reply::status(

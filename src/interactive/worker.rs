@@ -125,6 +125,8 @@ pub(super) enum Update {
     Text(String),
     /// The assistant message ended.
     TextEnd,
+    Thinking,
+    Summary(String),
     /// A request's reply begins.
     Step,
     /// The reply in progress broke off and is sent again: none of it is
@@ -555,6 +557,8 @@ impl Worker {
         let mut replies = Totals::default();
         let out = tools.out.clone();
         let name = provider.name().to_owned();
+        // Only Responses decodes reasoning exclusively from summary_text.
+        let summaries = matches!(provider, Provider::Responses { .. });
         let runtime = &*runtime;
         let store = &*store;
         let problem = RefCell::new(None);
@@ -610,7 +614,7 @@ impl Worker {
                         .get_or_insert_with(|| error.to_string());
                 }
                 ended |= matches!(event, Event::TurnEnded { .. });
-                show(&out, event);
+                show(&out, event, summaries);
                 // A step that cannot be recorded must not go on to run tools.
                 match *problem.borrow() {
                     Some(_) => Err(io::Error::other("the session could not be recorded")),
@@ -959,8 +963,29 @@ fn retrying(out: &Sender<Message>, name: &str, retry: &Retry) {
 
 /// Passes assistant text on as it streams, with where each reply starts
 /// and whether it was discarded.
-fn show(out: &Sender<Message>, event: Event<'_>) {
+fn show(out: &Sender<Message>, event: Event<'_>, summaries: bool) {
     let update = match event {
+        Event::ItemStarted {
+            item: Item::Reasoning { .. },
+            ..
+        } if summaries => Update::Thinking,
+        Event::ItemCompleted {
+            item: Item::Reasoning { text },
+            stop,
+            ..
+        } if summaries => {
+            let summary = if stop.is_none() {
+                let end = text.floor_char_boundary(4096);
+                let mut clean = axio_term::sanitize(&text[..end]).replace('\t', "    ");
+                if end < text.len() {
+                    clean.push('…');
+                }
+                clean
+            } else {
+                String::new()
+            };
+            Update::Summary(summary)
+        }
         Event::StepStarted { .. } => Update::Step,
         Event::ReplyDiscarded { .. } => Update::Discarded,
         Event::ItemDelta {

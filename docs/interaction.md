@@ -302,8 +302,12 @@ control characters, escape sequences and bidirectional overrides before
 display, so they cannot set the clipboard, change the title or hide a
 link. Axio adds OSC 8 links itself, and they always show their target.
 
-**Reasoning and folding.** Reasoning is one row, `Thinking · 12 s`;
-Ctrl+T shows readable summaries, dimmed, when the provider returns them.
+**Reasoning and folding.** Responses shows elapsed time in one row
+while thinking. Ctrl+T expands or folds a dimmed preview of the latest
+completed provider summary and recent call titles above the draft.
+The choice carries across turns. The panel uses up to six detail rows
+and marks shortened summaries with an ellipsis. Other provider formats
+show activity only. Opening the panel never requests more information.
 A running command shows its last five lines, folded when it succeeds.
 Applied diffs over 20 lines fold after one hunk. Ctrl+O expands folds.
 

@@ -379,6 +379,8 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         bindings,
         design,
         group: activity::Group::default(),
+        fold: activity::Fold::default(),
+        expanded: false,
         searching: None,
 
         transcript,
@@ -725,6 +727,8 @@ struct Session {
     profiles: appearance::Profiles,
     design: appearance::Design,
     group: activity::Group,
+    fold: activity::Fold,
+    expanded: bool,
     searching: Option<(String, Instant)>,
 
     transcript: Transcript,
@@ -1018,6 +1022,15 @@ impl Session {
                     let start = editor.text().find(' ').unwrap() + 1;
                     editor.replace_range(start..editor.cursor(), &value);
                     self.refresh_menu();
+                    continue;
+                }
+                if let Event::Key(key) = &event
+                    && *key == axio_term::Key::ctrl('t')
+                    && self.pending_change.is_none()
+                    && self.picker.is_none()
+                    && self.approval.is_none()
+                {
+                    self.expanded = !self.expanded;
                     continue;
                 }
                 if let Event::Key(key) = &event
@@ -1740,6 +1753,7 @@ impl Session {
             self.transcript.prompt(&text);
             self.pending_prompt = Some(text);
         }
+        self.fold = activity::Fold::default();
         self.turn_started = Instant::now();
         self.answer = copy::Answer::default();
         self.turn = Some(cancel);
@@ -2309,6 +2323,7 @@ impl Session {
         self.prompts.clear();
         self.replies = workspace::Replies::default();
         self.details.clear();
+        self.fold = activity::Fold::default();
         self.answer = copy::Answer::default();
         self.approved = Arc::default();
         self.transcript.notice(Notice::Info, &said);
@@ -2708,6 +2723,7 @@ impl Session {
             cost: spent.cost(),
         };
         self.details.clear();
+        self.fold = activity::Fold::default();
         self.answer = copy::Answer::default();
         self.prompts = prompt_texts(&branch);
         self.replies.restore(&branch);
@@ -2876,6 +2892,8 @@ impl Session {
         // Whatever else the worker reports, the wait is over.
         self.retrying = None;
         match update {
+            Update::Thinking => self.fold.start(),
+            Update::Summary(text) => self.fold.finish(text),
             Update::Meter(status) => self.status = status,
             Update::Retrying(retrying) => self.retrying = Some(retrying),
             Update::Text(delta) => {
@@ -2895,6 +2913,7 @@ impl Session {
                 self.reply.clear();
             }
             Update::Discarded => {
+                self.fold.clear_summary();
                 self.answer = copy::Answer::default();
                 self.text = None;
                 // Lines already in scrollback stay, so a notice says they
@@ -2947,6 +2966,9 @@ impl Session {
                 patch_path,
             } => {
                 self.searching = None;
+                if !details.is_empty() {
+                    self.fold.calls += 1;
+                }
                 self.keep_details(&title, details, patch_path);
                 if self.design.activity == "grouped"
                     && let Some(op) = operation
@@ -3017,6 +3039,7 @@ impl Session {
                         self.status.context = None;
                         self.answer = copy::Answer::default();
                         self.details.clear();
+                        self.fold = activity::Fold::default();
                         self.replies.truncate(index);
                         let text = sessions::restore_branch(
                             &mut self.prompts,
@@ -3231,6 +3254,7 @@ impl Session {
         self.group.finish(&mut self.transcript);
         self.searching = None;
         if outcome.is_err() || failure.is_some() {
+            self.fold.clear_summary();
             self.answer = copy::Answer::default();
         }
         if let Some(text) = self.pending_prompt.take() {
