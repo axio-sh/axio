@@ -28,6 +28,7 @@ const FIELDS: &[(&str, &[&str])] = &[
     ("Status", &["full", "model", "off"]),
     ("Spacing", &["normal", "compact", "airy"]),
     ("Shortcut", &["off", "f2", "f4"]),
+    ("Motion", &["still", "pulse"]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,6 +40,7 @@ pub(super) struct Design {
     pub status: &'static str,
     pub spacing: &'static str,
     pub shortcut: &'static str,
+    pub motion: &'static str,
 }
 
 impl Design {
@@ -93,11 +95,30 @@ impl Design {
             "custom" => ["custom", "rose", "box", "each", "model", "normal", "off"],
             _ => return None,
         };
-        Some(Self::from_values(values))
+        let [layout, theme, frame, activity, status, spacing, shortcut] = values;
+        Some(Self {
+            layout,
+            theme,
+            frame,
+            activity,
+            status,
+            spacing,
+            shortcut,
+            motion: "still",
+        })
     }
 
     fn from_values(
-        [layout, theme, frame, activity, status, spacing, shortcut]: [&'static str; 7],
+        [
+            layout,
+            theme,
+            frame,
+            activity,
+            status,
+            spacing,
+            shortcut,
+            motion,
+        ]: [&'static str; 8],
     ) -> Self {
         Self {
             layout,
@@ -107,10 +128,11 @@ impl Design {
             status,
             spacing,
             shortcut,
+            motion,
         }
     }
 
-    fn values(self) -> [&'static str; 7] {
+    fn values(self) -> [&'static str; 8] {
         [
             self.layout,
             self.theme,
@@ -119,16 +141,21 @@ impl Design {
             self.status,
             self.spacing,
             self.shortcut,
+            self.motion,
         ]
     }
 
     fn decode(value: &Value) -> Option<Self> {
         let obj = value.as_object()?;
-        if obj.len() != FIELDS.len() {
+        if obj.len() + usize::from(!obj.contains_key("Motion")) != FIELDS.len() {
             return None;
         }
-        let mut values = [""; 7];
+        let mut values = [""; 8];
         for (i, (key, options)) in FIELDS.iter().enumerate() {
+            if *key == "Motion" && !obj.contains_key(*key) {
+                values[i] = "still";
+                continue;
+            }
             let input = obj.get(*key)?.as_str()?;
             values[i] = *options.iter().find(|&&s| s == input)?;
         }
@@ -299,8 +326,10 @@ impl Preview {
         values[self.row] = options[(i + delta) % options.len()];
         if self.row == 0 {
             let shortcut = design.shortcut;
+            let motion = design.motion;
             *design = Design::preset(values[0]).unwrap();
             design.shortcut = shortcut;
+            design.motion = motion;
         } else {
             *design = Design::from_values(values)
         }
@@ -360,6 +389,7 @@ impl Session {
                 if let Some(preset) = Design::preset(rest) {
                     self.design = Design {
                         shortcut: self.design.shortcut,
+                        motion: self.design.motion,
                         ..preset
                     };
                 } else if let Some(design) = self.profiles.data.get(rest).and_then(Design::decode) {
@@ -410,6 +440,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profiles_from_before_motion_default_to_still() {
+        let design = Design::preset("inline").unwrap();
+        let mut value = design.encode();
+        value.as_object_mut().unwrap().remove("Motion");
+        assert_eq!(Design::decode(&value), Some(design));
+        value["Unknown"] = json!("bad");
+        assert!(Design::decode(&value).is_none());
+    }
+
     #[test]
     fn every_profile_round_trips_and_rejects_unknown_actions() {
         for name in LAYOUTS {

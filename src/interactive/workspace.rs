@@ -5,7 +5,11 @@ use std::io::{self, Write};
 
 const MODES: [&str; 4] = ["workspace", "inspector", "review", "command-centre"];
 
+type Position = (Size, usize, usize, usize, usize);
+
+#[derive(Default)]
 pub(super) struct Workspace {
+    painted: Option<Position>,
     mode: usize,
     selected: usize,
     scroll: usize,
@@ -14,6 +18,14 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    fn position(&self, size: Size) -> Position {
+        (size, self.mode, self.selected, self.scroll, self.split)
+    }
+
+    fn needs_frame(&self, size: Size) -> bool {
+        self.painted != Some(self.position(size))
+    }
+
     pub fn key(&mut self, code: KeyCode, height: usize) {
         let page = height.saturating_sub(4).max(1);
         match code {
@@ -72,6 +84,14 @@ impl Workspace {
             self.scroll + 1,
             lines.len().max(1)
         )];
+        if !wide {
+            rows[0] = format!(
+                "{} · Tab view · {}/{}",
+                MODES[self.mode],
+                self.selected + 1,
+                side.len().max(1)
+            );
+        }
         let start = self.selected.saturating_sub(room.saturating_sub(1));
         for i in 0..room {
             let line = lines.get(self.scroll + i).copied().unwrap_or("");
@@ -104,10 +124,8 @@ impl Session {
             .unwrap_or(0);
         self.picker = Some(Picker::Workspace(Workspace {
             mode,
-            selected: 0,
-            scroll: 0,
             split: 36,
-            count: 0,
+            ..Workspace::default()
         }));
         self.control.open_picker();
     }
@@ -122,6 +140,11 @@ impl Session {
         let Some(Picker::Workspace(view)) = &mut self.picker else {
             return Ok(());
         };
+        // The inspector is read-only between turns. Re-entry must always paint.
+        let size = self.inline.size();
+        if self.terminal.in_view() && !view.needs_frame(size) {
+            return Ok(());
+        }
         let mut side = Vec::new();
         let mut body = String::new();
         match view.mode {
@@ -193,6 +216,30 @@ impl Session {
         view.selected = view.selected.min(side.len().saturating_sub(1));
         let body = sanitize(&body).replace('\t', "    ");
         let rows = view.rows(self.inline.size(), &body, &side);
-        self.terminal.show_view(&rows, self.inline.size())
+        self.terminal.show_view(&rows, size)?;
+        view.painted = Some(view.position(size));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_static_view_redraws_only_for_visible_changes() {
+        let mut view = Workspace::default();
+        let size = Size {
+            cols: 100,
+            rows: 30,
+        };
+        assert!(view.needs_frame(size));
+        view.painted = Some(view.position(size));
+        view.key(KeyCode::Home, 30);
+        assert!(!view.needs_frame(size));
+        view.key(KeyCode::Tab, 30);
+        assert!(view.needs_frame(size));
+        view.painted = Some(view.position(size));
+        assert!(view.needs_frame(Size { cols: 30, rows: 18 }));
     }
 }

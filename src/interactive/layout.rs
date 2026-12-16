@@ -236,7 +236,16 @@ impl Session {
                                 "Waiting for reply"
                             };
                             let secs = self.turn_started.elapsed().as_secs();
-                            format!("{stage} · {secs} s · Esc stops")
+                            let mark = if self.design.motion == "pulse" {
+                                if secs.is_multiple_of(2) {
+                                    "● "
+                                } else {
+                                    "○ "
+                                }
+                            } else {
+                                ""
+                            };
+                            format!("{mark}{stage} · {secs} s · Esc stops")
                         }
                     };
                     above.push(vec![(row, DIM)]);

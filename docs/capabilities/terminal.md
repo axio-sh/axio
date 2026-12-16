@@ -185,7 +185,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Need.** An idle agent should cost nothing, and a busy one should stay
   responsive.
 - **Behaviour.** Frames are drawn when something changes. While waiting,
-  the only motion is elapsed time, at most once a second. Animation stops
+  elapsed time and an optional pulse update at most once a second. Animation stops
   when nothing changes or the terminal reports loss of focus.
 - **Scope.** All interactive states.
 - **Depends on.** TUI-003
@@ -196,7 +196,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** PTY script; hosted benchmark of idle wakeups.
 - **Stage.** 05 · **Status.** Partially implemented. The static
   editor checks for resize and resume once a second and skips unchanged
-  layouts. See `interactive::pacing` and
+  layouts. The idle inspector also skips unchanged positions. See
+  `a_static_view_redraws_only_for_visible_changes`, `interactive::pacing` and
   `idle_resize_redraws_the_editor_without_a_keystroke`. Process-wide
   wakeups, CPU and write rates still need hosted measurements. · **Docs.** [Rules](../interaction.md#rules)
 
@@ -1191,7 +1192,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Behaviour.** The live region shows the current state in words, such
   as `Waiting for the model · 3 s` or
   `Rate limited by openai · retrying in 8 s (attempt 2 of 4)`. Elapsed
-  time updates at most once a second and is the only motion. A running
+  time updates at most once a second. An optional pulse uses the same clock. A running
   command shows its last five lines.
 - **Scope.** All waits and running tools.
 - **Depends on.** TUI-035, RUN-033
@@ -1206,7 +1207,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   shows at most its last five lines (statement 3). A retry wait names
   its reason and counts down once a second. Statements 1 and 2 hold for
   those. The footer times waiting for a reply, receiving a reply and
-  compacting (`slow_turn_shows_elapsed_time_and_returns_to_idle`). Evidence: `tests/cli/interactive.rs`
+  compacting (`slow_turn_shows_elapsed_time_and_returns_to_idle`).
+  Motion starts disabled. See
+  `a_saved_motion_choice_and_shortcut_keep_multiline_drafts` and
+  `each_layout_restores_a_draft_across_full_screen_and_resize`. Evidence: `tests/cli/interactive.rs`
   (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`
   and `a_retry_wait_counts_down_and_escape_stops_the_turn`),
   `src/interactive/wording/tests.rs`
