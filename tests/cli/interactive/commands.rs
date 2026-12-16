@@ -967,6 +967,56 @@ fn palette_finds_actions_by_description_and_only_inserts_them() {
 }
 
 #[test]
+fn theme_import_previews_user_colours_and_saves_an_independent_copy() {
+    let workspace = Workspace::new();
+    workspace.put("data/themes.json", r##"{"dawn":{"accent":"#123456","surface":"#ffffff"},"night":{"accent":"#ffddaa","surface":"#112233"}}"##);
+    let vars = [("COLORTERM", "truecolor")];
+    let mut session = Session::launch(&workspace, Some(&fixture("answer.json")), &[], &vars);
+    session.model.capture = Some(Vec::new());
+    session.type_until(b"/theme import\r", "▸ dawn");
+    session.type_until(b"\x1b[B", "▸ night");
+    session.type_until(b"\r", "Theme set to night");
+    session.type_until(b"/settings\r", "Settings · default");
+    session.shows("custom");
+    session.type_until(b"\r", "Settings saved to default");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let raw = session.model.capture.take().unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("38;2;255;221;170;48;2;17;34;51"));
+    workspace.put("data/themes.json", "broken");
+    let mut session = Session::launch(&workspace, Some(&fixture("answer.json")), &[], &vars);
+    session.model.capture = Some(Vec::new());
+    session.type_until(b"/composer box\r", "╭──");
+    session.type_until(b"/theme import\r", "Could not import");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    let raw = session.model.capture.take().unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("38;2;255;221;170;48;2;17;34;51"));
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
+fn custom_theme_rejects_low_contrast_and_cancel_keeps_the_current_theme() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/themes.json",
+        r##"{"project":{"accent":"#000000","surface":"#ffffff"}}"##,
+    );
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/theme import\r", "No user themes");
+    session.type_until(b"\x15/theme custom #eeeeee #ffffff\r", "4.5:1");
+    session.type_until(b"\x15/theme custom #000000 #ffffff\r", "▸ custom");
+    session.send(b"\x1b");
+    session.until("preview closed", |s| !s.contains("▸ custom"));
+    session.type_until(b"/appearance save original\r", "Saved appearance original");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let profile: Value = serde_json::from_str(&workspace.get("data/appearance.json")).unwrap();
+    assert_eq!(profile["original"]["Theme"], "native");
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
 fn settings_save_to_the_active_profile_and_mute_approvals_after_restart() {
     let workspace = Workspace::new();
     let script = super::edit_script(&workspace);

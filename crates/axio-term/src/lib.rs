@@ -32,7 +32,7 @@ mod terminal;
 mod text;
 mod transcript;
 
-pub use appearance::{Appearance, FooterLayout, Theme};
+pub use appearance::{Appearance, FooterLayout, Palette, Theme};
 pub use control::{Command, Control, Work};
 pub use editor::{Composer, Draft, Editor, View};
 pub use inline::{Cursor, Drawn, Inline, Size};

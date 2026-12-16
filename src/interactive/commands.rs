@@ -237,7 +237,7 @@ pub(super) const COMMANDS: [Spec; 28] = [
         name: Name::Theme,
         word: "/theme",
         args: "[NAME]",
-        summary: "List or change theme",
+        summary: "List, import or preview colours",
         busy: Some("Wait for the turn to end before changing appearance."),
     },
     Spec {
