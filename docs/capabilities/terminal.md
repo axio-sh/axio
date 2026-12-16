@@ -196,7 +196,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** PTY script; hosted benchmark of idle wakeups.
 - **Stage.** 05 · **Status.** Partially implemented. The static
   editor checks for resize and resume once a second and skips unchanged
-  layouts. The idle inspector also skips unchanged positions. See
+  layouts. After the first text frame, adjacent pieces of a streaming
+  line share a fixed 16 ms frame budget. Newlines, input and other events
+  end the wait. See `only_continuing_text_can_wait_for_the_next_frame`
+  and `streaming_tiny_chunks_keeps_a_live_draft_and_records_the_exact_reply`.
+  The idle inspector also skips unchanged positions. See
   `a_static_view_redraws_only_for_visible_changes`, `interactive::pacing` and
   `idle_resize_redraws_the_editor_without_a_keystroke`. Process-wide
   wakeups, CPU and write rates still need hosted measurements. · **Docs.** [Rules](../interaction.md#rules)

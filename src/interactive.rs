@@ -841,6 +841,7 @@ impl Session {
                 || self.warned.is_some()
                 || matches!(&self.picker, Some(Picker::Models(p)) if p.hidden());
             self.refresh_index();
+            let frame_start = Instant::now();
             if redraw {
                 self.draw()?;
             }
@@ -858,7 +859,12 @@ impl Session {
             };
             let idle = next.is_none();
             let mut exit = false;
+            // Only a continuation of visible text may wait. Once input or a
+            // state change arrives, drain ready messages without another wait.
+            let mut frame = (self.text.is_some() && deadline.is_none())
+                .then_some(frame_start + Duration::from_millis(16));
             while let Some(message) = next {
+                frame = stream_deadline(frame, &message);
                 match message {
                     Message::Input(bytes) => {
                         self.decoder.push(&bytes, &mut events);
@@ -875,7 +881,13 @@ impl Session {
                     }
                     Message::Index { generation, result } => self.indexed(generation, result),
                 }
-                next = self.messages.try_recv().ok();
+                next = match frame {
+                    Some(at) => self
+                        .messages
+                        .recv_timeout(at.saturating_duration_since(Instant::now()))
+                        .ok(),
+                    None => self.messages.try_recv().ok(),
+                };
             }
             if let (Some(wait), Some(since)) = (self.decoder.wait_for(), self.waiting_since)
                 && since.elapsed() >= wait
@@ -3157,6 +3169,13 @@ impl Session {
     }
 }
 
+fn stream_deadline(frame: Option<Instant>, message: &Message) -> Option<Instant> {
+    match message {
+        Message::Worker(Update::Text(delta)) if !delta.contains('\n') => frame,
+        _ => None,
+    }
+}
+
 fn frame_wait(now: Instant, changing: bool, deadline: Option<Instant>) -> Duration {
     let interval = if changing {
         TICK
@@ -3223,6 +3242,30 @@ fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
 #[cfg(test)]
 mod pacing {
     use super::*;
+
+    #[test]
+    fn only_continuing_text_can_wait_for_the_next_frame() {
+        let now = Instant::now();
+        let frame = now + Duration::from_millis(16);
+        let delta = Message::Worker(Update::Text("hello".into()));
+        assert_eq!(stream_deadline(None, &delta), None);
+        let mut deadline = Some(frame);
+        for _ in 0..100 {
+            deadline = stream_deadline(deadline, &delta);
+            assert_eq!(deadline, Some(frame));
+        }
+        for event in [
+            Message::Input(vec![3]),
+            Message::InputClosed,
+            Message::Worker(Update::TextEnd),
+            Message::Worker(Update::Discarded),
+            Message::Worker(Update::Text("complete line\n".into())),
+        ] {
+            let end = stream_deadline(Some(frame), &event);
+            assert_eq!(end, None);
+            assert_eq!(stream_deadline(end, &delta), None);
+        }
+    }
 
     #[test]
     fn changes_during_a_walk_wait_for_one_follow_up() {
