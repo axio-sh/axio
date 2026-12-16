@@ -553,6 +553,21 @@ impl Background {
         }
     }
 
+    /// A bounded preview that leaves the next poll and saved output intact.
+    pub(crate) fn recent(&self, limit: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.handoff
+            .capture
+            .lock()
+            .unwrap()
+            .recent(limit, &mut bytes);
+        bytes
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
     /// The output that arrived since the last call, cut in the middle when
     /// it is longer than the spec's limits.
     pub fn take_output(&self) -> Output {

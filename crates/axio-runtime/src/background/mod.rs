@@ -71,7 +71,77 @@ struct Open {
     announced: bool,
 }
 
+/// Inspect session jobs without extending the lifetime of their process table.
+#[derive(Default)]
+pub struct Monitor(std::sync::Weak<Mutex<Inner>>);
+
+pub struct Job {
+    pub handle: String,
+    pub label: String,
+    pub status: String,
+    pub running: bool,
+}
+
+impl Monitor {
+    pub fn jobs(&self) -> Vec<Job> {
+        let Some(inner) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        Processes(inner)
+            .inner()
+            .open
+            .iter()
+            .map(|open| {
+                let process = &open.process;
+                let (status, running) = match process.exit() {
+                    Some(exit) => (format!("{} {}", open.handle, ended(&exit)), false),
+                    None if process.stopping() => (format!("{} stopping", open.handle), false),
+                    None => (
+                        format!(
+                            "{} running · {} s",
+                            open.handle,
+                            process.elapsed().as_secs()
+                        ),
+                        true,
+                    ),
+                };
+                Job {
+                    handle: open.handle.clone(),
+                    label: open.label.clone(),
+                    status,
+                    running,
+                }
+            })
+            .collect()
+    }
+
+    fn find(&self, handle: &str) -> Option<Arc<Background>> {
+        Processes(self.0.upgrade()?)
+            .inner()
+            .open
+            .iter()
+            .find(|open| open.handle == handle)
+            .map(|open| open.process.clone())
+    }
+
+    /// The most recent 8 KiB, independent of the model's poll cursor.
+    pub fn preview(&self, handle: &str) -> Option<String> {
+        Some(String::from_utf8_lossy(&self.find(handle)?.recent(8192)).into_owned())
+    }
+
+    /// Signal the process door without waiting for cleanup on the UI thread.
+    pub fn stop(&self, handle: &str) {
+        if let Some(process) = self.find(handle) {
+            process.stop();
+        }
+    }
+}
+
 impl Processes {
+    pub fn monitor(&self) -> Monitor {
+        Monitor(Arc::downgrade(&self.0))
+    }
+
     pub fn new() -> Processes {
         Processes::default()
     }

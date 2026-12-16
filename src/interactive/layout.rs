@@ -123,6 +123,11 @@ impl Session {
     }
 
     fn panel_rows(&mut self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
+        if let Some(Picker::Jobs(view)) = &mut self.picker {
+            let room = half.saturating_sub(usize::from(!self.control.editor().is_empty()));
+            above.extend(view.rows(&self.monitor, room));
+            return None;
+        }
         if let Some((title, start)) = &self.searching {
             above.push(vec![(wording::running_for(title, start.elapsed()), DIM)]);
         }

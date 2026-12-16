@@ -83,6 +83,7 @@ mod copy;
 mod diff;
 mod external;
 mod history;
+mod jobs;
 mod keys;
 mod layout;
 mod mentions;
@@ -286,6 +287,7 @@ enum Picker {
         blocks: Vec<(usize, String)>,
         picked: usize,
     },
+    Jobs(jobs::View),
     Sessions(Sessions),
     Models(Box<models::Picker>),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
@@ -379,6 +381,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let size = window(&terminal);
     let (sender, messages) = mpsc::channel();
     let mut session = Session {
+        monitor: Default::default(),
         tasks: Default::default(),
         terminal,
         inline: Inline::new(size, caps).with_links(
@@ -733,6 +736,7 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 }
 
 struct Session {
+    monitor: axio_runtime::background::Monitor,
     tasks: axio_runtime::tasks::Plan,
     terminal: Terminal,
     inline: Inline,
@@ -892,6 +896,7 @@ impl Session {
             // the opening hint on screen after its deadline.
             let changing = self.control.work() != Work::Idle
                 || self.control.prompt_opening(Instant::now())
+                || matches!(self.picker, Some(Picker::Jobs(_)))
                 || self.warned.is_some()
                 || matches!(&self.picker, Some(Picker::Models(p)) if p.hidden());
             self.refresh_index();
@@ -1770,6 +1775,15 @@ impl Session {
             Name::Stop => {
                 self.transcript.notice(Notice::Info, "No turn is running.");
             }
+            Name::Jobs => {
+                if let Some(view) = jobs::View::open(&self.monitor) {
+                    self.picker = Some(Picker::Jobs(view));
+                    self.control.open_picker();
+                } else {
+                    self.transcript
+                        .notice(Notice::Info, "No background commands.");
+                }
+            }
             Name::Tasks => {
                 if let Some(title) = self.tasks.progress() {
                     let id = self.transcript.output(&title);
@@ -2459,6 +2473,7 @@ impl Session {
         };
         self.status = status::Status::default();
         self.usage_details = None;
+        self.monitor = Default::default();
         self.tasks = Default::default();
         self.prompts.clear();
         self.replies = workspace::Replies::default();
@@ -2767,6 +2782,15 @@ impl Session {
                 self.use_model(&spec, save);
                 return;
             }
+            Some(Picker::Jobs(view)) => {
+                if key.code == KeyCode::Char('q') {
+                    self.picker = None;
+                    self.control.close();
+                } else {
+                    view.key(&self.monitor, key);
+                }
+                return;
+            }
             Some(Picker::Sessions(sessions)) => {
                 if let Some(id) = sessions.key(key.code) {
                     self.picker = None;
@@ -2866,6 +2890,7 @@ impl Session {
         self.fold = activity::Fold::default();
         self.answer = copy::Answer::default();
         self.prompts = prompt_texts(&branch);
+        self.monitor = Default::default();
         self.tasks.clone_from(&branch.tasks);
         self.replies.restore(&branch);
         self.session_id = Some(id);
@@ -2955,6 +2980,7 @@ impl Session {
         };
         files.restore(&branch.seen);
         shell.processes().follow(branch.background);
+        self.monitor = shell.processes().monitor();
         let outputs = store.outputs(&session);
         let shell = shell.outputs(outputs.clone());
         self.session_id = Some(session.id().to_owned());
@@ -3359,7 +3385,7 @@ impl Session {
             self.transcript.finish(id, Outcome::Done);
         }
         // An approval needs the keys, so a list of details gives way.
-        if matches!(self.picker, Some(Picker::Details(_))) {
+        if matches!(self.picker, Some(Picker::Details(_) | Picker::Jobs(_))) {
             self.picker = None;
         }
         self.approval = Some(Pending {

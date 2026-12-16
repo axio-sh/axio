@@ -1672,6 +1672,13 @@ wait for input. The mutating
 [`process` tool](../crates/axio-runtime/src/background/mod.rs) works
 with it by handle.
 
+The terminal's `/jobs` picker holds a weak reference to the session's
+process table. It reads the bounded capture's last 8 KiB without
+advancing a poll, claiming a saved result or acknowledging an exit.
+Stop confirmation follows the exact handle and clears if it disappears.
+The UI signals the process door without waiting for shutdown. Polling
+and final cleanup stay with the runtime.
+
 - **Start.** `Runtime::start_process` sends the spec through the same
   [process door](#process-door-and-shell-tool) as any command, so the
   child gets its process group or job and registers with the watcher

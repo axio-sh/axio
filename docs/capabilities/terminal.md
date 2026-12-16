@@ -1327,6 +1327,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   its reason and counts down once a second. Statements 1 and 2 hold for
   those. The footer times waiting for a reply, receiving a reply and
   compacting (`slow_turn_shows_elapsed_time_and_returns_to_idle`).
+  The `/jobs` picker shows open background commands, elapsed time or
+  exit status and up to five recent lines from the latest 8 KiB.
+  See TOOL-016 and
+  `a_pending_stop_tracks_the_handle_and_never_moves_to_its_replacement`.
   A model-supplied plan also shows the completed count and current task
   above the draft when space permits. See TOOL-027 and
   `task_progress_updates_in_place_and_follows_the_resumed_branch`.

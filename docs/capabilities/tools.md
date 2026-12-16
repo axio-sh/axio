@@ -608,6 +608,10 @@ the target architecture.
   once the model makes another call: the notice follows the next result
   of any tool, and a command that ends after the turn's last call is
   announced only at the next call, not before the model's next request.
+  The terminal's `/jobs` view previews recent output and stops a
+  selected command without collecting the model's result. See
+  `jobs_previews_output_without_consuming_it_and_stops_only_the_selected_handle`
+  and `jobs_can_interrupt_a_busy_poll_without_stopping_the_turn`.
   Through the process door, background commands also end when Axio is
   killed (Unix watcher, Windows job). Evidence:
   `crates/axio-runtime/tests/children/background.rs`
