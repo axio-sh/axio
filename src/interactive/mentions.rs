@@ -37,7 +37,7 @@ pub(super) enum Action {
 #[derive(Debug, Default)]
 pub(super) struct List {
     pub(super) picked: usize,
-    query: String,
+    query: Option<String>,
     pub(super) hidden: bool,
     /// Enter just inserted a path. The next refresh must not show the list
     /// again only because the token changed to that path.
@@ -47,17 +47,20 @@ pub(super) struct List {
 impl List {
     /// Follows the path being typed. A new query starts the highlight over
     /// and shows the list, except just after Enter inserted a path.
-    pub(super) fn sync(&mut self, query: &str) {
-        if query == self.query {
-            return;
+    /// Returns true when the list opens, including on a bare `@`.
+    pub(super) fn sync(&mut self, query: Option<&str>) -> bool {
+        if query == self.query.as_deref() {
+            return false;
         }
+        let was_open = self.query.is_some() && !self.hidden;
         let inserted = self.inserted;
         self.inserted = false;
-        self.query = query.to_owned();
+        self.query = query.map(str::to_owned);
         self.picked = 0;
-        if !inserted {
+        if !inserted || query.is_none() {
             self.hidden = false;
         }
+        !was_open && query.is_some() && !self.hidden
     }
 
     /// `hits` are the index's matches for `token`, best first.

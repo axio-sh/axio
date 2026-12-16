@@ -1539,13 +1539,13 @@ impl Session {
             self.control.set_menu(false);
             return;
         }
-        let query = self
-            .mention_token()
-            .map(|token| token.query.into_owned())
-            .unwrap_or_default();
-        self.mentions.sync(&query);
-        let files =
-            self.menu().is_none() && !self.mentions.hidden && self.mention_token().is_some();
+        let query = self.mention_token().map(|token| token.query.into_owned());
+        // Editors and other processes can change the workspace between
+        // visits. Refresh once per opening, never for each typed letter.
+        if self.mentions.sync(query.as_deref()) {
+            self.index_stale = true;
+        }
+        let files = self.menu().is_none() && !self.mentions.hidden && query.is_some();
         self.control.set_menu(self.menu().is_some() || files);
     }
 

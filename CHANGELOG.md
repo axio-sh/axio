@@ -8,6 +8,7 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- Opening `@` refreshes files changed outside Axio, including renames.
 - A retry notice identifies the incomplete reply even when no text from
   it reached scrollback.
 - Polling a background command as it exits no longer loses its last

@@ -284,3 +284,38 @@ fn the_picker_follows_files_that_tools_commands_and_undo_create_or_delete() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn reopening_the_picker_finds_external_changes_and_keeps_read_rules() {
+    let workspace = Workspace::new();
+    workspace.put("work/.git/HEAD", "ref: refs/heads/main\n");
+    workspace.put("work/before.txt", "before");
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"deny":["read_file:hidden/**"]}}"#,
+    );
+    let server = Server::start(Vec::new());
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"@", "before.txt");
+    session.send(b"\x1b");
+    session.until("the picker to close", |screen| {
+        screen.contains("› @") && !screen.contains("Enter inserts")
+    });
+    session.type_until(b"\x7f", "Ask Axio");
+    fs::rename(
+        workspace.work().join("before.txt"),
+        workspace.work().join("after.txt"),
+    )
+    .unwrap();
+    workspace.put("work/hidden/private.txt", "hidden");
+    session.type_until(b"@", "after.txt");
+    let list = session.contents();
+    assert!(
+        !list.contains("before.txt") && !list.contains("private.txt"),
+        "{list}"
+    );
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+}

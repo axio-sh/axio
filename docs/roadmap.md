@@ -13,7 +13,7 @@ commit.
 
 | Work | Implemented | Still open |
 | --- | --- | --- |
-| [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, strict automation | External file changes and attachment compaction |
+| [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, file refresh on open, strict automation | Changes while the file picker stays open and attachment compaction |
 | [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and streaming latency coverage |
 | [47](#47--from-first-launch-to-a-second-day) | Guided setup, offline key sources, settings inspection, active-branch history | Settings writes, repository history and task controls |
 | [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Measure streaming input and process wakeups, investigate slow starts |
@@ -462,10 +462,12 @@ remains open. It never establishes readiness for public distribution.
 
 The [first changes](https://github.com/axio-sh/axio/pull/81) cover
 workspace confirmation, provider names, paste and file completion,
-command preparation, branch confirmation and resume hints. The picker now refreshes after workspace changes made through tools.
+command preparation, branch confirmation and resume hints. The file
+picker refreshes after tool changes and whenever it opens.
 Headless runs distinguish the model turn from the process result.
 Use `--strict` to fail on any unsuccessful tool attempt or incomplete
-cleanup. External change detection and attachment compaction remain open.
+cleanup. Tracking external changes while the picker remains open and
+compacting older attachment bodies remain open.
 
 - Bind resume to the recorded workspace (SES-015). Check before repair,
   settlement or execution. Exercise two projects with identical file

@@ -173,8 +173,11 @@ running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
 finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for local commands. `/status` shows the workspace,
 model and resume command. `/usage` shows the latest breakdown and
-session totals. `/exit` closes an idle session. Type `@` to pick a file
-in this folder. Sending `@path` or
+session totals. `/exit` closes an idle session.
+
+Type `@` to pick a file in this folder. Reopening the picker refreshes
+the list in the background, including changes made in other editors.
+Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read.
 Quote paths with spaces, as in `@"my notes/plan.md":10-40`.
 Press Ctrl+G while idle to choose a provider without losing a draft.

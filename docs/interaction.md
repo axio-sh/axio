@@ -127,9 +127,10 @@ newline never sends and control sequences are removed. A paste over
 `[Pasted text 1 · 312 lines]` that expands on send and deletes as one.
 
 **Files and images.** `@` opens a fuzzy picker over an ignore-aware
-index built in the background without starting processes. Changed and
-recent files come first. ↑ and ↓ choose, Tab completes the path, Enter
-inserts it, and Enter sends when the draft already names that file.
+index built in the background without starting processes. Each time the
+picker opens, it refreshes the index to find changes from other editors.
+Changed and recent files come first. ↑ and ↓ choose, Tab completes the
+path, Enter inserts it, and Enter sends when the draft names that file.
 Esc hides the list. `@path` or `@path:10-40` attaches that file, or
 exactly those lines, as a read when the prompt is sent, so a later edit
 of a file that changed since is refused. A name that was not selected

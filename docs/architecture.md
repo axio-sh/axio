@@ -891,8 +891,9 @@ one that finds a file and reads it by the path it was given.
 The file picker refreshes its index in the background after edits, writes,
 shell or process calls and applied undo operations. A turn batches changes
 until it ends unless the picker is open. The previous index stays visible
-during a refresh. External changes, including changes made later by a
-background command, can stay absent until another refresh.
+during a refresh. Opening the `@` picker schedules a scan too, picking
+up external changes on the next visit without polling an idle workspace.
+Typing while the list stays open does not schedule another scan.
 
 Each distinct file mention contributes its selected text once. A prompt
 record keeps the typed `text` separate from the optional `attachments`

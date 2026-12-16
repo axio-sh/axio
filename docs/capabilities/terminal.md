@@ -765,10 +765,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   (`read_only_calls_do_not_trigger_a_workspace_walk`). After an edit,
   write, shell or process call, or an applied `/undo`, the
   index is refreshed after the turn or while the picker is visible.
-  Changes during a scan wait for one follow-up scan. Later writes by
-  background commands are picked up on the next refresh
-  (`tests/cli/interactive/mentions.rs`
-  `the_picker_follows_files_that_tools_commands_and_undo_create_or_delete`). A path with whitespace, a leading quote or an
+  Changes during a scan wait for one follow-up scan. Opening the picker
+  triggers one refresh for changes by external editors or background
+  commands. See `refresh_only_when_the_file_list_opens_or_reopens` in
+  `src/interactive/mentions/tests.rs`, plus
+  `reopening_the_picker_finds_external_changes_and_keeps_read_rules` and
+  `the_picker_follows_files_that_tools_commands_and_undo_create_or_delete`
+  in `tests/cli/interactive/mentions.rs`.
+  A path with whitespace, a leading quote or an
   ending that reads as a line range is inserted quoted, as
   `@"my notes/a.txt":2-3`, and a quoted path is only that exact file;
   unquoted mentions keep their earlier meaning. Queries match accented
