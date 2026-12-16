@@ -37,6 +37,9 @@ pub(crate) const MEASURE: usize = 100;
 
 /// Columns between two table cells: ` │ `.
 const GAP: usize = 3;
+/// Keep short columns whole and give longer ones enough room for a short word.
+const MIN_COLUMN: usize = 5;
+const LABEL_BYTES: usize = 64;
 
 /// Text and the style it is shown in.
 pub(crate) type Piece = (String, Style);
@@ -75,6 +78,7 @@ pub(crate) struct Table {
     aligns: Vec<Align>,
     columns: Vec<Column>,
     header: Option<Vec<Vec<Piece>>>,
+    labels: std::sync::Arc<[String]>,
     rows: Vec<Vec<Vec<Piece>>>,
 }
 
@@ -156,7 +160,21 @@ impl Markdown {
                     aligns.len()
                 ];
                 widen(&mut columns, &header);
+                // Later streamed rows share bounded labels for narrow layouts.
+                let labels = header
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cell)| {
+                        let name: String = cell.iter().map(|(s, _)| s.as_str()).collect();
+                        if name.is_empty() || name.len() > LABEL_BYTES {
+                            format!("#{}", i + 1)
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
                 let table = Table {
+                    labels,
                     aligns,
                     columns,
                     header: Some(header),
@@ -218,6 +236,7 @@ impl Building {
             out.push(Item::Table(Table {
                 aligns: self.table.aligns.clone(),
                 columns: self.table.columns.clone(),
+                labels: self.table.labels.clone(),
                 header: None,
                 rows: vec![row],
             }));
@@ -226,10 +245,16 @@ impl Building {
         widen(&mut self.table.columns, &row);
         self.table.rows.push(row);
         if self.table.rows.len() == TABLE_ROWS {
+            // A later row may need two cells for a single grapheme.
+            for column in &mut self.table.columns {
+                column.natural = column.natural.max(2);
+                column.word = column.word.max(2);
+            }
             let table = Table {
                 aligns: self.table.aligns.clone(),
                 columns: self.table.columns.clone(),
                 header: self.table.header.take(),
+                labels: self.table.labels.clone(),
                 rows: std::mem::take(&mut self.table.rows),
             };
             out.push(Item::Table(table));
@@ -844,45 +869,70 @@ fn prefixed(
 impl Table {
     fn lay_out(&self, cols: Option<usize>, rows: &mut Vec<Row>, pool: &mut Pool) {
         let count = self.aligns.len();
-        let gaps = GAP * count.saturating_sub(1);
+        let gaps = count.saturating_sub(1);
+        let minimum: usize = self.columns.iter().map(|c| c.natural.min(MIN_COLUMN)).sum();
+        let compact = cols.is_some_and(|cols| cols < minimum + GAP * gaps);
         let widths = match cols {
             None => self.columns.iter().map(|column| column.natural).collect(),
-            Some(cols) if cols >= gaps + count => fit(&self.columns, cols - gaps),
-            Some(cols) => {
-                // Too narrow for a grid: each row is a line of its cells.
-                for cells in self.header.iter().chain(&self.rows) {
-                    let mut spans = Vec::new();
-                    for (index, cell) in cells.iter().enumerate() {
-                        if index > 0 {
-                            spans.push(Span::new(" │ ", theme::MARK));
-                        }
-                        spans.extend(spans_of(cell));
-                    }
-                    wrap(&spans, cols, 0, rows, pool);
-                }
+            Some(cols) if cols < minimum + gaps => {
+                self.stacked(cols, rows, pool);
                 return;
             }
+            Some(cols) => fit(
+                &self.columns,
+                cols - if compact { gaps } else { GAP * gaps },
+            ),
         };
         if let Some(header) = &self.header {
-            self.grid_row(header, &widths, rows, pool);
+            self.grid_row(header, &widths, compact, rows, pool);
             let mut row = Row::default();
             for (index, &width) in widths.iter().enumerate() {
                 if index > 0 {
-                    row.push_spans(&[Span::new("─┼─", theme::MARK)]);
+                    row.push_spans(&[Span::new(if compact { "┼" } else { "─┼─" }, theme::MARK)]);
                 }
                 row.push_spans(&[Span::new(&"─".repeat(width), theme::MARK)]);
             }
             rows.push(row);
         }
         for cells in &self.rows {
-            self.grid_row(cells, &widths, rows, pool);
+            self.grid_row(cells, &widths, compact, rows, pool);
         }
+    }
+
+    fn stacked(&self, cols: usize, rows: &mut Vec<Row>, pool: &mut Pool) {
+        if let Some(header) = &self.header {
+            for (cell, label) in header.iter().zip(self.labels.iter()) {
+                if self.rows.is_empty() {
+                    wrap(&spans_of(cell), cols, 0, rows, pool);
+                } else if cell.iter().map(|(s, _)| s.len()).sum::<usize>() > LABEL_BYTES {
+                    Self::field(label, cell, cols, rows, pool);
+                }
+            }
+        }
+        for (index, cells) in self.rows.iter().enumerate() {
+            if index > 0 || self.header.is_none() {
+                rows.push(Row::default());
+            }
+            for (label, cell) in self.labels.iter().zip(cells) {
+                Self::field(label, cell, cols, rows, pool);
+            }
+        }
+    }
+
+    fn field(label: &str, cell: &[Piece], cols: usize, rows: &mut Vec<Row>, pool: &mut Pool) {
+        let mut spans = vec![
+            Span::new(label, theme::TABLE_HEADER),
+            Span::new(" · ", theme::MARK),
+        ];
+        spans.extend(spans_of(cell));
+        wrap(&spans, cols, 0, rows, pool);
     }
 
     fn grid_row(
         &self,
         cells: &[Vec<Piece>],
         widths: &[usize],
+        compact: bool,
         rows: &mut Vec<Row>,
         pool: &mut Pool,
     ) {
@@ -900,7 +950,7 @@ impl Table {
             let mut row = Row::default();
             for (index, parts) in wrapped.iter().enumerate() {
                 if index > 0 {
-                    row.push_spans(&[Span::new(" │ ", theme::MARK)]);
+                    row.push_spans(&[Span::new(if compact { "│" } else { " │ " }, theme::MARK)]);
                 }
                 let part = parts.get(line);
                 let room = widths[index] - part.map_or(0, Row::width);
@@ -937,7 +987,7 @@ fn fit(columns: &[Column], room: usize) -> Vec<usize> {
     let floor: Vec<usize> = if words <= room {
         columns.iter().map(|column| column.word.max(1)).collect()
     } else {
-        vec![1; columns.len()]
+        columns.iter().map(|c| c.natural.min(MIN_COLUMN)).collect()
     };
     let mut widths = floor.clone();
     let mut left = room - widths.iter().sum::<usize>();

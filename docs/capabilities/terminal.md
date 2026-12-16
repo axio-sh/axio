@@ -932,8 +932,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `wide_windows_keep_code_and_tables_at_full_width`). Code lines stay whole in scrollback, so the
   terminal wraps them and they copy intact. A table narrows its widest
   columns, keeping each column's longest word whole where the width
-  allows, and wraps cells within them; a window too narrow for one cell
-  per column shows each row as a line. Statements 1 to 3 hold under
+  allows, and wraps cells within them. As space shrinks, the grid
+  drops padding and then stacks labelled fields. After the first 64
+  rows, fixed columns reserve room for wide characters and stacked
+  rows retain their labels. See `crowded_tables_compact_then_stack_without_losing_unicode`,
+  `stacked_tables_keep_labels_after_the_streaming_cutoff` and
+  `streamed_wide_values_survive_a_fixed_one_cell_column`.
+  Statements 1 to 3 hold under
   replay and unit tests, though the timing of scenario 3 while typing is
   not measured. Highlighting by language is TUI-031 and not built, and
   setext headings, indented code blocks, reference links and HTML show

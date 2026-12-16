@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Read crowded Markdown tables with compact columns or stacked labels. ([#165](https://github.com/umbral-au/axio/pull/165))
 - Preview and choose a fenced block with `/copy code`. ([#163](https://github.com/umbral-au/axio/pull/163))
 - Navigate applied patches by file and hunk in F3 review. ([#161](https://github.com/umbral-au/axio/pull/161))
 - Toggle spaces, tabs and line endings with `w` in the full proposed diff. ([#159](https://github.com/umbral-au/axio/pull/159))
