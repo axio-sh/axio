@@ -95,6 +95,8 @@ pub enum Failure {
     /// No key in the provider's variable, or one that is not a usable
     /// header value.
     Key,
+    /// A local account or plan error. Never contains provider-supplied text.
+    ChatGpt(&'static str),
     /// The endpoint is not an absolute `https` URL, or a plain `http` URL
     /// whose host is not a loopback address. URLs with credentials are
     /// refused too.
@@ -114,6 +116,8 @@ pub enum Failure {
     Status { status: u16, class: Class },
     /// A success status without an event stream.
     NotStream,
+    /// A local label for a failed check in the ChatGPT event stream.
+    PlanProtocol { check: &'static str },
     /// The model refused to answer.
     Refusal,
     /// The reply stopped before it was complete, for example at the output
@@ -170,6 +174,7 @@ pub enum Class {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Failure::ChatGpt(message) => f.write_str(message),
             Failure::Key => f.write_str("no usable API key is set"),
             Failure::Endpoint => {
                 f.write_str("the endpoint must be an https URL, or http only to a loopback address")
@@ -195,6 +200,9 @@ impl fmt::Display for Failure {
                 write!(f, "the server answered with status {status} ({class:?})")
             }
             Failure::NotStream => f.write_str("the server did not answer with an event stream"),
+            Failure::PlanProtocol { check } => {
+                write!(f, "the ChatGPT reply failed validation ({check})")
+            }
             Failure::Refusal => f.write_str("the model refused"),
             Failure::Incomplete => f.write_str("the reply was incomplete"),
             Failure::Failed => f.write_str("the provider reported a failure"),
@@ -654,12 +662,18 @@ impl Bridge {
     }
 }
 
+const PLAN_LIMIT: Failure = Failure::ChatGpt(
+    "ChatGPT usage limit reached. Manage usage at https://chatgpt.com/settings/usage",
+);
+
 fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
     let failure = match error {
         Wire::Stopped(stop) => return Outcome::Stopped(stop),
         Wire::Refusal => Failure::Refusal,
         Wire::Incomplete => Failure::Incomplete,
         Wire::Failed => Failure::Failed,
+        Wire::PlanLimit => PLAN_LIMIT,
+        Wire::PlanProtocol(check) => Failure::PlanProtocol { check },
         Wire::Busy(busy) => Failure::Busy {
             class: busy_class(busy),
         },

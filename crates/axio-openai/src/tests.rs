@@ -425,3 +425,121 @@ fn a_rate_limit_before_any_item_is_busy() {
         (Err(Error::Failed), "雪".into())
     );
 }
+
+#[test]
+fn chatgpt_requests_group_functions_and_replay_their_namespace_without_api_limits() {
+    let options = Options {
+        model: "sample",
+        max_output_tokens: 2048,
+        cache_key: None,
+        reasoning: false,
+        effort: None,
+        instructions: Some("Help."),
+    };
+    let tools = [Function {
+        name: "read_file",
+        description: "Read",
+        parameters: &json!({"type":"object"}),
+    }];
+    let input = [
+        Input::User("Read"),
+        Input::Call {
+            call_id: "c1",
+            name: "read_file",
+            arguments: "{}",
+        },
+        Input::Output {
+            call_id: "c1",
+            output: "done",
+        },
+    ];
+    let plan: Value =
+        serde_json::from_slice(&encode_chatgpt(&options, &tools, &input).unwrap()).unwrap();
+    assert!(plan.get("max_output_tokens").is_none());
+    assert_eq!(plan["tools"][0]["type"], "namespace");
+    assert_eq!(plan["tools"][0]["name"], "axio");
+    assert_eq!(plan["tools"][0]["tools"][0]["name"], "read_file");
+    assert_eq!(plan["input"][1]["namespace"], "axio");
+    assert_eq!(plan["input"][2]["call_id"], "c1");
+    assert_eq!(plan["store"], false);
+    assert_eq!(plan["stream"], true);
+    let api: Value = serde_json::from_slice(&encode(&options, &tools, &input).unwrap()).unwrap();
+    assert_eq!(api["max_output_tokens"], 2048);
+    assert_eq!(api["tools"][0]["type"], "function");
+    assert!(api["input"][1].get("namespace").is_none());
+}
+
+#[test]
+fn plan_notifications_still_require_an_ordered_terminal_event() {
+    fn plan(bytes: &[u8]) -> Result<Option<Reply>, Error> {
+        let (turn, _) = axio_core::turn();
+        let mut outcome = None;
+        let _ = turn.run(
+            "prompt",
+            |_, stream| {
+                let mut decoder = Decoder::chatgpt();
+                for chunk in bytes.chunks(3) {
+                    outcome = Some(decoder.push(chunk, stream));
+                    if !matches!(outcome, Some(Ok(None))) {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+            |_| Ok(()),
+        );
+        outcome.unwrap()
+    }
+
+    let mut entries = events();
+    let completed = entries.pop().unwrap();
+    let notice = json!({"type":"fixture.stats","details":"private-fixture"});
+    entries.push(notice.clone());
+    let prefix = wire(&entries);
+    assert_eq!(plan(&prefix), Ok(None));
+    entries.push(completed);
+    let bytes = wire(&entries);
+    assert_eq!(play([&bytes[..]]).0, Err(Error::Protocol));
+    assert_eq!(plan(&bytes).unwrap().unwrap().usage.unwrap().total, 8);
+
+    for (suffix, check) in [
+        (
+            "data: {\"type\":\"fixture.stats\",\"sequence_number\":8}\n\n",
+            "event sequence",
+        ),
+        (
+            "event: response.completed\ndata: {\"type\":\"fixture.stats\",\"sequence_number\":9}\n\n",
+            "event name",
+        ),
+        ("data: [DONE]\n\n", "missing response.completed"),
+    ] {
+        assert_eq!(
+            plan(&[&prefix[..], suffix.as_bytes()].concat()),
+            Err(Error::PlanProtocol(check))
+        );
+    }
+    for (event, error) in [
+        (
+            json!({"type":"response.failed","response":{"id":"r","status":"failed",
+                "error":{"code":"subscription_sharing_usage_limit_exceeded"}}}),
+            Error::PlanLimit,
+        ),
+        (
+            json!({"type":"response.incomplete","response":{"id":"r","status":"incomplete"}}),
+            Error::Incomplete,
+        ),
+        (
+            json!({"type":"error","code":"private-fixture"}),
+            Error::Failed,
+        ),
+    ] {
+        *entries.last_mut().unwrap() = event;
+        assert_eq!(plan(&wire(&entries)), Err(error));
+    }
+    assert_eq!(
+        plan(&wire(&[notice])),
+        Err(Error::PlanProtocol(
+            "unexpected event before response.created"
+        ))
+    );
+}

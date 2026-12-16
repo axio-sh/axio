@@ -118,7 +118,9 @@ are already available the same way.
   - an assistant message with one output text part. A refusal part
     ends the reply as a refusal;
   - a function call, whose arguments stream as Core tool call deltas.
-  Reject unsupported actions and unknown events. Ignore additive fields.
+  Reject unsupported actions and unknown events on API key routes.
+  [ChatGPT plan access](#chatgpt-plan-access) also accepts notifications
+  that carry no output. Ignore additive fields.
 - Each admitted delta goes directly to the fallible consumer. Bound the
   cumulative text, arguments and summaries at 256 KiB. Compare each
   repeated snapshot (the done events, each finished item and the
@@ -1337,6 +1339,31 @@ they cannot load the values needed for redaction. A rebuilt executable
 may prompt for Keychain access. On macOS, the model picker and
 `auth list` check API key presence using item attributes. The provider
 requests the value when selected. Removing a key only deletes it locally.
+
+### ChatGPT plan access
+
+The [Responses encoder](../crates/axio-openai/src/request.rs) groups
+tools under `axio` for plan requests, replays that namespace on calls
+and omits the API output cap.
+
+After `response.created`, the plan decoder allows extra notifications
+while it waits for [completed inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+Notifications consume a sequence number. A repeated `response.in_progress`
+must match the response and carry no output. An annotation must name an
+existing message and text part. Other metadata can refer to the response
+or a matching message. It never supplies text, usage or tool arguments.
+Unknown events carrying snapshots, deltas, errors or actions fail the turn.
+
+The plan decoder ignores an explicit empty text delta only within an
+open text part with matching IDs and indexes. Every message must still
+contain meaningful text. After all items pass `response.output_item.done`,
+`response.completed` may omit the duplicate output list or send it empty
+or null. Any nonempty list must match all streamed items. The final
+response ID, status and usage checks still apply. A `[DONE]` marker alone
+cannot finish a turn or release tool calls. A validation failure reports
+a local label for the failed check without quoting event data.
+
+### OpenCode Go
 
 `opencode-go:ID` selects Chat Completions at
 `https://opencode.ai/inference/go/openai/v1/chat/completions`.

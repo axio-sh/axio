@@ -59,7 +59,7 @@ router is set out in
 | PRV-049 | Sign-in through any host |  | 10 | Planned |
 | PRV-050 | Account sign-in for a hosted gateway |  | 14 | Deferred |
 | PRV-051 | Plan-aware model defaults |  | 14 | Deferred |
-| PRV-052 | Sign in with an OpenAI subscription |  | 08 | Research required |
+| PRV-052 | Sign in with an OpenAI subscription |  | 08 | Partially implemented |
 | PRV-053 | Sign in with an OpenAI account for API access |  | 08 | Research required |
 | PRV-054 | Sign in with an Anthropic subscription |  | 08 | Research required |
 | PRV-055 | Sign in with a GitHub subscription |  | 13 | Research required |
@@ -578,7 +578,8 @@ router is set out in
      and a streamed text response split at any byte boundary decodes,
      with optional usage.
   2. Unknown events, out-of-order events and malformed frames are
-     rejected without exposing the raw payload.
+     rejected without exposing the raw payload. For additional
+     notifications on ChatGPT plan streams, see PRV-052.
   3. Tool calls, reasoning summaries and encrypted reasoning replay are
      encoded and decoded.
   4. A prompt cache key is sent and the request prefix is byte-stable.
@@ -1254,7 +1255,7 @@ router is set out in
   2. The choice is shown and can be changed.
 - **Verification.** Scripted provider fixture
 - **Stage.** 14 · **Status.** Deferred: it depends on subscription
-  sign-in, which needs research first (PRV-052 to PRV-059). Revisit after
+  sign-in and a source of plan eligibility (PRV-052 to PRV-059). Revisit after
   that decision. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-052 · Sign in with an OpenAI subscription
@@ -1273,8 +1274,19 @@ router is set out in
   2. Sign-in completes against a scripted authorisation server.
   3. Every request carries Axio's own client identity.
 - **Verification.** Scripted provider fixture; live run once authorised
-- **Stage.** 08 · **Status.** Research required. Open question: does the
-  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Partially implemented. OpenAI documents
+  [ChatGPT plan use for open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source).
+  Axio must register under its own name and request explicit consent.
+  Only eligible Responses requests can use the plan. Paid or remotely
+  hosted distribution requires a separate application. See the
+  [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+  and [decision 9](../decisions.md#9--subscription-sign-in).
+  `plan_notifications_still_require_an_ordered_terminal_event` checks
+  split frames, sequence numbers, late errors and the stricter API key
+  route.
+  `crates/axio-openai/src/tests.rs` checks tool namespaces and
+  separate request limits.
+  · **Docs.** [ChatGPT plan access](../architecture.md#chatgpt-plan-access)
 
 ## PRV-053 · Sign in with an OpenAI account for API access
 

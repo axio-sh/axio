@@ -17,7 +17,7 @@ mod fields;
 mod request;
 mod sse;
 
-pub use request::{Function, Input, Options, REQUEST_LIMIT, encode};
+pub use request::{Function, Input, Options, REQUEST_LIMIT, encode, encode_chatgpt};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -28,10 +28,14 @@ pub enum Error {
     /// The stream broke the protocol: an unknown event, an event out of
     /// order or with the wrong identity, a malformed frame or snapshot.
     Protocol,
+    /// A failed plan-stream check. The label is local, never wire data.
+    PlanProtocol(&'static str),
     /// The model refused to answer.
     Refusal,
     /// The stream reported an error, or the response failed.
     Failed,
+    /// The plan or this app has reached its usage limit.
+    PlanLimit,
     /// The stream reported a rate limit or an overload before any item
     /// began, so nothing reached Core and the request can be sent again.
     Busy(Busy),
@@ -151,6 +155,15 @@ impl Default for Decoder {
 impl Decoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ChatGPT plan streams can include extra notifications and complete
+    /// without repeating the output already checked at each output_item.done.
+    pub fn chatgpt() -> Self {
+        Self {
+            state: events::State::chatgpt(),
+            ..Self::default()
+        }
     }
 
     /// Decodes one chunk, returning the reply at the terminal event. It

@@ -203,6 +203,8 @@ Subscription sign-in is added only through a flow the provider documents
 for third-party clients, and Axio always identifies itself as Axio. The
 subscription entries in [Providers](capabilities/providers.md) stay
 *Research required* until a provider documents such a flow.
+[PRV-052](capabilities/providers.md#prv-052--sign-in-with-an-openai-subscription)
+records the published conditions for local ChatGPT plan access.
 
 ## 10 · Files from other tools
 
