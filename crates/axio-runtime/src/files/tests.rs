@@ -1554,6 +1554,8 @@ fn review_keeps_the_complete_hunk_and_the_original_preview() {
     let (same, full) = files.review_preview(WRITE, &args).unwrap().unwrap();
     assert_eq!(same, short);
     let full = full.unwrap();
+    assert_eq!(full.endings, vec![LineEnding::Lf; 200]);
+    let full = full.text;
     assert!(full.contains("-line 100\n+line 101\n"));
     assert!(full.ends_with("+line 200\n"));
 }

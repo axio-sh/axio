@@ -365,10 +365,12 @@ pub(crate) enum Shade {
 /// sign and the text, as `   1 - a draft`. The file names and hunk
 /// header become line numbers.
 pub(crate) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
-    numbered_diff(diff).collect()
+    numbered_diff(diff)
+        .map(|(prefix, body, shade)| (prefix + body, shade))
+        .collect()
 }
 
-pub(super) fn numbered_diff(diff: &str) -> impl Iterator<Item = (String, Shade)> + '_ {
+pub(super) fn numbered_diff(diff: &str) -> impl Iterator<Item = (String, &str, Shade)> + '_ {
     let (mut old, mut new) = (0usize, 0usize);
     diff.lines().filter_map(move |line| {
         if old == 0 && (line.starts_with("--- ") || line.starts_with("+++ ")) {
@@ -397,10 +399,10 @@ pub(super) fn numbered_diff(diff: &str) -> impl Iterator<Item = (String, Shade)>
                 (new - 1, ' ', Shade::Context)
             }
             _ => {
-                return Some((line.to_owned(), Shade::Note));
+                return Some((String::new(), line, Shade::Note));
             }
         };
-        Some((format!("{number:>4} {sign} {}", &line[1..]), shade))
+        Some((format!("{number:>4} {sign} "), &line[1..], shade))
     })
 }
 

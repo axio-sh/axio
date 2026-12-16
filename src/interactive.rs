@@ -221,7 +221,7 @@ enum Backend {
 /// An approval, or the trust question, waiting for the user.
 struct Pending {
     diff: Option<diff::View>,
-    full_diff: Option<String>,
+    full_diff: Option<axio_runtime::files::ReviewDiff>,
     title: String,
     rows: Vec<(String, Shade)>,
     reply: Reply,
@@ -3126,7 +3126,7 @@ impl Session {
         rows: Vec<(String, Shade)>,
         session: Option<Vec<Rule>>,
         reply: Reply,
-        full_diff: Option<String>,
+        full_diff: Option<axio_runtime::files::ReviewDiff>,
     ) {
         // A preview that does not fit beside the editor goes to the
         // transcript whole, so all of it can be read before answering.

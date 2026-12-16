@@ -373,8 +373,11 @@ The full review highlights changed words in paired removed and added
 lines using inverse video. Long lines over 4 KiB or 128 tokens keep
 their signs and full text without word highlighting.
 
-**Planned.** Explicit whitespace markers, a
-one-line reason and size and hash for binary or oversized files.
+Press `w` in the full review to toggle spaces (`·`), tabs (`→···`),
+LF (`␊`), CRLF (`␍␊`), a final CR (`␍`) and a missing final newline
+(`∅`). The markers come from the same snapshot as the proposal.
+
+**Planned.** A one-line reason and size and hash for binary or oversized files.
 
 **Approval binds to the exact action.** An edit shows its diff. A
 command shows the full command line, working directory, environment

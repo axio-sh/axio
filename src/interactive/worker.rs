@@ -205,7 +205,7 @@ pub(super) struct Retrying {
 
 /// A call that needs the user's approval.
 pub(super) struct Approval {
-    pub(super) full_diff: Option<String>,
+    pub(super) full_diff: Option<axio_runtime::files::ReviewDiff>,
     pub(super) title: String,
     pub(super) rows: Vec<(String, Shade)>,
     /// The exact rules that would let the call run without asking, which
@@ -1129,7 +1129,7 @@ impl Tools {
         call: &Call,
         preview: Option<&Preview>,
         session: Option<Vec<Rule>>,
-        full_diff: Option<String>,
+        full_diff: Option<axio_runtime::files::ReviewDiff>,
     ) -> Result<Answer, Stop> {
         let (reply, answers) = mpsc::channel();
         let wake = reply.clone();
@@ -1162,11 +1162,7 @@ impl Tools {
             }
         }
         let approval = Approval {
-            full_diff: full_diff.or_else(|| {
-                preview
-                    .filter(|p| !p.diff.is_empty())
-                    .map(|p| p.diff.clone())
-            }),
+            full_diff,
             title: wording::proposal(call, preview),
             rows,
             session,

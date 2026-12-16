@@ -11,7 +11,23 @@ const CONTEXT: usize = 3;
 /// The most changed lines shown before the rest are counted instead.
 pub(super) const SHOWN: usize = 80;
 
+/// Full unified hunk with the original ending of each body row.
+#[derive(Debug, Clone)]
+pub struct ReviewDiff {
+    pub text: String,
+    pub endings: Vec<LineEnding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+    Cr,
+    Missing,
+}
+
 pub struct Diff {
+    pub endings: Vec<LineEnding>,
     pub added: usize,
     pub removed: usize,
     /// The first changed line in the new text, counting from 1.
@@ -38,11 +54,13 @@ pub(super) fn render(path: &str, before: &str, after: &str, limit: usize) -> Dif
     let removed = old_end - prefix;
     let added = new_end - prefix;
     let mut text = String::new();
+    let mut endings = Vec::new();
     if added + removed == 0 {
         return Diff {
             added,
             removed,
             first: 0,
+            endings,
             text,
         };
     }
@@ -63,7 +81,16 @@ pub(super) fn render(path: &str, before: &str, after: &str, limit: usize) -> Dif
         range(old_end),
         range(new_end)
     ));
-    let line = |text: &mut String, mark: char, line: &str| {
+    let mut line = |text: &mut String, mark: char, line: &str| {
+        endings.push(if line.ends_with("\r\n") {
+            LineEnding::Crlf
+        } else if line.ends_with('\n') {
+            LineEnding::Lf
+        } else if line.ends_with('\r') {
+            LineEnding::Cr
+        } else {
+            LineEnding::Missing
+        });
         text.push(mark);
         text.push_str(strip_ending(line));
         text.push('\n');
@@ -93,6 +120,7 @@ pub(super) fn render(path: &str, before: &str, after: &str, limit: usize) -> Dif
         added,
         removed,
         first: prefix + 1,
+        endings,
         text,
     }
 }
