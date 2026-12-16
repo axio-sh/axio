@@ -745,7 +745,7 @@ struct Session {
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, LiveRow>,
     /// Finished activity rows and their details, oldest first.
-    details: VecDeque<(String, String)>,
+    details: VecDeque<Detail>,
     /// The row of the compaction under way.
     compacting: Option<BlockId>,
     /// The wait before the provider sends its request again.
@@ -802,6 +802,12 @@ struct Session {
     status: status::Status,
     usage_details: Option<String>,
     turn_started: Instant,
+}
+
+struct Detail {
+    title: String,
+    text: String,
+    patch_path: Option<String>,
 }
 
 /// The row of a running call, whose sentence counts the seconds.
@@ -2441,7 +2447,7 @@ impl Session {
     }
 
     /// Keeps a finished row's details for Ctrl+O, within the bounds.
-    fn keep_details(&mut self, title: &str, mut details: String) {
+    fn keep_details(&mut self, title: &str, mut details: String, patch_path: Option<String>) {
         if details.is_empty() {
             return;
         }
@@ -2456,7 +2462,11 @@ impl Session {
         if self.details.len() == DETAILED_ROWS {
             self.details.pop_front();
         }
-        self.details.push_back((title.to_owned(), details));
+        self.details.push_back(Detail {
+            title: title.to_owned(),
+            text: details,
+            patch_path,
+        });
     }
 
     /// Opens the list of finished activity rows, newest first.
@@ -2482,7 +2492,12 @@ impl Session {
         } else if code == KeyCode::Enter {
             self.picker = None;
             self.control.close();
-            if let Some((title, details)) = self.details.get(count - 1 - row) {
+            if let Some(Detail {
+                title,
+                text: details,
+                ..
+            }) = self.details.get(count - 1 - row)
+            {
                 let id = self.transcript.output(&format!("Details: {title}"));
                 self.transcript.append(id, details);
                 self.transcript.finish(id, Outcome::Done);
@@ -2903,9 +2918,10 @@ impl Session {
                 failed,
                 body,
                 details,
+                patch_path,
             } => {
                 self.searching = None;
-                self.keep_details(&title, details);
+                self.keep_details(&title, details, patch_path);
                 if self.design.activity == "grouped"
                     && let Some(op) = operation
                 {

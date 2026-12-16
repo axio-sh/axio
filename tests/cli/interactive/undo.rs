@@ -36,6 +36,47 @@ fn shell_call(id: &str, command: &str) -> Value {
 }
 
 #[test]
+fn review_navigates_files_and_hunks_without_rerunning_changes() {
+    let workspace = Workspace::new();
+    workspace.put("work/a.txt", "one\ntwo\n");
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"allow":["edit_file","write_file"]}}"#,
+    );
+    let script = script_file(
+        &workspace,
+        "review.json",
+        json!([
+            [read_call("r", "a.txt")],
+            [edit_call("e1", "a.txt", "one", "ONE")],
+            [write_call("w", "b.txt", "created\n")],
+            [edit_call("e2", "a.txt", "two", "TWO")],
+            [edit_call("bad", "a.txt", "absent", "never")],
+            [{"text":"Finished edits.\n"}],
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/layout review\r", "Layout set to review");
+    session.type_until(b"Change\r", "Finished edits.");
+    session.idle();
+    workspace.put("work/a.txt", "later\n");
+    session.type_until(b"my draft\x1bOR", "AXIO / review");
+    session.shows("file 1/2 · hunk 1/2");
+    session.shows("+ TWO");
+    session.type_until(b"n", "hunk 2/2");
+    session.shows("+ ONE");
+    session.type_until(b"\x1b[C", "file 2/2 · hunk 1/1");
+    session.shows("+ created");
+    session.type_until(b"\x1b[D", "file 1/2 · hunk 1/2");
+    session.type_until(b"n", "hunk 2/2");
+    session.type_until(b"p", "hunk 1/2");
+    session.type_until(b"q", "my draft");
+    assert_eq!(workspace.get("work/a.txt"), "later\n");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn undo_restores_edited_and_created_files_byte_exact_and_sequentially() {
     let workspace = Workspace::new();
     let original_a = b"\xef\xbb\xbfone\r\ntwo\r\n";

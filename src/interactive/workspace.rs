@@ -55,6 +55,8 @@ pub(super) struct Workspace {
     painted: Option<Position>,
     mode: usize,
     selected: usize,
+    hunk: usize,
+    hunks: usize,
     scroll: usize,
     follow: bool,
     expanded: bool,
@@ -139,7 +141,20 @@ impl Workspace {
                 self.scroll = 0;
                 self.invalidate();
             }
+            KeyCode::Char(c @ ('n' | 'p')) if self.mode == 2 => {
+                let next = if c == 'p' {
+                    self.hunk.saturating_sub(1)
+                } else {
+                    (self.hunk + 1).min(self.hunks.saturating_sub(1))
+                };
+                if next != self.hunk {
+                    self.hunk = next;
+                    self.scroll = 0;
+                    self.invalidate();
+                }
+            }
             KeyCode::Tab => {
+                self.hunk = 0;
                 self.expanded = false;
                 self.filter = None;
                 self.editing = false;
@@ -156,15 +171,20 @@ impl Workspace {
             KeyCode::Char('[') => self.split = self.split.saturating_sub(5).max(25),
             KeyCode::Char(']') => self.split = (self.split + 5).min(55),
             KeyCode::Left | KeyCode::Right => {
-                self.reveal = self.filter.is_some();
-                self.follow = self.filter.is_none();
-                self.expanded = false;
-                self.invalidate();
-                self.selected = if code == KeyCode::Left {
+                let next = if code == KeyCode::Left {
                     self.selected.saturating_sub(1)
                 } else {
                     (self.selected + 1).min(self.count.saturating_sub(1))
                 };
+                if self.mode == 2 && next == self.selected {
+                    return;
+                }
+                self.selected = next;
+                self.reveal = self.filter.is_some();
+                self.follow = self.filter.is_none();
+                self.expanded = false;
+                self.invalidate();
+                self.hunk = 0;
                 self.scroll = 0;
             }
             _ => {}
@@ -350,35 +370,25 @@ impl Session {
                     .into();
                 }
             }
-            1 | 2 => {
-                let review = view.mode == 2;
-                if !review {
-                    for row in self.rows.values() {
-                        let title = super::wording::running_for(&row.title, row.started.elapsed());
-                        if side.len() == view.selected {
-                            body = format!("{title}\n\n{}", row.preview);
-                        }
-                        side.push(title);
-                    }
-                    if let Some((title, started)) = &self.searching {
-                        let text = super::wording::running_for(title, started.elapsed());
-                        if side.len() == view.selected {
-                            body.clone_from(&text);
-                        }
-                        side.push(text);
-                    }
-                }
-                for (title, details) in self.details.iter().rev() {
-                    if review
-                        && !matches!(
-                            details.split_whitespace().next(),
-                            Some(axio_runtime::files::EDIT | axio_runtime::files::WRITE)
-                        )
-                    {
-                        continue;
-                    }
+            1 => {
+                for row in self.rows.values() {
+                    let title = super::wording::running_for(&row.title, row.started.elapsed());
                     if side.len() == view.selected {
-                        if review || view.expanded {
+                        body = format!("{title}\n\n{}", row.preview);
+                    }
+                    side.push(title);
+                }
+                if let Some((title, started)) = &self.searching {
+                    let text = super::wording::running_for(title, started.elapsed());
+                    if side.len() == view.selected {
+                        body.clone_from(&text);
+                    }
+                    side.push(text);
+                }
+                for row in self.details.iter().rev() {
+                    let (title, details) = (&row.title, &row.text);
+                    if side.len() == view.selected {
+                        if view.expanded {
                             body = format!("{title}\n\n{details}");
                         } else {
                             let preview = details
@@ -396,30 +406,54 @@ impl Session {
                     side.push(title.clone());
                 }
                 if body.is_empty() {
-                    body.push_str(if review {
-                        "No recorded patches."
-                    } else {
-                        "No completed activity."
-                    });
+                    body.push_str("No completed activity.");
+                }
+            }
+            2 => {
+                // The planner emits one hunk per applied file call.
+                let mut files = Vec::new();
+                for row in self.details.iter().rev() {
+                    if let Some(path) = row.patch_path.as_deref()
+                        && !files.contains(&path)
+                    {
+                        files.push(path);
+                    }
+                }
+                view.selected = view.selected.min(files.len().saturating_sub(1));
+                if let Some(&path) = files.get(view.selected) {
+                    let hunks: Vec<_> = self
+                        .details
+                        .iter()
+                        .rev()
+                        .filter(|row| row.patch_path.as_deref() == Some(path))
+                        .collect();
+                    view.hunks = hunks.len();
+                    view.hunk = view.hunk.min(view.hunks - 1);
+                    let row = hunks[view.hunk];
+                    body = format!("{}\n\n{}", row.title, row.text);
+                    side.extend(files.into_iter().map(sanitize));
+                } else {
+                    body.push_str("No recorded patches.");
                 }
             }
             _ => {
                 side.push("Current session".into());
-                side.extend(self.details.iter().rev().map(|(title, _)| title.clone()));
+                side.extend(self.details.iter().rev().map(|row| row.title.clone()));
                 body = format!(
                     "{} prompts · {} queued · {} recent calls\n\n",
                     self.prompts.len() + usize::from(self.pending_prompt.is_some()),
                     self.queued.len(),
                     self.details.len()
                 );
-                for (title, _) in self.details.iter().rev() {
+                for row in self.details.iter().rev() {
+                    let title = &row.title;
                     body.push_str(title);
                     body.push('\n');
                 }
                 if view.selected > 0
-                    && let Some((_, text)) = self.details.iter().rev().nth(view.selected - 1)
+                    && let Some(row) = self.details.iter().rev().nth(view.selected - 1)
                 {
-                    body = text.clone();
+                    body = row.text.clone();
                 }
             }
         }
@@ -446,6 +480,19 @@ impl Session {
             };
             let stage = super::wording::running_for(stage, self.turn_started.elapsed());
             *rows.last_mut().unwrap() = format!("{stage} · Esc close · Ctrl+C stop · Tab view");
+        }
+        if view.mode == 2 && view.count > 0 && rows.len() > 1 {
+            rows[0] = format!(
+                "AXIO / review · file {}/{} · hunk {}/{}",
+                view.selected + 1,
+                view.count,
+                view.hunk + 1,
+                view.hunks
+            );
+            if !live {
+                *rows.last_mut().unwrap() =
+                    "← → file · p n hunk · ↑ ↓ scroll · F3 or Esc close · Tab view".into();
+            }
         }
         if view.mode == 1
             && rows.len() > 1
@@ -480,6 +527,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_stays_on_the_current_hunk_at_file_and_hunk_boundaries() {
+        let mut view = Workspace {
+            mode: 2,
+            count: 1,
+            hunk: 1,
+            hunks: 2,
+            scroll: 4,
+            ..Workspace::default()
+        };
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Char('n')] {
+            view.key(code, 12);
+            assert_eq!((view.hunk, view.scroll), (1, 4));
+        }
+    }
 
     #[test]
     fn search_reveals_a_wrapped_match_and_respects_manual_scroll() {

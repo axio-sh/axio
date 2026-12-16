@@ -106,7 +106,7 @@ impl Session {
                 "inspector" => Some(
                     self.details
                         .back()
-                        .map(|(title, _)| title.clone())
+                        .map(|row| row.title.clone())
                         .unwrap_or_else(|| "No recent calls".into()),
                 ),
                 "review" => Some("Recent file edits".into()),
@@ -167,7 +167,7 @@ impl Session {
             let start = picked.saturating_sub(room - 1);
             let count = self.details.len();
             for row in start..count.min(start + room) {
-                let (title, _) = &self.details[count - 1 - row];
+                let title = &self.details[count - 1 - row].title;
                 let style = if row == picked { CHOSEN } else { Style::PLAIN };
                 above.push(vec![(format!("  {title}"), style)]);
             }
