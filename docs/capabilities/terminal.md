@@ -1162,7 +1162,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** Unit test; PTY script (interaction scenario 16).
 - **Stage.** 07 · **Status.** Partially implemented. In the workspace,
   / filters up to 100 recent prompts and their 48 KiB reply previews,
-  including after resume. Left and Right navigate results. Full-log
+  including after resume. Left and Right navigate results. Each turn
+  opens at its first match, with inverse video across wrapped rows.
+  See `search_reveals_a_wrapped_match_and_respects_manual_scroll` and
+  `search_highlights_whole_graphemes_after_expanding_lowercase`. Full-log
   search and folded tool output remain open. See
   `workspace_searches_resumed_answers_and_leaves_the_draft_alone`
   and `replies_drop_old_and_abandoned_turns`. · **Docs.** [Surfaces](../interaction.md#surfaces)

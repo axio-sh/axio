@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Find matching text in the workspace with automatic scrolling and highlights across wrapped rows. ([#145](https://github.com/umbral-au/axio/pull/145))
+
 - Jump between submitted prompts with your terminal’s OSC 133 navigation shortcuts. ([#142](https://github.com/umbral-au/axio/pull/142))
 
 - Scroll the workspace, inspector and full diff with the mouse wheel. ([#140](https://github.com/umbral-au/axio/pull/140))
