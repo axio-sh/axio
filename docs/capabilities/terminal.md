@@ -568,7 +568,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   hosted benchmark.
 - **Stage.** 05 · **Status.** Partially implemented: the `axio-term` editor
   edits multiline drafts by grapheme cluster, word and line, wraps words
-  at the window width and shows the placeholder. Of statement 1, Enter,
+  at the window width and shows the placeholder. `/composer` selects
+  bare, rules, box or band for this session. See
+  `decorated_composer_keeps_the_draft_and_cursor_inside_the_frame`,
+  `framing_a_paste_preserves_the_payload_across_resizes` and the PTY test
+  `composer_styles_are_local_and_preserve_sent_text`. Of statement 1, Enter,
   Alt+Enter, the new line keys, Up and Down between lines and Ctrl+D
   work; history, pickers, Ctrl+O, Ctrl+T and the external editor do not
   exist yet. Statement 2 holds for pickers, prompts and interrupts in the

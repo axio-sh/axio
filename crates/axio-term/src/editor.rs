@@ -1001,3 +1001,72 @@ fn expands_to(snapshot: &Snapshot, text: &str) -> bool {
     }
     rest == &snapshot.text[at..]
 }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Composer {
+    #[default]
+    Bare,
+    Rules,
+    Box,
+    Band,
+}
+
+impl Editor {
+    /// Reserve chrome before wrapping so vertical motion uses the same width
+    /// as the visible draft. In short windows the draft takes priority.
+    pub fn composer(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        mode: Composer,
+        appearance: crate::Appearance,
+    ) -> View {
+        if mode == Composer::Bare || cols < 8 || (rows < 3 && mode != Composer::Band) {
+            return self.view(cols, rows);
+        }
+        let boxed = mode == Composer::Box;
+        let band = mode == Composer::Band;
+        let inner = cols - if boxed { 4 } else { 0 };
+        let mut view = self.view(inner, if band { rows } else { rows - 2 });
+        let accent = appearance.accent();
+        for row in &mut view.rows {
+            let mut left = inner;
+            for (text, style) in row.iter_mut() {
+                let (prefix, _) = crate::split_at_width(text, left);
+                left -= width(prefix);
+                text.truncate(prefix.len());
+                if band {
+                    *style = if appearance.theme == crate::Theme::Native {
+                        style.reverse()
+                    } else {
+                        appearance.composer()
+                    };
+                }
+            }
+            if boxed {
+                row.insert(0, ("│ ".into(), accent));
+                row.push((format!("{} │", " ".repeat(left)), accent));
+            } else {
+                let fill = if band { row[0].1 } else { Style::PLAIN };
+                row.push((" ".repeat(left), fill));
+            }
+        }
+        if boxed {
+            view.cursor.column += 2;
+        }
+        if !band {
+            let edge = |a: char, b: char| {
+                let line = if boxed {
+                    format!("{a}{}{b}", "─".repeat(cols - 2))
+                } else {
+                    "─".repeat(cols)
+                };
+                vec![(line, accent)]
+            };
+            view.rows.insert(0, edge('╭', '╮'));
+            view.rows.push(edge('╰', '╯'));
+            view.cursor.row += 1;
+        }
+        view
+    }
+}

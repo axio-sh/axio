@@ -716,3 +716,18 @@ fn an_explicit_model_switch_does_not_unlock_the_plan_catalogue() {
     assert!(server.finish().is_empty());
     assert!(!workspace.data().join("credentials/chatgpt.lock").exists());
 }
+
+#[test]
+fn composer_styles_are_local_and_preserve_sent_text() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/composer box\r", "╭──");
+    session.type_until(b"/composer invalid\r", "Use /composer");
+    session.shows("› /composer invalid");
+    session.type_until(b"\x03/composer rules\r", "Composer set to rules");
+    session.type_until(b"Hello\r", "Hello from the script.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Hello"]);
+}

@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Choose a prompt frame with `/composer bare`, `rules`, `box` or `band`. ([#117](https://github.com/umbral-au/axio/pull/117))
 - [Sign in with ChatGPT](README.md#sign-in-with-chatgpt) and choose a
   `chatgpt:` model to use your plan. Manage accounts with `axio auth`.
   Axio recognises streamed replies with generic headers and reports

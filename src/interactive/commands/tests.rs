@@ -69,7 +69,13 @@ fn the_menu_filters_by_the_start_of_a_name_then_any_part() {
     assert_eq!(words("/RE"), Some(vec!["/reasoning", "/resume"]));
     assert_eq!(
         words("/m"),
-        Some(vec!["/model", "/compact", "/resume", "/permissions"])
+        Some(vec![
+            "/model",
+            "/compact",
+            "/resume",
+            "/permissions",
+            "/composer"
+        ])
     );
     assert_eq!(words("/help"), Some(vec!["/help"]));
     assert_eq!(words("/zz"), Some(vec![]));

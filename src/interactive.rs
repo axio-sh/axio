@@ -344,6 +344,8 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let mut session = Session {
         terminal,
         inline: Inline::new(size, caps),
+        composer: axio_term::Composer::default(),
+        appearance: axio_term::Appearance::default(),
         transcript,
         control: Control::new(),
         decoder: Decoder::new(),
@@ -681,6 +683,8 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 struct Session {
     terminal: Terminal,
     inline: Inline,
+    composer: axio_term::Composer,
+    appearance: axio_term::Appearance,
     transcript: Transcript,
     control: Control,
     decoder: Decoder,
@@ -1404,6 +1408,30 @@ impl Session {
             return;
         }
         match spec.name {
+            Name::Composer => {
+                use axio_term::Composer;
+                self.composer = match rest {
+                    "bare" => Composer::Bare,
+                    "rules" => Composer::Rules,
+                    "box" => Composer::Box,
+                    "band" => Composer::Band,
+                    "" => {
+                        self.transcript
+                            .notice(Notice::Info, "Choose /composer bare, rules, box or band.");
+                        return;
+                    }
+                    _ => {
+                        self.refuse(
+                            text,
+                            Notice::Failure,
+                            "Use /composer bare, rules, box or band.",
+                        );
+                        return;
+                    }
+                };
+                self.transcript
+                    .notice(Notice::Info, &format!("Composer set to {rest}."));
+            }
             Name::Help => self.show_help(),
             Name::Model | Name::Provider => {
                 self.model_command(rest, text, spec.name == Name::Provider)

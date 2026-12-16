@@ -365,3 +365,42 @@ fn a_saved_draft_comes_back_with_its_placeholders() {
     assert!(editor.text().starts_with("[Pasted text 1"));
     assert_eq!(editor.take(), "x\n".repeat(30));
 }
+
+#[test]
+fn decorated_composer_keeps_the_draft_and_cursor_inside_the_frame() {
+    use crate::{Appearance, Composer};
+    let mut editor = typed("first\n界e\u{301} text");
+    for cols in 8..=42 {
+        for rows in 1..=8 {
+            for mode in [
+                Composer::Bare,
+                Composer::Rules,
+                Composer::Box,
+                Composer::Band,
+            ] {
+                let view = editor.composer(cols, rows, mode, Appearance::default());
+                assert!(view.rows().len() <= rows);
+                assert!(view.cursor().row < view.rows().len());
+                assert!(view.cursor().column < cols);
+                assert_eq!(editor.text(), "first\n界e\u{301} text");
+            }
+        }
+    }
+}
+
+#[test]
+fn framing_a_paste_preserves_the_payload_across_resizes() {
+    use crate::{Appearance, Composer};
+    let mut editor = Editor::new();
+    let payload = "long 界 line\n".repeat(120);
+    editor.paste(&payload);
+    for cols in [8, 24, 100, 10] {
+        for mode in [Composer::Band, Composer::Box, Composer::Rules] {
+            let view = editor.composer(cols, 6, mode, Appearance::default());
+            for row in view.rows() {
+                assert_eq!(row.iter().map(|s| width(s.text)).sum::<usize>(), cols);
+            }
+        }
+    }
+    assert_eq!(editor.take(), payload);
+}

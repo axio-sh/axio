@@ -28,7 +28,10 @@ impl Session {
         let layout = size.footer(above.len(), status);
         let status = layout.show_status.then(|| self.status_row(cols));
         let editor_rows = layout.editor_rows;
-        let view = self.control.editor_mut().view(cols, editor_rows);
+        let view =
+            self.control
+                .editor_mut()
+                .composer(cols, editor_rows, self.composer, self.appearance);
         let mut footer: Vec<Vec<Span>> = above
             .iter()
             .map(|row| {
