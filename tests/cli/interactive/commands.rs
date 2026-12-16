@@ -1866,3 +1866,97 @@ fn project_shortcuts_cannot_change_the_draft_keys() {
     session.send(b"\x03\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn workspace_settings_follow_the_folder_and_reset_to_the_user_profile() {
+    let workspace = Workspace::new();
+    let other = Workspace::new();
+    let script = fixture("answer.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/appearance save studio\r", "Saved appearance studio");
+    let global = workspace.get("data/appearance.json");
+    session.type_until(b"/settings workspace\r", "Settings · this workspace");
+    session.type_until(b"\x1b[C", "inline");
+    session.type_until(b"\r", "Settings saved to this workspace");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("data/appearance.json"), global);
+    let saved = workspace.get("data/workspace-appearance.json");
+    assert!(!saved.contains(workspace.work().to_str().unwrap()));
+
+    let mut second = Session::launch(
+        &other,
+        Some(&script),
+        &[],
+        &[("AXIO_DIR", workspace.data().to_str().unwrap())],
+    );
+    second.type_until(b"/settings\r", "Settings · studio");
+    assert!(second.visible().contains("classic"));
+    second.send(b"\x1b");
+    second.until("cancelled picker", |s| !s.contains("Settings · studio"));
+    second.send(b"\x04");
+    assert!(second.exit().success());
+
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/settings\r", "Settings · this workspace");
+    assert!(session.visible().contains("inline"));
+    session.send(b"\x1b");
+    session.until("cancelled picker", |s| {
+        !s.contains("Settings · this workspace")
+    });
+    session.type_until(b"/settings reset-workspace\r", "Using global settings");
+    session.type_until(b"/settings\r", "Settings · studio");
+    assert!(session.visible().contains("classic"));
+    session.send(b"\x1b");
+    session.until("cancelled picker", |s| !s.contains("Settings · studio"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("data/appearance.json"), global);
+    assert_eq!(workspace.get("data/workspace-appearance.json"), "{}");
+}
+
+#[test]
+fn workspace_settings_cancel_and_stale_save_leave_the_winning_snapshot_intact() {
+    let workspace = Workspace::new();
+    let script = fixture("answer.json");
+    let mut stale = Session::start(&workspace, Some(&script));
+    stale.type_until(b"/settings workspace\r", "Settings · this workspace");
+    stale.type_until(b"\x1b[C", "inline");
+    stale.send(b"\x1b");
+    stale.until("cancelled picker", |s| {
+        !s.contains("Settings · this workspace")
+    });
+    assert!(!workspace.data().join("workspace-appearance.json").exists());
+    stale.type_until(b"/settings workspace\r", "Settings · this workspace");
+    assert!(stale.visible().contains("classic"));
+    let mut winner = Session::start(&workspace, Some(&script));
+    winner.type_until(b"/settings workspace\r", "Settings · this workspace");
+    winner.type_until(b"\x1b[C", "inline");
+    winner.type_until(b"\r", "Settings saved to this workspace");
+    winner.send(b"\x04");
+    assert!(winner.exit().success());
+    let saved = workspace.get("data/workspace-appearance.json");
+    stale.type_until(b"\r", "Could not save settings");
+    stale.send(b"\x04");
+    assert!(stale.exit().success());
+    assert_eq!(workspace.get("data/workspace-appearance.json"), saved);
+    assert!(!workspace.data().join("appearance.json").exists());
+}
+
+#[test]
+fn damaged_workspace_settings_are_reported_and_preserved() {
+    let workspace = Workspace::new();
+    for broken in ["not json", r#"{"invalid":{}}"#] {
+        workspace.put("data/workspace-appearance.json", broken);
+        let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+        session.shows("Could not load workspace settings");
+        session.type_until(b"/settings workspace\r", "Could not open settings");
+        session.type_until(
+            b"/settings reset-workspace\r",
+            "Could not reset workspace settings",
+        );
+        session.send(b"\x04");
+        assert!(session.exit().success());
+        assert_eq!(workspace.get("data/workspace-appearance.json"), broken);
+    }
+}

@@ -215,7 +215,7 @@ pub(super) const COMMANDS: [Spec; 28] = [
     Spec {
         name: Name::Settings,
         word: "/settings",
-        args: "",
+        args: "[SCOPE]",
         summary: "Edit and save terminal preferences",
         busy: Some("Wait for the turn to end before changing settings."),
     },

@@ -2347,6 +2347,14 @@ removing layers from the top reveals each one below. Objects merge key
 by key, and rule lists combine, each rule keeping the layer and file it
 came from.
 
+**Terminal preferences.** Named designs live in the user's
+`appearance.json`. A snapshot in the user's `workspace-appearance.json`
+takes precedence for the exact canonical launch folder. The key is a
+SHA-256 digest of the path's encoded bytes. Both files use the same
+lock, size limit and atomic replacement. Saves compare the previous
+file contents under the lock to detect another session's edits.
+Projects cannot supply either file.
+
 **Editing defaults.** `axio config set --user NAME VALUE` and
 `axio config unset --user NAME` edit `model`, `reasoning` and
 `turn.max_steps`. The command checks the provider name and any custom
