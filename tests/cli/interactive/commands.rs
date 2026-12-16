@@ -731,3 +731,16 @@ fn composer_styles_are_local_and_preserve_sent_text() {
     assert!(session.exit().success());
     assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Hello"]);
 }
+
+#[test]
+fn copy_uses_only_finished_replies_from_this_session() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/copy\r", "No completed reply");
+    session.type_until(b"Hello\r", "Hello from the script.");
+    session.idle();
+    session.type_until(b"/copy 1\r", "No such code block");
+    session.type_until(b"/copy\r", "Clipboard request sent");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

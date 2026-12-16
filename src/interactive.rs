@@ -78,6 +78,7 @@ use crate::settings::{Loaded, Standing};
 use crate::{context, report, stdio};
 
 mod commands;
+mod copy;
 mod history;
 mod layout;
 mod mentions;
@@ -356,6 +357,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         running: Arc::default(),
         turn: None,
         text: None,
+        answer: copy::Answer::default(),
         reply: Vec::new(),
         rows: HashMap::new(),
         details: VecDeque::new(),
@@ -701,6 +703,7 @@ struct Session {
     /// The text blocks of the reply in progress, which a reply that
     /// breaks off abandons.
     reply: Vec<BlockId>,
+    answer: copy::Answer,
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, LiveRow>,
     /// Finished activity rows and their details, oldest first.
@@ -1408,6 +1411,15 @@ impl Session {
             return;
         }
         match spec.name {
+            Name::Copy => {
+                match self.answer.copy(rest, &mut io::stdout().lock()) {
+                    Ok(()) => self.transcript.notice(
+                        Notice::Info,
+                        "Clipboard request sent. Your terminal decides whether to allow it.",
+                    ),
+                    Err(why) => self.transcript.notice(Notice::Failure, why),
+                };
+            }
             Name::Composer => {
                 use axio_term::Composer;
                 self.composer = match rest {
@@ -1547,6 +1559,7 @@ impl Session {
             self.pending_prompt = Some(text);
         }
         self.turn_started = Instant::now();
+        self.answer = copy::Answer::default();
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
     }
@@ -2108,6 +2121,7 @@ impl Session {
         self.usage_details = None;
         self.prompts.clear();
         self.details.clear();
+        self.answer = copy::Answer::default();
         self.approved = Arc::default();
         self.transcript.notice(Notice::Info, &said);
     }
@@ -2450,6 +2464,7 @@ impl Session {
             cost: spent.cost(),
         };
         self.details.clear();
+        self.answer = copy::Answer::default();
         self.prompts = prompt_texts(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -2595,10 +2610,15 @@ impl Session {
                         *self.text.insert(id)
                     }
                 };
+                self.answer.append(&delta);
                 self.transcript.append(id, &delta);
             }
-            Update::Step => self.reply.clear(),
+            Update::Step => {
+                self.answer = copy::Answer::default();
+                self.reply.clear();
+            }
             Update::Discarded => {
+                self.answer = copy::Answer::default();
                 self.text = None;
                 // Lines already in scrollback stay, so a notice says they
                 // are not part of the answer; the rest is dropped.
@@ -2699,6 +2719,7 @@ impl Session {
                 match result {
                     Ok(index) => {
                         self.status.context = None;
+                        self.answer = copy::Answer::default();
                         let text = sessions::restore_branch(
                             &mut self.prompts,
                             index,
@@ -2905,6 +2926,9 @@ impl Session {
     /// Ends the turn's rows and shows what its replies used and cost, and
     /// how it stopped.
     fn ended(&mut self, outcome: Result<(), Stop>, failure: Option<String>, usage: Option<String>) {
+        if outcome.is_err() || failure.is_some() {
+            self.answer = copy::Answer::default();
+        }
         if let Some(text) = self.pending_prompt.take() {
             self.prompts.push(text);
         }

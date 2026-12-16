@@ -37,6 +37,7 @@ pub use control::{Command, Control, Work};
 pub use editor::{Composer, Draft, Editor, View};
 pub use inline::{Cursor, Drawn, Inline, Size};
 pub use input::{Decoder, ESCAPE_TIMEOUT, Event, Key, KeyCode, Modifiers, PASTE_TIMEOUT, Reply};
+pub use markdown::code_block;
 pub use sanitize::{Sanitizer, is_bidi_control, sanitize};
 pub use style::{Capabilities, Colour, Colours, Style};
 pub use terminal::Terminal;

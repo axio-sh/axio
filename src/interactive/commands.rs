@@ -10,6 +10,7 @@ mod tests;
 /// A command the session runs itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Name {
+    Copy,
     Help,
     Model,
     Provider,
@@ -44,7 +45,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 17] = [
+pub(super) const COMMANDS: [Spec; 18] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -165,6 +166,13 @@ pub(super) const COMMANDS: [Spec; 17] = [
         args: "[STYLE]",
         summary: "Choose bare, rules, box or band for this session",
         busy: None,
+    },
+    Spec {
+        name: Name::Copy,
+        word: "/copy",
+        args: "[N]",
+        summary: "Copy the last reply or fenced block N",
+        busy: Some("Wait for the reply to finish before copying."),
     },
 ];
 

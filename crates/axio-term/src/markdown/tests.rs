@@ -208,7 +208,16 @@ fn code_blocks_are_shown_as_written_and_never_rewrapped_in_scrollback() {
     let live = rows(source, Fit::Live(12));
     assert!(live.iter().all(|row| width(row) <= 12), "{live:#?}");
     let items = render(source);
-    assert_eq!(items[1], Item::Code(vec![piece(long, theme::CODE)]));
+    let Item::Code(parts) = &items[1] else {
+        panic!()
+    };
+    assert_eq!(parts.iter().map(|p| p.0.as_str()).collect::<String>(), long);
+    assert_eq!(
+        parts[0],
+        piece("fn", Style::PLAIN.fg(crate::Colour::Magenta).bold())
+    );
+    assert_eq!(parts[1], piece(" main() { ", theme::CODE));
+    assert_eq!(parts[2].0, "let");
     // Code under a list item loses the item's indent, and only that.
     assert_eq!(
         rows(
@@ -333,4 +342,17 @@ fn every_layout_fits_its_width() {
             }
         }
     }
+}
+
+#[test]
+fn highlighted_code_is_lossless_for_copy_including_unicode() {
+    let line = "let café = \"fn\"; // example";
+    let source = format!("\x60\x60\x60rs\n{line}\n\x60\x60\x60");
+    let items = render(&source);
+    let Item::Code(parts) = &items[1] else {
+        panic!()
+    };
+    assert!(parts.len() >= 4);
+    assert_eq!(parts.iter().map(|p| p.0.as_str()).collect::<String>(), line);
+    assert_eq!(rows(&source, Fit::Scrollback(8))[1], line);
 }
