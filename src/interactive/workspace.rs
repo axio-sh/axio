@@ -1,7 +1,9 @@
-//! An explicit, read-only view of the current session. No disk or provider reads.
+//! Read-only views. Only an explicit inspector search reads recorded history.
+use super::session_search::{Request, Results};
 use super::{Picker, Session};
 use axio_term::{KeyCode, Size, sanitize, split_at_width, width};
 use std::io::{self, Write};
+use std::sync::{Arc, Weak};
 
 const MODES: [&str; 4] = ["workspace", "inspector", "review", "command-centre"];
 
@@ -62,6 +64,9 @@ pub(super) struct Workspace {
     expanded: bool,
     elapsed: Option<u64>,
     filter: Option<String>,
+    token: Option<Arc<()>>,
+    results: Option<Box<Results>>,
+    occurrence: usize,
     editing: bool,
     reveal: bool,
     highlights: Vec<Vec<std::ops::Range<usize>>>,
@@ -72,7 +77,7 @@ pub(super) struct Workspace {
 impl Workspace {
     pub(super) fn search_event(&mut self, event: &axio_term::Event) -> bool {
         use axio_term::{Event, Key, Modifiers};
-        if self.mode != 0 {
+        if self.mode > 1 {
             return false;
         }
         let Event::Key(key) = event else {
@@ -108,12 +113,42 @@ impl Workspace {
                 _ => return false,
             }
         }
+        self.token = None;
+        self.results = None;
         self.selected = 0;
         self.reveal = true;
         self.scroll = 0;
         self.follow = false;
         self.invalidate();
         true
+    }
+
+    pub(super) fn request(&mut self) -> Option<Request> {
+        if self.mode != 1 || self.editing || self.token.is_some() {
+            return None;
+        }
+        let query = self.filter.clone()?;
+        if query.is_empty() {
+            self.filter = None;
+            return None;
+        }
+        let token = self.token.insert(Arc::new(()));
+        Some(Request {
+            token: Arc::downgrade(token),
+            query,
+        })
+    }
+
+    pub(super) fn found(&mut self, token: Weak<()>, result: Results) {
+        if self
+            .token
+            .as_ref()
+            .is_some_and(|t| token.ptr_eq(&Arc::downgrade(t)))
+        {
+            self.results = Some(Box::new(result));
+            self.reveal = true;
+            self.invalidate();
+        }
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -136,7 +171,18 @@ impl Workspace {
             _ => {}
         }
         match code {
-            KeyCode::Enter if self.mode == 1 => {
+            KeyCode::Char('n' | 'p') | KeyCode::Left | KeyCode::Right
+                if self.mode == 1 && self.filter.is_some() =>
+            {
+                let count = self.results.as_ref().map_or(0, |r| r.count);
+                if count > 0 {
+                    let back = matches!(code, KeyCode::Left | KeyCode::Char('p'));
+                    self.selected = (self.selected + if back { count - 1 } else { 1 }) % count;
+                    self.reveal = true;
+                    self.invalidate();
+                }
+            }
+            KeyCode::Enter if self.mode == 1 && self.filter.is_none() => {
                 self.expanded = !self.expanded;
                 self.scroll = 0;
                 self.invalidate();
@@ -157,6 +203,8 @@ impl Workspace {
                 self.hunk = 0;
                 self.expanded = false;
                 self.filter = None;
+                self.results = None;
+                self.token = None;
                 self.editing = false;
                 self.mode = (self.mode + 1) % MODES.len();
                 self.selected = 0;
@@ -194,7 +242,8 @@ impl Workspace {
     fn rows(&mut self, size: Size, body: &str, side: &[String]) -> Vec<String> {
         let cols = usize::from(size.cols).min(512);
         let height = usize::from(size.rows).min(256);
-        let wide = cols >= 72;
+        let searching = self.mode == 1 && self.filter.is_some();
+        let wide = cols >= 72 && !searching;
         let left = if wide {
             cols - cols * self.split / 100 - 3
         } else {
@@ -203,7 +252,17 @@ impl Workspace {
         let room = height.saturating_sub(2);
         let mut lines = Vec::new();
         let mut offset = 0;
-        let hits = if side.is_empty() {
+        let hits = if searching {
+            if self.count == 0 {
+                Vec::new()
+            } else {
+                axio_term::match_ranges(body, self.filter.as_deref().unwrap_or(""))
+                    .into_iter()
+                    .nth(self.occurrence)
+                    .into_iter()
+                    .collect()
+            }
+        } else if side.is_empty() {
             Vec::new()
         } else {
             axio_term::match_ranges(body, self.filter.as_deref().unwrap_or(""))
@@ -370,6 +429,23 @@ impl Session {
                     .into();
                 }
             }
+            1 if view.filter.is_some() => {
+                view.count = view.results.as_ref().map_or(0, |r| r.count);
+                if let Some((_, text, occurrence)) = view
+                    .results
+                    .as_ref()
+                    .and_then(|r| r.selected(view.selected))
+                {
+                    view.occurrence = occurrence;
+                    body.push_str(text);
+                } else if view.editing {
+                    body.push_str("Find prompts, replies, calls and results · Enter search");
+                } else if let Some(result) = &view.results {
+                    body.push_str(result.note.unwrap_or("No recorded matches."));
+                } else {
+                    body.push_str("Searching recorded session…");
+                }
+            }
             1 => {
                 for row in self.rows.values() {
                     let title = super::wording::running_for(&row.title, row.started.elapsed());
@@ -457,8 +533,10 @@ impl Session {
                 }
             }
         }
-        view.count = side.len();
-        view.selected = view.selected.min(side.len().saturating_sub(1));
+        if view.mode != 1 || view.filter.is_none() {
+            view.count = side.len();
+            view.selected = view.selected.min(side.len().saturating_sub(1));
+        }
         let body = sanitize(&body).replace('\t', "    ");
         if !live {
             view.follow = false;
@@ -496,12 +574,32 @@ impl Session {
         }
         if view.mode == 1
             && rows.len() > 1
+            && let Some(query) = &view.filter
+        {
+            rows[0] = if let Some((kind, _, _)) = view
+                .results
+                .as_ref()
+                .and_then(|r| r.selected(view.selected))
+            {
+                format!(
+                    "Session · {}/{} · {kind} · n p match · Esc clear",
+                    view.selected + 1,
+                    view.count
+                )
+            } else {
+                "Session · Esc clear".into()
+            };
+            *rows.last_mut().unwrap() = format!("/ {query}");
+        } else if view.mode == 1
+            && rows.len() > 1
             && view.selected >= self.rows.len() + usize::from(self.searching.is_some())
             && view.count > 0
         {
             let action = if view.expanded { "collapse" } else { "expand" };
             *rows.last_mut().unwrap() =
-                format!("Enter {action} · ← → call · ↑ ↓ scroll · Esc close · Tab view");
+                format!("Enter {action} · / session search · ← → call · ↑ ↓ scroll · Esc close");
+        } else if view.mode == 1 && !live && rows.len() > 1 {
+            *rows.last_mut().unwrap() = "/ session search · F3 or Esc close · Tab view".into();
         }
         if view.mode == 0 && rows.len() > 1 {
             if let Some(query) = &view.filter {
@@ -527,6 +625,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_search_ignores_a_late_result() {
+        use axio_term::{Event, Key};
+        let mut view = Workspace {
+            mode: 1,
+            ..Workspace::default()
+        };
+        for c in "/x".chars() {
+            assert!(view.search_event(&Event::Key(Key::char(c))));
+        }
+        assert!(view.search_event(&Event::Key(Key::plain(KeyCode::Enter))));
+        let old = view.request().unwrap();
+        assert!(view.search_event(&Event::Key(Key::plain(KeyCode::Escape))));
+        assert_eq!(old.token.strong_count(), 0);
+        view.found(old.token, Results::default());
+        assert!(view.results.is_none());
+    }
 
     #[test]
     fn review_stays_on_the_current_hunk_at_file_and_hunk_boundaries() {

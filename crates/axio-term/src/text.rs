@@ -78,7 +78,7 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
             break;
         };
         if start < end {
-            if let Some(previous) = ranges.last_mut().filter(|r| r.end == at) {
+            if let Some(previous) = ranges.last_mut().filter(|r| start < offset && r.end == at) {
                 previous.end += cluster.len();
             } else {
                 ranges.push(at..at + cluster.len());
@@ -580,6 +580,11 @@ mod tests {
         assert_eq!(row.text(), "ab…");
         assert_eq!(row.width(), 3);
         assert_eq!(truncate(&plain("abc"), 0, &mut Pool::default()).width(), 0);
+    }
+
+    #[test]
+    fn adjacent_search_results_are_individually_navigable() {
+        assert_eq!(match_ranges("aAa", "a"), [0..1, 1..2, 2..3]);
     }
 
     #[test]

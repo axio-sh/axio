@@ -65,6 +65,13 @@ The inspector tab shows running calls and recent output. Left and Right
 choose a call. Enter toggles a completed result between its preview
 and its recorded detail. Reading results never repeats a call.
 
+When idle, press `/` in the inspector, type a phrase and press Enter
+to search the active branch from its first prompt. This includes
+replies, call descriptions and recorded tool results, even those folded
+or removed from model context by compaction. It skips reasoning and
+external output files. Press `n` or Right for the next occurrence and
+`p` or Left for the previous one. Esc clears the search.
+
 The review tab groups applied edits from the last 32 calls by path,
 newest first. Left and Right select a file. Press `n` for the next
 older hunk and `p` to return to a newer one. Each file change contributes

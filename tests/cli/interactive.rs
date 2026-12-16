@@ -1670,6 +1670,10 @@ fn a_scripted_summary_replaces_the_older_items_with_its_ledger() {
     session.idle();
     session.type_until(b"/compact\r", "Compacted 2 items");
     session.idle();
+    session.type_until(b"\x1bOR\t", "AXIO / inspector");
+    session.type_until(b"/filler line\r", "Session · 1/100");
+    session.type_until(b"p", "Session · 100/100");
+    session.type_until(b"q", "Ask Axio");
     session.type_until(b"And now?\r", "Still one.");
     session.send(b"\x04");
     assert!(session.exit().success());

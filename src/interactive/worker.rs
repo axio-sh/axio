@@ -76,10 +76,14 @@ pub(super) enum Job {
         turn: Turn,
     },
     /// Compact the conversation, with the user's note on what to keep.
-    Compact { note: String, turn: Turn },
+    Compact {
+        note: String,
+        turn: Turn,
+    },
     /// Go back to just before the prompt at this position of the active
     /// branch. The next prompt starts a branch there.
     Branch(usize),
+    Search(super::session_search::Request),
     /// Reason at this level, or the model's own with `None`, from the next
     /// request on.
     Reasoning(Option<Level>),
@@ -376,6 +380,15 @@ impl Worker {
                     let (outcome, failure) = self.compact(&note, turn);
                     let details = crate::usage::details(None, &self.spent, None);
                     (outcome, failure, None, Some(details))
+                }
+                Job::Search(request) => {
+                    request.run(
+                        &self.store,
+                        self.session.id(),
+                        self.session.head(),
+                        &self.tools.out,
+                    );
+                    continue;
                 }
                 Job::Branch(index) => {
                     let result = self
