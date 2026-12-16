@@ -937,7 +937,9 @@ fn task_progress_updates_in_place_and_follows_the_resumed_branch() {
     let script = workspace.0.join("tasks.json");
     let mut session = Session::launch(&workspace, Some(&script), &[], &[]);
     session.type_until(b"Plan\r", "Started.");
-    session.idle();
+    session.until("the idle task footer", |screen| {
+        screen.contains("Tasks 0/2 · Read notes") && !screen.contains("Esc stops")
+    });
     assert!(
         session.visible().contains("Tasks 0/2 · Read notes"),
         "{}",
@@ -946,11 +948,15 @@ fn task_progress_updates_in_place_and_follows_the_resumed_branch() {
     session.type_until(b"\x14", "[ ] Check dates");
     session.type_until(b"\x14", "Tasks 0/2 · Read notes");
     session.type_until(b"Advance\r", "Progressed.");
-    session.idle();
+    session.until("the idle task footer", |screen| {
+        screen.contains("Tasks 1/2 · Check dates") && !screen.contains("Esc stops")
+    });
     assert!(session.visible().contains("Tasks 1/2 · Check dates"));
     assert!(!session.visible().contains("Tasks 0/2"));
     session.type_until(b"Invalid\r", "Rejected.");
-    session.idle();
+    session.until("the idle task footer", |screen| {
+        screen.contains("Tasks 1/2 · Check dates") && !screen.contains("Esc stops")
+    });
     assert!(session.visible().contains("Tasks 1/2 · Check dates"));
     session.send(b"\x04");
     assert!(session.exit().success());
