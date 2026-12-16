@@ -159,7 +159,13 @@ recall it. If another session saved first, restart before saving.
 
 ### Inspect a session
 
-Press F3 between turns or enter `/inspect`. Tab cycles through the
+Press F3 or enter `/inspect` while Axio works or between turns.
+Scroll up to pause following a reply and press End to follow it again.
+Esc returns to the draft while work continues. Ctrl+C also stops the turn.
+Axio returns inline for approvals, when a turn ends or when 256 KiB of
+output is waiting for scrollback.
+
+Tab cycles through the
 workspace, inspector, review and command centre. Choose the initial view
 with `/layout workspace`, `/layout inspector`, `/layout review` or
 `/layout command-centre`. The conversation stays in normal scrollback.

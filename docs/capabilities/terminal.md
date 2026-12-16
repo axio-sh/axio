@@ -1093,8 +1093,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `activity_details_do_not_follow_the_user_into_a_new_session`).
   Statement 3 holds for those rows, not
   for compactions, resumed history or model requests. The full-screen
-  viewer opens with F3 or `/inspect` between turns. It shows the
-  latest reply, prompt history and bounded activity details. Paging
+  viewer opens with F3 or `/inspect`, including during a turn. It shows
+  the pending prompt, streaming reply, prompt history and bounded activity
+  details. It returns inline for approval, completion or failure and when
+  256 KiB of transcript text awaits rendering. See
+  `inspect_follows_the_current_reply_and_returns_to_the_draft`,
+  `inspect_yields_to_an_inline_review_and_preserves_the_draft` and
+  `inspect_during_a_turn_can_close_or_stop_without_queuing_a_command`. Paging
   older answers from disk remains open. PTYs verify restoration and
   read-only review in `workspace_opens_a_separate_view_and_returns_to_a_live_draft`
   and `review_inspects_the_applied_patch_without_changing_files`. Evidence: `tests/cli/interactive.rs`

@@ -1078,3 +1078,79 @@ fn narrow_command_menu_preserves_descriptions_and_enter_actions() {
     assert!(session.exit().success());
     assert!(logs(&workspace).is_empty());
 }
+
+#[test]
+fn inspect_follows_the_current_reply_and_returns_to_the_draft() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "live.json",
+        r#"{"replies":[[
+        {"text":"Opening line\n"},{"pause_ms":900},
+        {"text":"Latest line\n"},{"pause_ms":900},{"text":"All done."}
+    ]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("live.json")));
+    session.type_until(b"Current task\r", "Opening line");
+    session.type_until(b"next draft\x1bOR", "AXIO / workspace");
+    assert!(session.visible().contains("Current task"));
+    assert!(session.visible().contains("Opening line"));
+    session.shows("Latest line");
+    assert_eq!(session.model.mode(1049), Some(true));
+    // The final text can be visible in the inspector before the end event.
+    session.until("completed reply back inline", |s| {
+        s.contains("All done.") && s.contains("› next draft")
+    });
+    session.idle();
+    assert_eq!(session.model.mode(1049), Some(false));
+    assert!(session.visible().contains("› next draft"));
+    assert_eq!(session.contents().matches("Latest line").count(), 1);
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Current task"]);
+}
+
+#[test]
+fn inspect_yields_to_an_inline_review_and_preserves_the_draft() {
+    let workspace = Workspace::new();
+    let script = super::edit_script(&workspace);
+    let mut plan: Value = serde_json::from_str(&workspace.get("edit.json")).unwrap();
+    plan["replies"][1]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"pause_ms":1000}));
+    workspace.put("edit.json", &plan.to_string());
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Edit\r", "Read notes.txt");
+    session.type_until(b"keep draft\x1bOR", "AXIO / workspace");
+    session.type_until(b"\t", "AXIO / inspector");
+    assert!(session.visible().contains("Read notes.txt"));
+    session.shows(super::PROPOSAL);
+    assert_eq!(session.model.mode(1049), Some(false));
+    assert!(session.visible().contains("› keep draft"));
+    std::thread::sleep(super::AFTER_GUARD);
+    session.type_until(b"n", "Done.");
+    session.idle();
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn inspect_during_a_turn_can_close_or_stop_without_queuing_a_command() {
+    let workspace = Workspace::new();
+    workspace.put("wait.json", r#"{"replies":[[{"pause_ms":20000}]]}"#);
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("wait.json")));
+    session.type_until(b"Wait\r", "Waiting for reply");
+    session.type_until(b"/inspect\r", "AXIO / workspace");
+    session.type_until(b"q", "Ask Axio");
+    assert_eq!(session.model.mode(1049), Some(false));
+    session.shows("Waiting for reply");
+    session.type_until(b"draft\x1bOR", "AXIO / workspace");
+    session.type_until(b"\x03", "Stopped.");
+    session.idle();
+    assert!(session.visible().contains("› draft"));
+    assert_eq!(session.model.mode(1049), Some(false));
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
+}

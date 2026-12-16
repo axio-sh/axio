@@ -228,7 +228,7 @@ pub(super) const COMMANDS: [Spec; 25] = [
         word: "/inspect",
         args: "",
         summary: "Inspect the session in a full-screen view",
-        busy: Some("Wait for the turn to end before opening the full-screen view."),
+        busy: None,
     },
 ];
 

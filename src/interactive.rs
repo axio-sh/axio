@@ -929,7 +929,6 @@ impl Session {
             for event in events.drain(..) {
                 if let Event::Key(key) = &event
                     && *key == axio_term::Key::plain(KeyCode::F(3))
-                    && self.control.work() == Work::Idle
                     && self.pending_change.is_none()
                     && self.picker.is_none()
                     && self.approval.is_none()
@@ -2698,6 +2697,25 @@ impl Session {
     }
 
     fn update(&mut self, update: Update) {
+        if let Some(Picker::Workspace(view)) = &mut self.picker {
+            match &update {
+                Update::Ended { .. }
+                | Update::Refused { .. }
+                | Update::Closed { .. }
+                | Update::Approval(_)
+                | Update::Failure(_) => self.close_workspace(),
+                Update::Text(_)
+                | Update::Step
+                | Update::Discarded
+                | Update::Started { .. }
+                | Update::Finished { .. }
+                | Update::Compacting(_)
+                | Update::Compacted { .. }
+                | Update::TextEnd
+                | Update::Retrying(_) => view.invalidate(),
+                _ => {}
+            }
+        }
         if !matches!(
             &update,
             Update::Step
@@ -3117,10 +3135,7 @@ impl Session {
     /// session, and leaves the transcript in scrollback.
     fn close(&mut self) -> io::Result<()> {
         self.closing = true;
-        if matches!(self.picker, Some(Picker::Workspace(_))) {
-            self.picker = None;
-            self.control.close();
-        }
+        self.close_workspace();
         let close_view = self.terminal.close_view();
         if let Some(cancel) = &self.index_cancel {
             cancel.cancel();
