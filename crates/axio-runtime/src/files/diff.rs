@@ -9,7 +9,7 @@ use super::text::strip_ending;
 
 const CONTEXT: usize = 3;
 /// The most changed lines shown before the rest are counted instead.
-const SHOWN: usize = 80;
+pub(super) const SHOWN: usize = 80;
 
 pub struct Diff {
     pub added: usize,
@@ -21,6 +21,10 @@ pub struct Diff {
 
 /// Lines keep their endings, so a changed ending counts as a change.
 pub fn diff(path: &str, before: &str, after: &str) -> Diff {
+    render(path, before, after, SHOWN)
+}
+
+pub(super) fn render(path: &str, before: &str, after: &str, limit: usize) -> Diff {
     let old: Vec<&str> = before.split_inclusive('\n').collect();
     let new: Vec<&str> = after.split_inclusive('\n').collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -73,7 +77,7 @@ pub fn diff(path: &str, before: &str, after: &str) -> Diff {
         .chain(new[prefix..new_end].iter().map(|new| ('+', *new)));
     let mut hidden = 0;
     for (shown, (mark, changed)) in changed.enumerate() {
-        if shown < SHOWN {
+        if shown < limit {
             line(&mut text, mark, changed);
         } else {
             hidden += 1;

@@ -255,13 +255,18 @@ impl Session {
         self.control.open_picker();
     }
 
-    pub(super) fn workspace_rows(&mut self) -> io::Result<()> {
+    pub(super) fn prepare_view(&mut self) -> io::Result<()> {
         if !self.terminal.in_view() {
             self.inline.leave();
             let mut out = io::stdout().lock();
             while !self.inline.flush(&mut out)? {}
             out.flush()?;
         }
+        Ok(())
+    }
+
+    pub(super) fn workspace_rows(&mut self) -> io::Result<()> {
+        self.prepare_view()?;
         let Some(Picker::Workspace(view)) = &mut self.picker else {
             return Ok(());
         };

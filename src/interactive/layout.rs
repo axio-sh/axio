@@ -15,6 +15,9 @@ const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hi
 impl Session {
     /// Lays out the footer, then draws.
     pub(super) fn draw(&mut self) -> io::Result<()> {
+        if self.approval.as_ref().is_some_and(|p| p.diff.is_some()) {
+            return self.show_diff();
+        }
         if matches!(self.picker, Some(Picker::Workspace(_))) {
             // The alternate screen cannot commit lines to normal scrollback.
             // Return inline before a long turn accumulates too much output.
@@ -347,7 +350,11 @@ impl Session {
         } else {
             hint
         };
-        above.push(vec![(hint.into(), DIM)]);
+        if pending.has_diff() && !self.control.prompt_opening(Instant::now()) {
+            above.push(vec![(format!("d full diff · {hint}"), DIM)]);
+        } else {
+            above.push(vec![(hint.into(), DIM)]);
+        }
     }
 
     /// Returns whether the workspace line has space below the editor.

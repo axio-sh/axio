@@ -316,10 +316,14 @@ would still wait for the next turn.
 ## Review and permission
 
 **Diffs.** An edit is a unified diff with the path, `+N −M` counts, line
-numbers, three lines of context and word-level highlights. Lines keep
-their `+` and `-` signs. Whitespace changes are visible, and binary or
-very large files show size and hash. One line states the model's reason.
-A diff taller than half the window shows its first hunk; `d` opens it all.
+numbers and three lines of context. Lines keep their `+` and `-` signs
+without colour. Press `d` at the approval to read the complete proposed
+change, including lines omitted from the preview. Scroll with ↑/↓,
+Page Up/Down or Home/End. Esc, `q` or `d` returns to the prompt without
+answering. Only the inline prompt accepts an approval.
+
+**Planned.** Word-level highlights, explicit whitespace markers, a
+one-line reason and size and hash for binary or oversized files.
 
 **Approval binds to the exact action.** An edit shows its diff. A
 command shows the full command line, working directory, environment

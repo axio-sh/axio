@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Press `d` before approving an edit to read the complete proposed diff, including changes beyond the preview. ([#138](https://github.com/umbral-au/axio/pull/138))
+
 - Follow running calls and press Enter to expand or collapse completed results in the inspector. ([#137](https://github.com/umbral-au/axio/pull/137))
 
 - Search recent prompts and replies with `/` in the full-screen workspace, including after resume. ([#136](https://github.com/umbral-au/axio/pull/136))

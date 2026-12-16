@@ -645,6 +645,25 @@ impl Files {
     /// `None` when `name` is not one of them. The file can change before
     /// the call runs; compare [`Preview::before`] with a fresh preview.
     pub fn preview(&self, name: &str, arguments: &str) -> Option<Result<Preview, Failure>> {
+        self.preview_inner(name, arguments, false)
+            .map(|result| result.map(|(preview, _)| preview))
+    }
+
+    /// Include the complete hunk from the same snapshot when the preview elides lines.
+    pub fn review_preview(
+        &self,
+        name: &str,
+        arguments: &str,
+    ) -> Option<Result<(Preview, Option<String>), Failure>> {
+        self.preview_inner(name, arguments, true)
+    }
+
+    fn preview_inner(
+        &self,
+        name: &str,
+        arguments: &str,
+        review: bool,
+    ) -> Option<Result<(Preview, Option<String>), Failure>> {
         if ![EDIT, WRITE].contains(&name) {
             return None;
         }
@@ -654,12 +673,27 @@ impl Files {
                 EDIT => self.plan_edit(path, &arguments)?,
                 _ => self.plan_write(path, arguments.text("content")?)?,
             };
-            Ok(Preview {
-                added: plan.diff.added,
-                removed: plan.diff.removed,
-                diff: plan.diff.text,
-                before: plan.target.current.map(|current| current.digest),
-            })
+            let full = if review && plan.diff.added + plan.diff.removed > diff::SHOWN {
+                let (before, after) = match &plan.target.current {
+                    Some(current) => (
+                        decode(path, &current.bytes)?.1,
+                        decode(path, &plan.bytes)?.1,
+                    ),
+                    None => ("", arguments.text("content")?),
+                };
+                Some(diff::render(path, before, after, usize::MAX).text)
+            } else {
+                None
+            };
+            Ok((
+                Preview {
+                    added: plan.diff.added,
+                    removed: plan.diff.removed,
+                    diff: plan.diff.text,
+                    before: plan.target.current.map(|current| current.digest),
+                },
+                full,
+            ))
         }))
     }
 }

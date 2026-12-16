@@ -205,6 +205,7 @@ pub(super) struct Retrying {
 
 /// A call that needs the user's approval.
 pub(super) struct Approval {
+    pub(super) full_diff: Option<String>,
     pub(super) title: String,
     pub(super) rows: Vec<(String, Shade)>,
     /// The exact rules that would let the call run without asking, which
@@ -452,7 +453,7 @@ impl Worker {
             }
             if verdict.decision == Decision::Ask {
                 let call = Call::new("mention", files::READ, &arguments);
-                match self.tools.ask(&turn.stop_token(), &call, None, None) {
+                match self.tools.ask(&turn.stop_token(), &call, None, None, None) {
                     Ok(Answer::Yes) => {}
                     Ok(Answer::No) => {
                         return Err(AttachError::Failed(format!(
@@ -1028,9 +1029,16 @@ impl Tools {
                 continue;
             }
             // A change is worked out first, to show it and to fail early.
-            let preview = match self.files.preview(&call.name, &call.arguments) {
-                None => None,
-                Some(Ok(preview)) => Some(preview),
+            let planned = if verdict.decision == Decision::Ask {
+                self.files.review_preview(&call.name, &call.arguments)
+            } else {
+                self.files
+                    .preview(&call.name, &call.arguments)
+                    .map(|r| r.map(|p| (p, None)))
+            };
+            let (preview, full_diff) = match planned {
+                None => (None, None),
+                Some(Ok((preview, full))) => (Some(preview), full),
                 Some(Err(failure)) => {
                     let failure = failure.to_string();
                     let details = wording::details(&call, &failure, None);
@@ -1041,7 +1049,13 @@ impl Tools {
             };
             if verdict.decision == Decision::Ask {
                 let session = ask::exact_rules(&rules, &self.files, &call.name, &call.arguments);
-                match self.ask(&batch.stop_token(), &call, preview.as_ref(), session)? {
+                match self.ask(
+                    &batch.stop_token(),
+                    &call,
+                    preview.as_ref(),
+                    session,
+                    full_diff,
+                )? {
                     Answer::Yes => {}
                     Answer::No => {
                         let title = format!("Declined: {}", wording::action(&call));
@@ -1115,6 +1129,7 @@ impl Tools {
         call: &Call,
         preview: Option<&Preview>,
         session: Option<Vec<Rule>>,
+        full_diff: Option<String>,
     ) -> Result<Answer, Stop> {
         let (reply, answers) = mpsc::channel();
         let wake = reply.clone();
@@ -1147,6 +1162,11 @@ impl Tools {
             }
         }
         let approval = Approval {
+            full_diff: full_diff.or_else(|| {
+                preview
+                    .filter(|p| !p.diff.is_empty())
+                    .map(|p| p.diff.clone())
+            }),
             title: wording::proposal(call, preview),
             rows,
             session,
