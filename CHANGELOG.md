@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Choose reduced motion to hide live timers and retry countdowns while keeping wait reasons and stop keys visible. ([#200](https://github.com/umbral-au/axio/pull/200))
 - Follow light and dark terminal changes and drop hard-to-read accents without losing the draft. ([#198](https://github.com/umbral-au/axio/pull/198))
 - Switch between compact, comfortable and detailed layouts while keeping theme and status preferences. ([#196](https://github.com/umbral-au/axio/pull/196))
 - Choose footer fields with `/status fields` and see the approval policy during reviews. ([#194](https://github.com/umbral-au/axio/pull/194))

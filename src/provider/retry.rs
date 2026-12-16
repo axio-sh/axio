@@ -11,8 +11,8 @@ use axio_runtime::provider::{Reason, Retry};
 /// early · discarding the partial reply · retrying in 2 s (attempt 2 of
 /// 4)` for a reply that broke off. `left` is the wait still to come,
 /// shown in whole seconds rounded up so it reads `now` only once it is
-/// over. `status` adds the failed attempt's error status.
-pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) -> String {
+/// over. Omit it to hide the countdown. `status` adds the failed attempt's error status.
+pub(crate) fn retrying(name: &str, retry: &Retry, left: Option<Duration>, status: bool) -> String {
     let cause = match retry.reason {
         Reason::RateLimit => format!("Rate limited by {name}"),
         Reason::Overloaded => format!("{name} is overloaded"),
@@ -34,9 +34,10 @@ pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) 
         Some(code) if status && code >= 400 => format!(" (status {code})"),
         _ => String::new(),
     };
-    let wait = match left.as_secs() + u64::from(left.subsec_nanos() > 0) {
-        0 => "retrying now".to_owned(),
-        seconds => format!("retrying in {seconds} s"),
+    let wait = match left.map(|d| d.as_secs() + u64::from(d.subsec_nanos() > 0)) {
+        None => "waiting to retry".to_owned(),
+        Some(0) => "retrying now".to_owned(),
+        Some(seconds) => format!("retrying in {seconds} s"),
     };
     let (attempt, attempts) = (retry.attempt, retry.attempts);
     format!("{cause}{status}{discarded} · {wait} (attempt {attempt} of {attempts})")
@@ -65,7 +66,11 @@ mod tests {
     #[test]
     fn a_wait_names_its_cause_and_counts_down_in_whole_seconds() {
         let limited = retry(Reason::RateLimit, Some(429));
-        let line = |left, status| retrying("openai", &limited, left, status);
+        assert_eq!(
+            retrying("openai", &limited, None, false),
+            "Rate limited by openai · waiting to retry (attempt 2 of 4)"
+        );
+        let line = |left, status| retrying("openai", &limited, Some(left), status);
         assert_eq!(
             line(Duration::from_secs(8), true),
             "Rate limited by openai (status 429) · retrying in 8 s (attempt 2 of 4)"
@@ -87,7 +92,7 @@ mod tests {
             retrying(
                 "anthropic",
                 &retry(Reason::Overloaded, Some(200)),
-                Duration::ZERO,
+                Some(Duration::ZERO),
                 true
             ),
             "anthropic is overloaded · retrying now (attempt 2 of 4)"
@@ -96,7 +101,7 @@ mod tests {
             retrying(
                 "openai",
                 &retry(Reason::Server, Some(502)),
-                Duration::from_secs(4),
+                Some(Duration::from_secs(4)),
                 true
             ),
             "openai had a server error (status 502) · retrying in 4 s (attempt 2 of 4)"
@@ -105,7 +110,7 @@ mod tests {
             retrying(
                 "local",
                 &retry(Reason::Network, None),
-                Duration::from_secs(2),
+                Some(Duration::from_secs(2)),
                 true
             ),
             "Connection to local failed · retrying in 2 s (attempt 2 of 4)"
@@ -118,7 +123,8 @@ mod tests {
             broken: true,
             ..retry(reason, Some(200))
         };
-        let line = |reason, name| retrying(name, &broken(reason), Duration::from_secs(2), true);
+        let line =
+            |reason, name| retrying(name, &broken(reason), Some(Duration::from_secs(2)), true);
         assert_eq!(
             line(Reason::Truncated, "opencode-go"),
             "The reply from opencode-go ended early · discarding the partial reply · \

@@ -27,7 +27,9 @@ impl Session {
             self.close_workspace();
         }
         self.terminal.close_view()?;
-        self.count_seconds();
+        if self.design.live_timers() {
+            self.count_seconds();
+        }
         let size = self.inline.size();
         let cols = usize::from(size.cols);
         let half = self.half();
@@ -127,11 +129,11 @@ impl Session {
     fn panel_rows(&mut self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
         if let Some(Picker::Jobs(view)) = &mut self.picker {
             let room = half.saturating_sub(usize::from(!self.control.editor().is_empty()));
-            above.extend(view.rows(&self.monitor, room));
+            above.extend(view.rows(&self.monitor, room, self.design.live_timers()));
             return None;
         }
         if let Some((title, start)) = &self.searching {
-            above.push(vec![(wording::running_for(title, start.elapsed()), DIM)]);
+            above.push(vec![(self.design.running(title, *start), DIM)]);
         }
         if self.picker.is_none()
             && self.approval.is_none()
@@ -195,7 +197,11 @@ impl Session {
             }
             let room = half.saturating_sub(above.len() + 3).min(7);
             let summaries = self.design.reasoning == "summary";
-            let thought = if summaries { self.fold.heading() } else { None };
+            let thought = if summaries {
+                self.fold.heading(self.design.live_timers())
+            } else {
+                None
+            };
             let activity =
                 self.expanded && (self.design.layout != "detailed" || self.fold.calls > 0);
             if room > 0 && (activity || thought.is_some()) {
@@ -375,7 +381,10 @@ impl Session {
                 Work::Responding => {
                     let row = match &self.retrying {
                         Some(Retrying { name, retry, until }) => {
-                            let left = until.saturating_duration_since(Instant::now());
+                            let left = self
+                                .design
+                                .live_timers()
+                                .then(|| until.saturating_duration_since(Instant::now()));
                             let line = crate::provider::retrying(name, retry, left, false);
                             format!("{line} · Esc stops")
                         }
@@ -387,17 +396,21 @@ impl Session {
                             } else {
                                 "Waiting for reply"
                             };
-                            let secs = self.turn_started.elapsed().as_secs();
-                            let mark = if self.design.motion == "pulse" {
-                                if secs.is_multiple_of(2) {
-                                    "● "
-                                } else {
-                                    "○ "
-                                }
+                            if !self.design.live_timers() {
+                                format!("{stage} · Esc stops")
                             } else {
-                                ""
-                            };
-                            format!("{mark}{stage} · {secs} s · Esc stops")
+                                let secs = self.turn_started.elapsed().as_secs();
+                                let mark = if self.design.motion == "pulse" {
+                                    if secs.is_multiple_of(2) {
+                                        "● "
+                                    } else {
+                                        "○ "
+                                    }
+                                } else {
+                                    ""
+                                };
+                                format!("{mark}{stage} · {secs} s · Esc stops")
+                            }
                         }
                     };
                     above.push(vec![(row, DIM)]);

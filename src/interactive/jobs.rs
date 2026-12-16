@@ -57,7 +57,12 @@ impl View {
         }
     }
 
-    pub fn rows(&mut self, monitor: &Monitor, room: usize) -> Vec<Vec<(String, Style)>> {
+    pub fn rows(
+        &mut self,
+        monitor: &Monitor,
+        room: usize,
+        live_timers: bool,
+    ) -> Vec<Vec<(String, Style)>> {
         let jobs = monitor.jobs();
         let index = self.focus(&jobs);
         let Some(job) = jobs.get(index) else {
@@ -84,7 +89,11 @@ impl View {
             rows.push(vec![(
                 format!(
                     "{marker} {} · {}",
-                    sanitize(&item.status),
+                    if item.running && !live_timers {
+                        format!("{} running", sanitize(&item.handle))
+                    } else {
+                        sanitize(&item.status)
+                    },
                     sanitize(&item.label)
                 ),
                 style,
