@@ -863,11 +863,16 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   The Stage 07 task's first live run passed on 15 December 2026 UTC at
   `42b5a02`. It read the subscription's usage before and after, stopped
   Axio during its tests, continued the session and judged the result.
-  The edit task's first live run is still to come. The past-fixes
-  task's first live run, on 16 December 2026 UTC at `84cae71`, passed 2
-  of 4 fixes: `terminal-controls` and `killed-commands`. The other two
-  stopped at their token allowances after more than 100 tool calls each
-  without changing a file.
+  Ten more first-usable runs at `5604b87` all passed, so 11 of 11 have
+  passed. The edit task's first live run is still to come. The
+  past-fixes task's first live run, on 16 December 2026 UTC at
+  `84cae71`, passed 2 of 4 fixes; the other two stopped at their token
+  allowances without changing a file. After #104 to #110, every fix
+  passed that day on `deepseek-v4.1-flash`, `claude-haiku-5-5` and
+  `gpt-6-luna`, the last runs at `2818ee4`. `launcher-name` on OpenCode
+  Go passed with its allowance raised to 3.5 million tokens; every other
+  pass was within its fix's own allowance. The
+  [roadmap](../roadmap.md#07--first-usable) lists each run.
   `--verify-tasks` held for all four of its fixes on macOS on
   16 December 2026, and again that day once each fix's changed command
   tests were added to its test files.

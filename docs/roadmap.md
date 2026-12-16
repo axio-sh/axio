@@ -4,9 +4,11 @@
 
 The [alpha candidate](alpha.md) can be built from source. The
 [publication checklist](alpha.md#before-publication) covers what remains
-before a public prerelease. Stage 07 has scripted coverage and one
-passing [live run](#07--first-usable). Its
-[acceptance](#07--first-usable) needs the evidence
+before a public prerelease. Stage 07 has scripted coverage, 11 of 11
+passing [first-usable live runs](#07--first-usable) and every past fix
+passing live on three models. Its
+[acceptance](#07--first-usable) now needs only the release rehearsal on
+the candidate commit that
 [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
 sets out.
 
@@ -257,22 +259,44 @@ they start.
     `shelf/dates.py` changed. One run shows that the task can be done
     from start to finish, not how reliably, and the invented project is
     not a real repository.
-  - **Past fixes, harness in place, live result pending.**
+  - **Live run, repeated.** Ten more runs at `5604b87` on 16 December
+    2026 UTC all passed, so 11 of 11 have passed. Their medians were
+    31,183 input and 893 output tokens, 13.5 tool calls and 7 replies,
+    with 19,817 to 41,090 input tokens, 9 to 16 tool calls and 5 to 9
+    replies. OpenCode Go's usage stayed at 0% of its rolling and weekly
+    windows.
+  - **Past fixes, passing on three models.**
     [`just live --task past-fixes`](../CONTRIBUTING.md#live-checks)
-    gives Axio four bugs fixed on `main`, on the same model
+    gives Axio four bugs fixed on `main`
     ([decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
     Each runs in a project exported at the fix's parent, with no Git
     history and with the fix's tests added, and the check judges it by
-    those regression tests in its own run. Offline tests drive it with a
-    scripted loopback provider and an invented stand-in project. On
-    16 December 2026, `--verify-tasks` showed on macOS that each fix's
-    regression tests fail at its parent and pass at the fix. It has not
-    run against the provider yet.
-  - **Acceptance, pending.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+    those regression tests in its own run. On 16 December 2026 UTC every
+    fix passed on each of three models:
+
+    | Fix | `deepseek-v4.1-flash` (OpenCode Go) | `claude-haiku-5-5` | `gpt-6-luna` |
+    | --- | --- | --- | --- |
+    | `terminal-controls` (#60) | `84cae71`, 1.28M tokens | `910bb97`, US$0.022 | `2818ee4`, US$0.011 |
+    | `killed-commands` (#47) | `84cae71`, 0.45M tokens | `910bb97`, US$0.022 | `2818ee4`, US$0.041 |
+    | `launcher-name` (#86) | `ad10511`, 2.39M tokens | `2818ee4`, US$0.35 | `2818ee4`, US$0.041 |
+    | `resume-read-state` (#45) | `2818ee4`, 2.19M tokens | `2818ee4`, US$0.30 | `2818ee4`, US$0.032 |
+
+    The first runs passed two of four. The two broad fixes stalled
+    without an edit, and the kept transcripts showed why: compaction
+    kept too little of a long turn (#105), OpenCode Go never received
+    the model's reasoning back (#106), two tasks contradicted their
+    reports or could not add a file (#104), a turn stopped at 50
+    requests (#109) and a reply that broke off ended the turn (#110).
+    `launcher-name` on OpenCode Go passed with its allowance raised from
+    2.0 to 3.5 million tokens and used 2.39 million. Every other pass
+    was within the fix's own allowance. The paid runs cost US$1.14 of
+    the month's US$10 cap.
+  - **Acceptance, pending the rehearsal.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
     replaced the two weeks of maintainer use with evidence gathered now:
     repeated first-usable live runs with their pass rate, a live check
     on real bugs from Axio's own history and the release rehearsal on
-    the candidate commit. Defects found later are filed as issues that
+    the candidate commit. The first two are recorded above; the
+    rehearsal remains. Defects found later are filed as issues that
     name the commit `axio --version` shows.
 
 ### 08 · Providers and context
@@ -335,8 +359,8 @@ scenario as a fixture, and retired the temporary `demo` command.
   [`just live`](../CONTRIBUTING.md#live-checks) estimates, limits and
   records what each run spends, and `just live --task first-usable` runs
   the Stage 07 task on OpenCode Go within its token bound and the
-  subscription's usage. Its first run passed on 15 December 2026 UTC
-  ([Stage 07](#07--first-usable)).
+  subscription's usage. Its first run passed on 15 December 2026 UTC,
+  and 11 of 11 runs have passed ([Stage 07](#07--first-usable)).
 - **Acceptance.** Stage 07's acceptance needs the evidence
   [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
   sets out.
