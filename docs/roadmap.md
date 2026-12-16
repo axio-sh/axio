@@ -14,9 +14,9 @@ commit.
 | Work | Implemented | Still open |
 | --- | --- | --- |
 | [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, file refresh on open, strict automation | Changes while the file picker stays open and attachment compaction |
-| [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and streaming latency coverage |
+| [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and hosted streaming measurements |
 | [47](#47--from-first-launch-to-a-second-day) | Guided setup, user defaults, active-branch history, prompt recovery and stop controls | Project settings writes, repository history and steering |
-| [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Measure streaming input and process wakeups, investigate slow starts |
+| [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Collect streaming results, measure process wakeups, investigate slow starts |
 | [49–50](#4950--distribution-and-extension) | Unsigned archives and synthetic side-by-side recovery | Clean installations, upgrades, rollback, signing and extended workflows |
 
 The stages below describe the longer plan. Their proposed features
@@ -495,8 +495,8 @@ compacting older attachment bodies remain open.
 
 The [first terminal changes](https://github.com/axio-sh/axio/pull/82)
 cover menu layout, model focus, cursor restoration, prose width and
-session commands. The complete replay matrix and streaming input latency
-measurements remain open.
+session commands. The complete replay matrix and hosted streaming input
+latency results remain open.
 
 Keep normal scrollback, copyable code and readable diffs. Maintain the
 composer and workspace indicator through menus when space permits.
@@ -541,9 +541,11 @@ plain output and the machine interface predictable.
 
 ### 48 · Measure the experience
 
-The manual rehearsal can measure first frame and idle echo on Linux
-and macOS. Static editors skip unchanged layout and menu searches.
-Terminal layout now lives separately from event handling. The [hosted rehearsal](performance.md#ledger)
+The manual rehearsal can measure first frame and key echo both idle
+and streaming on Linux and macOS. Collect streaming results on the
+next hosted rehearsal. Static editors skip unchanged layout and menu
+searches. Terminal layout now lives separately from event handling. The
+[hosted rehearsal](performance.md#ledger)
 met the idle echo target on both Unix hosts. Repeat the macOS first
 frame measurement with the phase breakdown to investigate its high p95.
 Process-wide idle wakeups still need verification.

@@ -1,5 +1,5 @@
 """Time a prebuilt axio in a pseudo-terminal: launch to the editable prompt
-and idle key press to echo. Offline and opt-in; it never builds.
+and key press to echo while idle and streaming. Offline and opt-in.
 
 Each launch gets a new private home, data folder and working folder, a
 minimal environment with no keys and the scripted provider, so no settings,
@@ -7,13 +7,14 @@ credentials, secret store or network are read. Every wait is bounded, and
 a failed session is stopped before its temporary folder is removed.
 """
 import argparse
+from contextlib import contextmanager
 import errno
+import json
 import math
 import os
 from pathlib import Path
 import re
 import select
-import shutil
 import signal
 import struct
 import subprocess
@@ -31,11 +32,12 @@ PLATFORMS = ("linux", "darwin")
 ROWS, COLS = 30, 80
 # Starting targets from the performance guide, in milliseconds. They guide
 # work; they are not gates.
-TARGETS = dict(first_frame=20, echo=8)
+TARGETS = dict(first_frame=20, echo=8, streaming_echo=16)
 PHASES = ("spawn", "setup_wait", "remaining_frame")
 QUIET = 0.1
 # A printable character absent from the fresh scripted editor and status row.
 PROBE = b"^"
+PULSE = re.compile(r"Pulse([0-9]{5})\.")
 
 ESCAPES = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.|[\x00-\x1f\x7f]")
 DEVICE_ATTRIBUTES = re.compile(rb"\x1b\[0?c")
@@ -70,7 +72,7 @@ class Terminal:
     """One session on a new pseudo-terminal, read and answered as a
     terminal without the kitty keyboard protocol would."""
 
-    def __init__(self, binary, home, timeout):
+    def __init__(self, binary, home, timeout, streaming=False):
         self.timeout = timeout
         self.data = b""
         self.answered = 0
@@ -78,6 +80,12 @@ class Terminal:
         work.mkdir(mode=0o700)
         (home / "tmp").mkdir(mode=0o700)
         env = environment(home)
+        if streaming:
+            script = home / "stream.json"
+            steps = [step for i in range(2000)
+                     for step in ({"text": f"Pulse{i:05d}.\n"}, {"pause_ms": 16})]
+            script.write_text(json.dumps({"replies": [steps]}), encoding="utf-8")
+            env["AXIO_DEV_SCRIPT"] = str(script)
         self.master, slave = os.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -148,23 +156,37 @@ class Terminal:
             raise TimeoutError("no editable prompt before the timeout")
         return ready - self.start
 
-    def echo(self):
-        self.quiet()
-        if PROBE.decode() in visible(self.data):
-            raise RuntimeError("echo probe appears in the idle frame")
+    def reset(self):
         self.data = b""
         self.answered = 0
+
+    def echo(self, streaming=False):
+        if not streaming:
+            self.quiet()
+        if PROBE.decode() in visible(self.data):
+            raise RuntimeError("echo probe already appears in the frame")
+        self.reset()
         sent = time.perf_counter()
         self.write(PROBE)
         shown = self.read(lambda data: PROBE.decode() in visible(data) and framed(data))
         if shown is None:
             raise TimeoutError("no echo before the timeout")
-        self.data = b""
-        self.answered = 0
+        self.reset()
         self.write(b"\x7f")
         if self.read(lambda data: "AskAxio" in visible(data) and framed(data)) is None:
             raise TimeoutError("Backspace did not restore the empty editor")
         return shown - sent
+
+    def progress(self, previous):
+        """Require a new numbered line. Redraws of old lines do not count."""
+        self.reset()
+
+        def latest(data):
+            return max(map(int, PULSE.findall(visible(data))), default=-1)
+
+        if self.read(lambda data: framed(data) and latest(data) > previous) is None:
+            raise TimeoutError("no progress in the scripted stream")
+        return latest(self.data)
 
     def finish(self):
         self.write(b"\x04")
@@ -203,32 +225,52 @@ class Terminal:
             os.close(self.master)
 
 
-def measure(binary, launches, keys, timeout):
-    """Seconds from spawn to the editable prompt, one per launch, and from
-    each key press to its echo, `keys` per launch."""
+@contextmanager
+def session(binary, timeout, streaming=False):
     binary = Path(binary).absolute()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError(f"not an executable file: {binary}")
     require_platform()
+    with tempfile.TemporaryDirectory(prefix="axio-latency-") as root:
+        terminal = Terminal(binary, Path(root).resolve(), timeout, streaming)
+        try:
+            yield terminal
+            terminal.finish()
+        finally:
+            terminal.close()
+
+
+def measure(binary, launches, keys, timeout):
+    """Seconds from spawn to the editable prompt, and from each idle key press to echo."""
     result = {name: [] for name in ("first_frame", "echo", *PHASES)}
     for _ in range(launches):
-        home = Path(tempfile.mkdtemp(prefix="axio-latency-")).resolve()
-        try:
-            terminal = Terminal(binary, home, timeout)
-            try:
-                result["first_frame"].append(terminal.first_frame())
-                result["spawn"].append(terminal.spawned - terminal.start)
-                result["setup_wait"].append(terminal.entered - terminal.spawned)
-                result["remaining_frame"].append(result["first_frame"][-1] -
-                                                 (terminal.entered - terminal.start))
-                for _ in range(keys):
-                    result["echo"].append(terminal.echo())
-                terminal.finish()
-            finally:
-                terminal.close()
-        finally:
-            shutil.rmtree(home)
+        with session(binary, timeout) as terminal:
+            result["first_frame"].append(terminal.first_frame())
+            result["spawn"].append(terminal.spawned - terminal.start)
+            result["setup_wait"].append(terminal.entered - terminal.spawned)
+            result["remaining_frame"].append(result["first_frame"][-1] -
+                                             (terminal.entered - terminal.start))
+            for _ in range(keys):
+                result["echo"].append(terminal.echo())
     return result
+
+
+def measure_streaming(binary, launches, keys, timeout):
+    """Separate launches keep the larger fixture out of startup samples."""
+    samples = []
+    for _ in range(launches):
+        with session(binary, timeout, streaming=True) as terminal:
+            terminal.first_frame()
+            terminal.write(b"Count\r")
+            pulse = terminal.progress(-1)
+            for _ in range(keys):
+                samples.append(terminal.echo(streaming=True))
+                pulse = terminal.progress(pulse)
+            terminal.reset()
+            terminal.write(b"\x03")
+            if terminal.read(lambda data: "Stopped." in visible(data) and framed(data)) is None:
+                raise TimeoutError("the streaming turn did not stop")
+    return samples
 
 
 def summary(values):
@@ -266,6 +308,7 @@ def main():
         parser.error("--timeout must be above 0 and at most 30")
     require_platform()
     result = measure(args.binary, args.launches, args.keys, args.timeout)
+    result["streaming_echo"] = measure_streaming(args.binary, args.launches, args.keys, args.timeout)
     for name, values in result.items():
         print(name, " ".join(f"{k}={v}" for k, v in summary(values).items()), "ms")
     print("first_frame_p95", p95_launch(result))
