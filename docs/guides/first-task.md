@@ -165,6 +165,31 @@ replaces the named design in `appearance.json` in the user configuration
 directory and selects it at the next launch. Use `/layout studio` to
 recall it. If another session saved first, restart before saving.
 
+### Custom colours
+
+Try `/theme custom #ffddaa #112233` for warm text on a dark surface.
+Enter applies the preview and Esc leaves your theme alone. To keep
+several pairs, create `themes.json` beside your user `appearance.json`.
+
+```json
+{
+  "dawn": { "accent": "#123456", "surface": "#ffffff" },
+  "night": { "accent": "#ffddaa", "surface": "#112233" }
+}
+```
+
+Run `/theme import` to browse, or `/theme import night` to start on
+night. Each import reads the file again. Use up to 64 names of 1–32
+ASCII letters, digits, hyphens or underscores. Each entry needs exactly
+two six-digit hex colours with at least 4.5:1 contrast. If any entry
+is invalid the catalogue stays closed. Project files are ignored.
+
+The accent always carries its background. In 256-colour terminals
+Axio uses the nearest cube colours and switches the text to black
+or white if necessary. Basic terminals use their own palette and
+`NO_COLOR` still applies. Save with `/settings` to keep a copy even if
+the original file changes. Reopen `/theme import` to take later edits.
+
 ### Inspect a session
 
 Press F3 or enter `/inspect` while Axio works or between turns.

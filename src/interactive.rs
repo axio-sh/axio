@@ -93,6 +93,7 @@ mod permissions;
 mod session_search;
 pub(crate) mod sessions;
 mod status;
+mod themes;
 mod undo;
 pub(crate) mod wording;
 mod worker;
@@ -278,6 +279,7 @@ impl Pending {
 enum Picker {
     Workspace(workspace::Workspace),
     Appearance(appearance::Preview),
+    Themes(themes::Themes),
     Palette(palette::Palette),
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
@@ -2730,6 +2732,24 @@ impl Session {
                     self.picker = None;
                 } else {
                     view.key(key.code, usize::from(self.inline.size().rows));
+                }
+                return;
+            }
+            Some(Picker::Themes(themes)) => {
+                if key.code == KeyCode::Enter {
+                    let (name, pair) = themes.selected();
+                    self.design.theme = "custom";
+                    self.design.custom = Some(pair);
+                    self.transcript
+                        .presentation(self.design.appearance(), self.design.spacing == "compact");
+                    self.transcript.notice(
+                        Notice::Info,
+                        &format!("Theme set to {name}. Use /settings to save it."),
+                    );
+                    self.control.close();
+                    self.picker = None;
+                } else {
+                    themes.navigate(key.code);
                 }
                 return;
             }

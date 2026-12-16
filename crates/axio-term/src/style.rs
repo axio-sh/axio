@@ -86,7 +86,7 @@ impl Style {
     pub(crate) fn tint(self, theme: Theme, surface: bool) -> Style {
         Self {
             theme,
-            surface: surface && theme != Theme::Native,
+            surface: matches!(theme, Theme::Custom(_)) || (surface && theme != Theme::Native),
             ..self
         }
     }

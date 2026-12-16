@@ -240,6 +240,8 @@ impl Session {
         let mut focus_cursor = None;
         if let Some(change) = self.pending_change {
             above.push(vec![(format!("{change} · wait to send"), DIM)]);
+        } else if let Some(Picker::Themes(themes)) = &self.picker {
+            above.extend(themes.rows(space));
         } else if let Some(Picker::Appearance(preview)) = &self.picker {
             above.extend(preview.rows(
                 self.design,

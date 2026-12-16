@@ -23,6 +23,6 @@
 /settings           Edit and save terminal preferences
 /appearance [SAVE]  Preview or save a design
 /layout [NAME]      List or apply a layout
-/theme [NAME]       List or change theme
+/theme [NAME]       List, import or preview colours
 /keybindings [KEY]  Set appearance shortcut
 /inspect            Inspect the session in a full-screen view

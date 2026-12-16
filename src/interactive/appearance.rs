@@ -37,6 +37,7 @@ const FIELDS: &[(&str, &[&str])] = &[
 pub(super) struct Design {
     pub layout: &'static str,
     pub theme: &'static str,
+    pub custom: Option<axio_term::Palette>,
     pub frame: &'static str,
     pub activity: &'static str,
     pub status: &'static str,
@@ -101,6 +102,7 @@ impl Design {
         };
         let [layout, theme, frame, activity, status, spacing, shortcut] = values;
         Some(Self {
+            custom: None,
             layout,
             theme,
             frame,
@@ -129,6 +131,7 @@ impl Design {
         ]: [&'static str; 10],
     ) -> Self {
         Self {
+            custom: None,
             layout,
             theme,
             frame,
@@ -165,26 +168,39 @@ impl Design {
         {
             return None;
         }
+        let mut custom = None;
         let mut values = [""; 10];
         for (i, (key, options)) in FIELDS.iter().enumerate() {
             if matches!(*key, "Motion" | "Reasoning" | "Notifications") && !obj.contains_key(*key) {
                 values[i] = options[0];
                 continue;
             }
+            if *key == "Theme" && obj.get(*key)?.is_object() {
+                custom = Some(super::themes::decode(obj.get(*key)?)?);
+                values[i] = "custom";
+                continue;
+            }
             let input = obj.get(*key)?.as_str()?;
             values[i] = *options.iter().find(|&&s| s == input)?;
         }
-        Some(Self::from_values(values))
+        Some(Self {
+            custom,
+            ..Self::from_values(values)
+        })
     }
 
     fn encode(self) -> Value {
-        Value::Object(
+        let mut snapshot = Value::Object(
             FIELDS
                 .iter()
                 .zip(self.values())
                 .map(|((k, _), v)| (k.to_string(), json!(v)))
                 .collect(),
-        )
+        );
+        if let Some(pair) = self.custom {
+            snapshot["Theme"] = super::themes::encode(pair);
+        }
+        snapshot
     }
 
     fn apply_layout(&mut self, preset: Self) {
@@ -198,6 +214,9 @@ impl Design {
     }
 
     pub fn appearance(self) -> Appearance {
+        if let Some(pair) = self.custom {
+            return Appearance::new(Theme::Custom(pair));
+        }
         Appearance::new(match self.theme {
             "lagoon" => Theme::Lagoon,
             "ember" => Theme::Ember,
@@ -388,18 +407,29 @@ impl Preview {
             return;
         }
         let options = FIELDS[self.row].1;
+        let custom = self.row == 1 && self.initial.custom.is_some();
+        let count = options.len() + usize::from(custom);
         let delta = match code {
-            KeyCode::Left => options.len() - 1,
+            KeyCode::Left => count - 1,
             KeyCode::Right | KeyCode::Tab => 1,
             _ => return,
         };
         let mut values = design.values();
-        let i = options.iter().position(|s| *s == values[self.row]).unwrap();
-        values[self.row] = options[(i + delta) % options.len()];
+        let i = options
+            .iter()
+            .position(|s| *s == values[self.row])
+            .unwrap_or(options.len());
+        values[self.row] = options
+            .get((i + delta) % count)
+            .copied()
+            .unwrap_or("custom");
         if self.row == 0 {
             design.apply_layout(Design::preset(values[0]).unwrap());
         } else {
-            *design = Design::from_values(values)
+            *design = Design::from_values(values);
+            if design.theme == "custom" {
+                design.custom = self.initial.custom;
+            }
         }
     }
 }
@@ -516,8 +546,24 @@ impl Session {
             }
             Name::Theme => {
                 if rest.is_empty() {
-                    format!("Themes: {}", THEMES.join(", "))
+                    format!(
+                        "Themes: {}. Use /theme import or /theme custom #ffeebb #112233.",
+                        THEMES.join(", ")
+                    )
+                } else if rest == "import"
+                    || rest.starts_with("import ")
+                    || rest.starts_with("custom ")
+                {
+                    match super::themes::Themes::open(self.start.places.config.as_deref(), rest) {
+                        Ok(themes) => {
+                            self.picker = Some(Picker::Themes(themes));
+                            self.control.open_picker();
+                        }
+                        Err(why) => self.refuse(text, Notice::Failure, why),
+                    }
+                    return;
                 } else if let Some(&theme) = THEMES.iter().find(|&&t| t == rest) {
+                    self.design.custom = None;
                     self.design.theme = theme;
                     format!("Theme set to {rest}.")
                 } else {
@@ -555,6 +601,32 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_colours_survive_other_edits_and_cycle_back() {
+        let mut initial = Design::preset("inline").unwrap();
+        initial.theme = "custom";
+        initial.custom = axio_term::Palette::new([255; 3], [0; 3]);
+        assert_eq!(Design::decode(&initial.encode()), Some(initial));
+        let mut preview = Preview {
+            initial,
+            row: 1,
+            target: None,
+        };
+        let mut design = initial;
+        preview.edit(&mut design, KeyCode::Right);
+        assert_eq!(design.theme, "native");
+        assert_eq!(design.custom, None);
+        preview.edit(&mut design, KeyCode::Left);
+        assert_eq!(design, initial);
+        preview.edit(&mut design, KeyCode::Down);
+        preview.edit(&mut design, KeyCode::Right);
+        assert_eq!(design.custom, initial.custom);
+        assert_ne!(design.frame, initial.frame);
+        let mut profile = design.encode();
+        profile["Theme"]["surface"] = json!("#ffffff");
+        assert!(Design::decode(&profile).is_none());
+    }
+
     #[test]
     fn settings_show_changed_values_and_position() {
         let initial = Design::preset("classic").unwrap();

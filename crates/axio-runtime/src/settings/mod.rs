@@ -44,7 +44,7 @@ mod save;
 mod tests;
 mod trust;
 
-pub use save::{appearance, save_appearance, save_model, save_user};
+pub use save::{appearance, save_appearance, save_model, save_user, themes};
 pub use trust::{Recorded, TRUST_FILE, Trust};
 
 /// Only the user's configuration folder supplies keyboard shortcuts.

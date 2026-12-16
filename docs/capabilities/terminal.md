@@ -64,7 +64,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-053 | Resume command reports to the terminal |  | 13 | Deferred |
 | TUI-054 | Notify when a turn ends or Axio waits |  | 07 | Implemented |
 | TUI-055 | Integrations for specific terminals and multiplexers |  | 13 | Deferred |
-| TUI-056 | Theme files and picker |  | 13 | Planned |
+| TUI-056 | Theme files and picker |  | 13 | Partially implemented |
 | TUI-057 | Colours follow the terminal palette | ✓ | 05 | Planned |
 | TUI-058 | Colour capability handling | ✓ | 05 | Partially implemented |
 | TUI-059 | Inline images in the transcript |  | 13 | Planned |
@@ -1588,7 +1588,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. A theme below 4.5:1 text contrast against the real background is
      reported and not applied.
 - **Verification.** Unit test; replay.
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Extensions](../target-architecture.md#extensions)
+- **Stage.** 13 · **Status.** Partially implemented. `/theme import`
+  reads the user catalogue on demand. Custom accents paint a paired
+  surface with a 4.5:1 floor on true colour and the standard indexed
+  cube. Basic terminals fall back to native colours. Terminal palette
+  queries and installed bundles remain open. Evidence includes
+  `theme_import_previews_user_colours_and_saves_an_independent_copy`,
+  `custom_theme_rejects_low_contrast_and_cancel_keeps_the_current_theme`
+  and `custom_colours_require_contrast_and_survive_quantisation`.
+  · **Docs.** [Custom colours](../guides/first-task.md#custom-colours)
 
 ## TUI-057 · Colours follow the terminal palette
 

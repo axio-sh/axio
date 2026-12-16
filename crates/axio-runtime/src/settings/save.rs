@@ -172,6 +172,11 @@ fn sweep(config: &Path) {
     }
 }
 
+/// Read the user theme catalogue with the settings size and file checks.
+pub fn themes(config: &Path) -> io::Result<serde_json::Map<String, Value>> {
+    read(&config.join("themes.json"))
+}
+
 /// Read only user-owned appearance profiles. Projects never supply them.
 pub fn appearance(config: &Path) -> io::Result<serde_json::Map<String, Value>> {
     read(&config.join("appearance.json"))

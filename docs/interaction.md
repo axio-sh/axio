@@ -230,6 +230,12 @@ The command and file menus keep the divider, prompt and workspace row
 when space permits. At home the workspace reads `~`. Starting there or
 at the filesystem root explains the scope of file reads.
 
+`/theme custom #ffeebb #112233` previews an accent and its background.
+`/theme import` opens the user theme list. Up and Down select a swatch,
+Enter applies it for this session and Esc cancels. Save the pair with
+`/settings` or `/appearance save NAME`. See
+[custom colours](guides/first-task.md#custom-colours).
+
 `/settings` previews terminal preferences between turns. Enter saves
 the full design to the startup profile named in the heading, initially
 `default`. Esc or a failed save restores the previous design. Choose
