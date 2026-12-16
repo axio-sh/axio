@@ -1762,17 +1762,22 @@ impl Session {
             return;
         };
         let picked = self.menu.picked.min(specs.len() - 1);
+        if let Some(next) = palette::navigate(picked, specs.len(), code) {
+            self.menu.picked = next;
+            return;
+        }
         let spec = specs[picked];
         match code {
-            KeyCode::Up => self.menu.picked = picked.saturating_sub(1),
-            KeyCode::Down => self.menu.picked = (picked + 1).min(specs.len() - 1),
             KeyCode::Escape => self.menu.hidden = true,
             KeyCode::Tab => {
                 let completed = match spec.args {
                     "" => spec.word.to_owned(),
                     _ => format!("{} ", spec.word),
                 };
-                self.control.editor_mut().set_text(&completed);
+                let editor = self.control.editor_mut();
+                if editor.text() != completed || editor.cursor() != completed.len() {
+                    editor.set_text(&completed);
+                }
             }
             KeyCode::Enter => {
                 let typed = self.control.editor_mut().take();

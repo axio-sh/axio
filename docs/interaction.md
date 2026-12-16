@@ -131,6 +131,7 @@ line-editing keys, a kill ring and undo (Ctrl+_).
 | Ctrl+G | Open providers while idle, keeping the draft |
 | Up, Down, Ctrl+R | Move between lines, then through history; search history |
 | `@` / `/` at the start | Pick a file / pick a command |
+| Page Up or Page Down in either menu | Move five choices at a time. Tab completes, and Ctrl+_ undoes completion. |
 | Ctrl+D | Exit when the draft is empty |
 | Ctrl+O | Open the detail view at the latest fold |
 | Ctrl+T | Show or hide reasoning summaries |

@@ -738,7 +738,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   type, completes with Tab and runs with Enter, and `/help`, and decides
   what a sent draft is. `/palette` searches names and descriptions and
   inserts a command for review. Tab also completes unique appearance
-  arguments. See `tab_completes_design_arguments_without_running_or_erasing_undo`. Short menus keep the selected command
+  arguments. Page Up and Page Down move five choices at a time.
+  Repeated Tab preserves undo. See
+  `page_completion_keeps_the_choice_visible_and_tab_undoable` and
+  `tab_completes_design_arguments_without_running_or_erasing_undo`. Short menus keep the selected command
   above the draft in preference to key hints. Narrow menus omit the
   argument column. See `short_windows_keep_the_choice_visible_above_the_draft`.
   Model, session, activity and branch
@@ -776,8 +779,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 08 · **Status.** Partially implemented. `@` opens a picker
   over an index built by the same walker as `find_files`, in this
   process, leaving out ignored paths and paths a `read_file` deny rule
-  covers. Changed files, by modification time, come first. Up and down
-  move, Tab completes and Enter inserts the path; Enter sends only when
+  covers. Changed files, by modification time, come first. Up and Down
+  move by one, Page Up and Page Down by five. See
+  `paging_preserves_the_file_range_and_repeated_tab_is_inert`.
+  Tab completes and Enter inserts the path; Enter sends only when
   the draft already names that path. Narrow hints lead with what Enter
   will do. See `narrow_command_menu_preserves_descriptions_and_enter_actions`.
   On send, `@path` or `@path:10-40`

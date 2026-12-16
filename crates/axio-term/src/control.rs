@@ -181,8 +181,8 @@ impl Control {
     }
 
     /// Says whether the host shows a menu beside the draft. While it does,
-    /// Up, Down, Tab, Enter and Esc are the menu's; every other key still
-    /// edits the draft.
+    /// Up, Down, Page Up, Page Down, Tab, Enter and Esc go to the menu.
+    /// Every other key still edits the draft.
     pub fn set_menu(&mut self, open: bool) {
         self.menu = open;
     }
@@ -258,6 +258,8 @@ impl Control {
         let menu_keys = [
             KeyCode::Up,
             KeyCode::Down,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
             KeyCode::Tab,
             KeyCode::Enter,
             KeyCode::Escape,
