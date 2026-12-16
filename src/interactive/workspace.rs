@@ -61,6 +61,8 @@ pub(super) struct Workspace {
     elapsed: Option<u64>,
     filter: Option<String>,
     editing: bool,
+    reveal: bool,
+    highlights: Vec<Vec<std::ops::Range<usize>>>,
     split: usize,
     count: usize,
 }
@@ -105,6 +107,7 @@ impl Workspace {
             }
         }
         self.selected = 0;
+        self.reveal = true;
         self.scroll = 0;
         self.follow = false;
         self.invalidate();
@@ -127,7 +130,7 @@ impl Workspace {
         let page = height.saturating_sub(4).max(1);
         match code {
             KeyCode::Up | KeyCode::PageUp | KeyCode::Home => self.follow = false,
-            KeyCode::End | KeyCode::Tab | KeyCode::Left | KeyCode::Right => self.follow = true,
+            KeyCode::End | KeyCode::Tab => self.follow = true,
             _ => {}
         }
         match code {
@@ -153,6 +156,8 @@ impl Workspace {
             KeyCode::Char('[') => self.split = self.split.saturating_sub(5).max(25),
             KeyCode::Char(']') => self.split = (self.split + 5).min(55),
             KeyCode::Left | KeyCode::Right => {
+                self.reveal = self.filter.is_some();
+                self.follow = self.filter.is_none();
                 self.expanded = false;
                 self.invalidate();
                 self.selected = if code == KeyCode::Left {
@@ -177,17 +182,34 @@ impl Workspace {
         };
         let room = height.saturating_sub(2);
         let mut lines = Vec::new();
-        for line in body.lines() {
-            let mut rest = line;
+        let mut offset = 0;
+        let hits = if side.is_empty() {
+            Vec::new()
+        } else {
+            axio_term::match_ranges(body, self.filter.as_deref().unwrap_or(""))
+        };
+        for raw in body.split_inclusive('\n') {
+            let mut rest = raw.trim_end_matches('\n');
+            let mut start = offset;
+            offset += raw.len();
             loop {
                 let (prefix, tail) = split_at_width(rest, left);
                 if prefix.is_empty() || tail.is_empty() {
                     break;
                 }
-                lines.push(prefix);
+                lines.push((start, prefix));
+                start += prefix.len();
                 rest = tail;
             }
-            lines.push(rest);
+            lines.push((start, rest));
+        }
+        if std::mem::take(&mut self.reveal)
+            && let Some(first) = hits.first()
+        {
+            let row = lines
+                .partition_point(|(start, _)| *start <= first.start)
+                .saturating_sub(1);
+            self.scroll = row.saturating_sub(room / 3);
         }
         let bottom = lines.len().saturating_sub(room.max(1));
         self.scroll = if self.follow && self.mode == 0 && self.selected == 0 {
@@ -210,8 +232,19 @@ impl Workspace {
             );
         }
         let start = self.selected.saturating_sub(room.saturating_sub(1));
+        self.highlights.clear();
+        self.highlights.resize_with(room + 1, Vec::new);
         for i in 0..room {
-            let line = lines.get(self.scroll + i).copied().unwrap_or("");
+            let (offset, line) = lines
+                .get(self.scroll + i)
+                .copied()
+                .unwrap_or((body.len(), ""));
+            let end = offset + line.len();
+            let first = hits.partition_point(|hit| hit.end <= offset);
+            for hit in hits[first..].iter().take_while(|hit| hit.start < end) {
+                self.highlights[i + 1]
+                    .push(hit.start.saturating_sub(offset)..hit.end.min(end) - offset);
+            }
             if wide {
                 let entry = side.get(start + i).map(String::as_str).unwrap_or("");
                 let mark = if start + i == self.selected && !entry.is_empty() {
@@ -437,7 +470,8 @@ impl Session {
                     "F3 or Esc close · / find · ← → turn · ↑ ↓ scroll · Tab view".into();
             }
         }
-        self.terminal.show_view(&rows, size)?;
+        self.terminal
+            .show_highlighted(&rows, size, &view.highlights)?;
         view.painted = Some(view.position(size));
         Ok(())
     }
@@ -446,6 +480,23 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_reveals_a_wrapped_match_and_respects_manual_scroll() {
+        let mut view = Workspace::default();
+        for c in "/quartz".chars() {
+            assert!(view.search_event(&axio_term::Event::Key(axio_term::Key::char(c))));
+        }
+        let size = Size { cols: 8, rows: 5 };
+        let body = "first\n2\n3\n4\n5\n6\n123456QuArtz\nend";
+        let rows = view.rows(size, body, &["first".into()]);
+        assert!(rows.iter().any(|row| row == "123456Qu"), "{rows:?}");
+        assert!(rows.iter().any(|row| row == "Artz"));
+        assert_eq!(view.highlights[2].first(), Some(&(6..8)));
+        assert_eq!(view.highlights[3].first(), Some(&(0..4)));
+        view.key(KeyCode::Home, 5);
+        assert_eq!(view.rows(size, body, &["first".into()])[1], "first");
+    }
 
     #[test]
     fn replies_drop_old_and_abandoned_turns() {

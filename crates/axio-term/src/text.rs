@@ -50,6 +50,45 @@ pub fn split_at_width(text: &str, width: usize) -> (&str, &str) {
     (text, "")
 }
 
+/// Byte ranges in the original text for case-insensitive search. A hit
+/// inside a grapheme highlights the whole cluster, even if folding grew it.
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let folded = text.to_lowercase();
+    let query = query.to_lowercase();
+    let mut hits = folded.match_indices(&query).peekable();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut offset = 0;
+    for (at, cluster) in text.grapheme_indices(true) {
+        let end = offset
+            + cluster
+                .chars()
+                .flat_map(char::to_lowercase)
+                .map(char::len_utf8)
+                .sum::<usize>();
+        while hits
+            .peek()
+            .is_some_and(|(start, _)| start + query.len() <= offset)
+        {
+            hits.next();
+        }
+        let Some(&(start, _)) = hits.peek() else {
+            break;
+        };
+        if start < end {
+            if let Some(previous) = ranges.last_mut().filter(|r| r.end == at) {
+                previous.end += cluster.len();
+            } else {
+                ranges.push(at..at + cluster.len());
+            }
+        }
+        offset = end;
+    }
+    ranges
+}
+
 /// Appends a count with thousands separated by commas, such as `1,240`.
 pub(crate) fn push_grouped(text: &mut String, count: usize) {
     let digits = count.to_string();
@@ -495,6 +534,19 @@ mod tests {
         assert_eq!(row.text(), "ab…");
         assert_eq!(row.width(), 3);
         assert_eq!(truncate(&plain("abc"), 0, &mut Pool::default()).width(), 0);
+    }
+
+    #[test]
+    fn search_highlights_whole_graphemes_after_expanding_lowercase() {
+        let text = "İ a\u{301} 👩‍💻 a";
+        let hits: Vec<_> = match_ranges(text, "A")
+            .into_iter()
+            .map(|r| &text[r])
+            .collect();
+        assert_eq!(hits, ["a\u{301}", "a"]);
+        let emoji = match_ranges(text, "💻");
+        assert_eq!(&text[emoji[0].clone()], "👩‍💻");
+        assert!(match_ranges(text, "").is_empty());
     }
 
     #[test]

@@ -120,6 +120,17 @@ impl Terminal {
 
     /// Show bounded rows on the alternate screen. Only the renderer owns escapes.
     pub fn show_view(&mut self, rows: &[String], size: Size) -> io::Result<()> {
+        self.show_highlighted(rows, size, &[])
+    }
+
+    /// Apply inverse video to sorted, non-overlapping byte ranges in
+    /// each sanitized row. Skip invalid ranges and clipped text.
+    pub fn show_highlighted(
+        &mut self,
+        rows: &[String],
+        size: Size,
+        highlights: &[Vec<std::ops::Range<usize>>],
+    ) -> io::Result<()> {
         let mut frame = String::new();
         if !VIEW.swap(true, Ordering::AcqRel) {
             frame.push_str("\x1b[?1049h\x1b[?1006h\x1b[?1000h");
@@ -134,7 +145,24 @@ impl Terminal {
             if i == 0 {
                 frame.push_str("\x1b[1;7m");
             }
-            frame.push_str(visible);
+            let mut cursor = 0;
+            if let Some(ranges) = highlights.get(i) {
+                for range in ranges {
+                    let Some(before) = visible.get(cursor..range.start) else {
+                        continue;
+                    };
+                    let end = range.end.min(visible.len());
+                    let Some(hit) = visible.get(range.start..end) else {
+                        continue;
+                    };
+                    frame.push_str(before);
+                    frame.push_str("\x1b[7m");
+                    frame.push_str(hit);
+                    frame.push_str("\x1b[0m");
+                    cursor = end;
+                }
+            }
+            frame.push_str(&visible[cursor..]);
             if i == 0 {
                 frame.push_str("\x1b[0m");
             }

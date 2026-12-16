@@ -1227,6 +1227,10 @@ fn workspace_searches_resumed_answers_and_leaves_the_draft_alone() {
         screen.contains("First question") && !screen.contains("Last question"),
         "{screen}"
     );
+    let screen = session.screen.screen();
+    assert!(screen.cell(3, 0).unwrap().inverse());
+    assert!(screen.cell(3, 5).unwrap().inverse());
+    assert!(!screen.cell(3, 6).unwrap().inverse());
     session.type_until(b"zzz", "No matching turns");
     session.type_until(b"\x1b", "Cobalt sea.");
     session.type_until(b"/first question\r", "Quartz hills.");
