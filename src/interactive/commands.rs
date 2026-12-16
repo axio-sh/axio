@@ -10,6 +10,7 @@ mod tests;
 /// A command the session runs itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Name {
+    Palette,
     Activity,
     Copy,
     Help,
@@ -46,7 +47,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 19] = [
+pub(super) const COMMANDS: [Spec; 20] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -181,6 +182,13 @@ pub(super) const COMMANDS: [Spec; 19] = [
         args: "[MODE]",
         summary: "Group reads and searches or show each call",
         busy: Some("Wait for the turn to end before changing activity."),
+    },
+    Spec {
+        name: Name::Palette,
+        word: "/palette",
+        args: "",
+        summary: "Find a command by name or description",
+        busy: Some("Wait for the turn to end before opening the palette."),
     },
 ];
 

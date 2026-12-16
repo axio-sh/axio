@@ -790,3 +790,20 @@ fn grouped_search_reports_counts_and_returns_to_idle() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn palette_finds_actions_by_description_and_only_inserts_them() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/palette\r", "Find command");
+    session.type_until(b"return shell", "/exit");
+    session.type_until(b"\r", "› /exit");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/palette\r", "Find command");
+    session.type_until(b"no-match", "No matching commands");
+    session.send(b"\x1b");
+    session.until("closed palette", |s| !s.contains("Find command"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}

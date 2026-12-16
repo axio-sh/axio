@@ -78,23 +78,15 @@ impl Sessions {
         else {
             return None;
         };
-        match key {
-            KeyCode::Up => {
-                *picked = picked.saturating_sub(1);
-                *note = None;
+        if let Some(next) = super::palette::navigate(*picked, rows.len(), key) {
+            *picked = next;
+            *note = None;
+        } else if key == KeyCode::Enter {
+            let summary = rows.get(*picked)?;
+            *note = refusal(summary);
+            if note.is_none() {
+                return Some(summary.id.clone());
             }
-            KeyCode::Down => {
-                *picked = (*picked + 1).min(rows.len().saturating_sub(1));
-                *note = None;
-            }
-            KeyCode::Enter => {
-                let summary = rows.get(*picked)?;
-                *note = refusal(summary);
-                if note.is_none() {
-                    return Some(summary.id.clone());
-                }
-            }
-            _ => {}
         }
         None
     }
@@ -149,6 +141,7 @@ impl Sessions {
                         None => text.push_str("(no prompt yet)"),
                     }
                     let style = if index == *picked {
+                        text.replace_range(..2, "▸ ");
                         CHOSEN
                     } else {
                         Style::PLAIN
