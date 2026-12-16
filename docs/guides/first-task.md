@@ -141,7 +141,15 @@ to revise an earlier prompt. See [local commands](../commands.txt) and
 
 ## Personalise the terminal
 
-Open `/appearance` between turns. Use Up and Down to choose a setting,
+Open `/settings` between turns. The heading names the profile Enter
+will update (`default` on first use). Up and Down select a field. Left
+and Right preview a value, with its previous value alongside when
+space permits. End jumps to Notifications. Choose `off` to mute the
+terminal bell. One row above, set Reasoning to `hidden` to hide summary
+previews and their timer. Ctrl+T still shows tool activity. Enter saves
+the whole profile for future sessions. Esc discards the preview.
+
+For session-only changes, open `/appearance`. Use Up and Down to choose a setting,
 Left and Right to preview it, Enter to apply or Esc to go back. Use
 `/keybindings f2` or `/keybindings f4` to open the same picker over a
 draft. `/keybindings off` disables that shortcut.

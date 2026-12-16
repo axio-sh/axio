@@ -192,10 +192,12 @@ impl Session {
                 }
             }
             let room = half.saturating_sub(above.len() + 3).min(7);
-            if room > 0 && (self.expanded || self.fold.heading().is_some()) {
+            let summaries = self.design.reasoning == "summary";
+            let thought = if summaries { self.fold.heading() } else { None };
+            if room > 0 && (self.expanded || thought.is_some()) {
                 let key = self.bindings.label(axio_term::Key::ctrl('t'));
                 let calls = self.fold.calls;
-                let heading = self.fold.heading().unwrap_or_else(|| {
+                let heading = thought.unwrap_or_else(|| {
                     format!(
                         "Activity · {calls} {}",
                         if calls == 1 { "call" } else { "calls" }
@@ -204,7 +206,11 @@ impl Session {
                 let action = if self.expanded { "fold" } else { "expand" };
                 above.push(vec![(format!("{heading} · {key} {action}"), DIM)]);
                 if self.expanded {
-                    let preview = self.fold.preview(cols.saturating_sub(2), room - 1);
+                    let preview = if summaries {
+                        self.fold.preview(cols.saturating_sub(2), room - 1)
+                    } else {
+                        Vec::new()
+                    };
                     let left = room - 1 - preview.len();
                     for line in preview {
                         above.push(vec![(format!("  {line}"), DIM)]);

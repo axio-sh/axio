@@ -29,6 +29,8 @@ const FIELDS: &[(&str, &[&str])] = &[
     ("Spacing", &["normal", "compact", "airy"]),
     ("Shortcut", &["off", "f2", "f4"]),
     ("Motion", &["still", "pulse"]),
+    ("Reasoning", &["summary", "hidden"]),
+    ("Notifications", &["bell", "off"]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,6 +43,8 @@ pub(super) struct Design {
     pub spacing: &'static str,
     pub shortcut: &'static str,
     pub motion: &'static str,
+    pub reasoning: &'static str,
+    pub notifications: &'static str,
 }
 
 impl Design {
@@ -105,6 +109,8 @@ impl Design {
             spacing,
             shortcut,
             motion: "still",
+            reasoning: "summary",
+            notifications: "bell",
         })
     }
 
@@ -118,7 +124,9 @@ impl Design {
             spacing,
             shortcut,
             motion,
-        ]: [&'static str; 8],
+            reasoning,
+            notifications,
+        ]: [&'static str; 10],
     ) -> Self {
         Self {
             layout,
@@ -129,10 +137,12 @@ impl Design {
             spacing,
             shortcut,
             motion,
+            reasoning,
+            notifications,
         }
     }
 
-    fn values(self) -> [&'static str; 8] {
+    fn values(self) -> [&'static str; 10] {
         [
             self.layout,
             self.theme,
@@ -142,18 +152,23 @@ impl Design {
             self.spacing,
             self.shortcut,
             self.motion,
+            self.reasoning,
+            self.notifications,
         ]
     }
 
     fn decode(value: &Value) -> Option<Self> {
         let obj = value.as_object()?;
-        if obj.len() + usize::from(!obj.contains_key("Motion")) != FIELDS.len() {
+        if obj
+            .keys()
+            .any(|k| !FIELDS.iter().any(|(field, _)| k == field))
+        {
             return None;
         }
-        let mut values = [""; 8];
+        let mut values = [""; 10];
         for (i, (key, options)) in FIELDS.iter().enumerate() {
-            if *key == "Motion" && !obj.contains_key(*key) {
-                values[i] = "still";
+            if matches!(*key, "Motion" | "Reasoning" | "Notifications") && !obj.contains_key(*key) {
+                values[i] = options[0];
                 continue;
             }
             let input = obj.get(*key)?.as_str()?;
@@ -170,6 +185,16 @@ impl Design {
                 .map(|((k, _), v)| (k.to_string(), json!(v)))
                 .collect(),
         )
+    }
+
+    fn apply_layout(&mut self, preset: Self) {
+        *self = Self {
+            shortcut: self.shortcut,
+            motion: self.motion,
+            reasoning: self.reasoning,
+            notifications: self.notifications,
+            ..preset
+        };
     }
 
     pub fn appearance(self) -> Appearance {
@@ -267,7 +292,7 @@ impl Profiles {
         self.damaged
     }
 
-    fn save(&mut self, dir: &Path, name: &str, design: Design) -> bool {
+    pub(super) fn save(&mut self, dir: &Path, name: &str, design: Design) -> bool {
         if self.damaged || !valid(name) {
             return false;
         }
@@ -284,19 +309,35 @@ impl Profiles {
 
 pub(super) struct Preview {
     pub initial: Design,
+    pub target: Option<String>,
     row: usize,
 }
 
 impl Preview {
+    fn fields(&self) -> usize {
+        if self.target.is_some() {
+            FIELDS.len()
+        } else {
+            8
+        }
+    }
+
     pub fn rows(&self, design: Design, space: usize, cols: usize) -> Vec<Vec<(String, Style)>> {
         let mut rows = Vec::new();
         if space >= 3 {
-            rows.push(vec![("Appearance".into(), BOLD)]);
+            let title = match &self.target {
+                Some(profile) => {
+                    format!("Settings · {profile}   {}/{}", self.row + 1, self.fields())
+                }
+                None => "Appearance".into(),
+            };
+            rows.push(vec![(title, BOLD)]);
         }
         let room = space.saturating_sub(2).max(1);
         let first = self.row.saturating_sub(room - 1);
         for (i, (field, value)) in FIELDS
             .iter()
+            .take(self.fields())
             .zip(design.values())
             .enumerate()
             .skip(first)
@@ -309,13 +350,29 @@ impl Preview {
             };
             let line = if cols < 27 {
                 format!("{mark} {} {value}", field.0)
+            } else if self.target.is_some() {
+                format!("{mark} {:<14} {value}", field.0)
             } else {
                 format!("{mark} {:<10} {value}", field.0)
             };
-            rows.push(vec![(line, style)]);
+            let mut spans = vec![(line, style)];
+            let old = self.initial.values()[i];
+            if self.target.is_some() && old != value {
+                let change = format!(" ← {old}");
+                if axio_term::width(&spans[0].0) + axio_term::width(&change) <= cols {
+                    spans.push((change, DIM));
+                }
+            }
+            rows.push(spans);
         }
         if space >= 2 {
-            let hint = if cols < 37 {
+            let hint = if self.target.is_some() {
+                if cols < 46 {
+                    "Enter save · Esc undo"
+                } else {
+                    "↑↓ select · ←→ change · Enter save · Esc undo"
+                }
+            } else if cols < 37 {
                 "←→ · Enter apply · Esc undo"
             } else {
                 "← → change · Enter apply · Esc revert"
@@ -326,7 +383,7 @@ impl Preview {
     }
 
     pub fn edit(&mut self, design: &mut Design, code: KeyCode) {
-        if let Some(i) = super::palette::navigate(self.row, FIELDS.len(), code) {
+        if let Some(i) = super::palette::navigate(self.row, self.fields(), code) {
             self.row = i;
             return;
         }
@@ -340,11 +397,7 @@ impl Preview {
         let i = options.iter().position(|s| *s == values[self.row]).unwrap();
         values[self.row] = options[(i + delta) % options.len()];
         if self.row == 0 {
-            let shortcut = design.shortcut;
-            let motion = design.motion;
-            *design = Design::preset(values[0]).unwrap();
-            design.shortcut = shortcut;
-            design.motion = motion;
+            design.apply_layout(Design::preset(values[0]).unwrap());
         } else {
             *design = Design::from_values(values)
         }
@@ -385,6 +438,7 @@ impl Session {
     pub(super) fn open_appearance(&mut self) {
         self.picker = Some(Picker::Appearance(Preview {
             initial: self.design,
+            target: None,
             row: 0,
         }));
         self.control.open_picker();
@@ -393,6 +447,21 @@ impl Session {
     pub(super) fn choose_design(&mut self, name: super::Name, rest: &str, text: &str) {
         use super::Name;
         let message = match name {
+            Name::Settings => {
+                let profile = self
+                    .profiles
+                    .data
+                    .get("active")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                self.picker = Some(Picker::Appearance(Preview {
+                    initial: self.design,
+                    target: Some(profile.to_owned()),
+                    row: 0,
+                }));
+                self.control.open_picker();
+                return;
+            }
             Name::Appearance if rest.is_empty() => {
                 self.open_appearance();
                 return;
@@ -432,11 +501,7 @@ impl Session {
             }
             Name::Layout => {
                 if let Some(preset) = Design::preset(rest) {
-                    self.design = Design {
-                        shortcut: self.design.shortcut,
-                        motion: self.design.motion,
-                        ..preset
-                    };
+                    self.design.apply_layout(preset);
                 } else if let Some(design) = self.profiles.data.get(rest).and_then(Design::decode) {
                     self.design = design;
                 } else {
@@ -491,16 +556,48 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
+    fn settings_show_changed_values_and_position() {
+        let initial = Design::preset("classic").unwrap();
+        let mut design = initial;
+        let mut preview = Preview {
+            initial,
+            row: 0,
+            target: Some("studio".into()),
+        };
+        preview.edit(&mut design, KeyCode::End);
+        preview.edit(&mut design, KeyCode::Right);
+        let rows = preview.rows(design, 5, 64);
+        assert!(rows[0][0].0.contains("10/10"));
+        assert!(
+            rows[3]
+                .iter()
+                .map(|s| s.0.as_str())
+                .collect::<String>()
+                .contains("off ← bell")
+        );
+        preview.edit(&mut design, KeyCode::Left);
+        assert_eq!(preview.rows(design, 5, 64)[3].len(), 1);
+    }
+
+    #[test]
     fn preview_always_fits_the_selected_field() {
         for layout in LAYOUTS {
             let initial = Design::preset(layout).unwrap();
-            for (row, value) in initial.values().iter().enumerate() {
-                for room in 1..=12 {
-                    let rows = Preview { initial, row }.rows(initial, room, 24);
-                    assert!(rows.len() <= room);
-                    let selected = rows.iter().find(|line| line[0].0.starts_with('▸')).unwrap();
-                    assert!(selected[0].0.ends_with(value));
-                    assert!(axio_term::width(&selected[0].0) <= 24);
+            for target in [None, Some("default".into())] {
+                let mut preview = Preview {
+                    initial,
+                    row: 0,
+                    target,
+                };
+                for (row, value) in initial.values().iter().take(preview.fields()).enumerate() {
+                    preview.row = row;
+                    for room in 1..=12 {
+                        let rows = preview.rows(initial, room, 24);
+                        assert!(rows.len() <= room);
+                        let selected = rows.iter().find(|line| line[0].0.starts_with('▸')).unwrap();
+                        assert!(selected[0].0.ends_with(value));
+                        assert!(axio_term::width(&selected[0].0) <= 24);
+                    }
                 }
             }
         }
@@ -510,7 +607,9 @@ mod tests {
     fn profiles_from_before_motion_default_to_still() {
         let design = Design::preset("inline").unwrap();
         let mut value = design.encode();
-        value.as_object_mut().unwrap().remove("Motion");
+        for key in ["Motion", "Reasoning", "Notifications"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
         assert_eq!(Design::decode(&value), Some(design));
         value["Unknown"] = json!("bad");
         assert!(Design::decode(&value).is_none());

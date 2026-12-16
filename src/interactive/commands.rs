@@ -14,6 +14,7 @@ pub(super) enum Name {
     Keybindings,
     Theme,
     Layout,
+    Settings,
     Appearance,
     Palette,
     Activity,
@@ -54,7 +55,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 27] = [
+pub(super) const COMMANDS: [Spec; 28] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -210,6 +211,13 @@ pub(super) const COMMANDS: [Spec; 27] = [
         args: "",
         summary: "Find a command by name or description",
         busy: Some("Wait for the turn to end before opening the palette."),
+    },
+    Spec {
+        name: Name::Settings,
+        word: "/settings",
+        args: "",
+        summary: "Edit and save terminal preferences",
+        busy: Some("Wait for the turn to end before changing settings."),
     },
     Spec {
         name: Name::Appearance,

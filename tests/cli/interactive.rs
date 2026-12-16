@@ -1013,6 +1013,25 @@ fn ctrl_c_stops_a_streaming_messages_reply_and_the_session_goes_on() {
 }
 
 #[test]
+fn hidden_reasoning_keeps_activity_available() {
+    let workspace = Workspace::new();
+    let reply = include_bytes!("../../crates/axio-openai/tests/fixtures/reasoning.sse");
+    let server = Server::start(vec![Reply::stream(reply)]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"/settings\r", "Settings · default");
+    session.type_until(b"\x1b[F\x1b[A\x1b[C", "hidden");
+    session.type_until(b"\r", "Settings saved to default");
+    session.type_until(b"First\r", "Short answer.");
+    session.idle();
+    session.type_until(b"\x14", "Activity · 0 calls");
+    assert!(!session.contents().contains("Weighing the question."));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    server.request();
+    server.closed();
+}
+
+#[test]
 fn summary_fold_preserves_the_draft_and_only_shows_provider_summaries() {
     let workspace = Workspace::new();
     let reply = include_bytes!("../../crates/axio-openai/tests/fixtures/reasoning.sse");

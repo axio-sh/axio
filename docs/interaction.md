@@ -230,6 +230,14 @@ The command and file menus keep the divider, prompt and workspace row
 when space permits. At home the workspace reads `~`. Starting there or
 at the filesystem root explains the scope of file reads.
 
+`/settings` previews terminal preferences between turns. Enter saves
+the full design to the startup profile named in the heading, initially
+`default`. Esc or a failed save restores the previous design. Choose
+Reasoning → hidden to hide the summary and timer while retaining tool
+activity. Notifications → off silences the bell. These preferences
+change neither model requests nor permissions. `/appearance` still
+applies appearance changes for the session without saving.
+
 `/status` reports the workspace, model, reasoning when available and
 how to resume a recorded session. `/usage` shows the last completed
 turn and session totals. After resume or manual compaction it shows
@@ -360,7 +368,7 @@ context use, session cost and model, such as
 only when a value changes. Narrow windows drop the model, then cost,
 then context. The mode and the needs-you count always stay.
 
-**Notifications.** Axio sends a terminal bell when a turn longer than
+**Notifications.** By default Axio sends a terminal bell when a turn longer than
 10 seconds ends or an approval opens. A focused terminal stays quiet
 when it reports focus. Without focus reports, Axio sends the bell in
 both cases. The terminal decides whether to play a sound or flash.

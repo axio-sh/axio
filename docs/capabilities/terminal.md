@@ -56,7 +56,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-045 | Status line | ✓ | 05 | Partially implemented |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
 | TUI-047 | Session status summary |  | 13 | Partially implemented |
-| TUI-048 | Settings picker | ✓ | 07 | Partially implemented |
+| TUI-048 | Settings picker | ✓ | 07 | Implemented |
 | TUI-049 | Exit line with resume command | ✓ | 06 | Implemented |
 | TUI-050 | Terminal title |  | 07 | Planned |
 | TUI-051 | Terminal progress reports |  | 07 | Planned |
@@ -1434,12 +1434,19 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A settings file that does not parse is reported and not
      overwritten.
 - **Verification.** Unit test; PTY script.
-- **Stage.** 07 · **Status.** Partially implemented. Open `/appearance`, preview changes with arrow keys, apply with
+- **Stage.** 07 · **Status.** Implemented. `/settings` previews terminal
+  preferences including reasoning display and notifications. Enter saves
+  the displayed startup profile. Esc and failed saves revert the preview.
+  Pasted input stays in the draft. For a session preview, open
+  `/appearance`, preview changes with arrow keys, apply with
   Enter or revert with Esc. `/appearance save NAME` writes a named
   user profile and makes it the startup default. Permission mode is
   independent. Short windows keep the selected field visible before
   headings and key hints. See `preview_always_fits_the_selected_field`.
-  Notification controls remain open. PTY evidence includes
+  PTY evidence includes
+  `settings_save_to_the_active_profile_and_mute_approvals_after_restart`,
+  `settings_cancel_and_failed_save_restore_the_previous_design`,
+  `hidden_reasoning_keeps_activity_available`,
   `appearance_preview_rolls_back_and_explicit_save_survives_restart`,
   `corrupt_appearance_is_reported_and_never_replaced` and
   `a_stale_appearance_editor_cannot_replace_another_sessions_profile`. · **Docs.** [Configuration](../target-architecture.md#configuration)

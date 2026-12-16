@@ -78,6 +78,7 @@ resume command, /usage shows totals, and /exit closes the session.
 /stop stops the turn and restores pending drafts.
 /copy requests a clipboard copy of the reply. /palette searches commands.
 /composer and /activity change the display. /config shows settings.
+/settings saves terminal preferences, including notifications.
 /appearance previews /layout and /theme. /keybindings picks its shortcut.
 Ctrl+G opens providers with a draft. F3 or /inspect opens session details.
 

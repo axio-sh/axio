@@ -922,7 +922,7 @@ impl Session {
             let frame_start = Instant::now();
             if redraw {
                 self.draw()?;
-                if self.bell.take() {
+                if self.bell.take() && self.design.notifications == "bell" {
                     let mut out = io::stdout().lock();
                     out.write_all(b"\x07")?;
                     out.flush()?;
@@ -1706,7 +1706,7 @@ impl Session {
             return;
         }
         match spec.name {
-            Name::Appearance | Name::Layout | Name::Theme | Name::Keybindings => {
+            Name::Settings | Name::Appearance | Name::Layout | Name::Theme | Name::Keybindings => {
                 self.choose_design(spec.name, rest, text);
                 self.transcript
                     .presentation(self.design.appearance(), self.design.spacing == "compact");
@@ -2735,14 +2735,30 @@ impl Session {
             }
             Some(Picker::Appearance(preview)) => {
                 if key.code == KeyCode::Enter {
+                    let (kind, message) = if let Some(profile) = &preview.target {
+                        if self
+                            .start
+                            .places
+                            .config
+                            .as_deref()
+                            .is_some_and(|dir| self.profiles.save(dir, profile, self.design))
+                        {
+                            (Notice::Info, format!("Settings saved to {profile}."))
+                        } else {
+                            self.design = preview.initial;
+                            (Notice::Failure, "Could not save settings. Preview reverted. Check appearance.json or restart if another session changed it.".into())
+                        }
+                    } else {
+                        (
+                            Notice::Info,
+                            "Appearance applied. Use /appearance save NAME to keep it.".into(),
+                        )
+                    };
                     self.control.close();
                     self.picker = None;
                     self.transcript
                         .presentation(self.design.appearance(), self.design.spacing == "compact");
-                    self.transcript.notice(
-                        Notice::Info,
-                        "Appearance applied. Use /appearance save NAME to keep it.",
-                    );
+                    self.transcript.notice(kind, &message);
                 } else {
                     preview.edit(&mut self.design, key.code);
                 }
