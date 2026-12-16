@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Press Enter while a tool runs to steer the next step, or Alt+Enter to keep a separate follow-up. ([#175](https://github.com/umbral-au/axio/pull/175))
 - Run queued follow-ups as separate turns and use `/queue edit N` or `/queue drop N` to manage individual prompts. ([#173](https://github.com/umbral-au/axio/pull/173))
 - Click visible web addresses and workspace file locations in terminal replies. ([#171](https://github.com/umbral-au/axio/pull/171))
 - Search recorded prompts, replies and folded tool results with `/` in the F3 inspector. ([#169](https://github.com/umbral-au/axio/pull/169))

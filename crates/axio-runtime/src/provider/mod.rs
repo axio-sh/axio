@@ -584,6 +584,7 @@ fn transcript<'a>(request: &'a axio_core::Request<'_>, mut replay: Replay<'a>) -
 /// allows.
 fn push<'a>(input: &mut Vec<Input<'a>>, item: &'a Item, replay: &mut Replay<'a>) {
     match item {
+        Item::Steer { text } => input.push(Input::User(text)),
         Item::Message { text } if !text.is_empty() => input.push(Input::Assistant(text)),
         Item::Reasoning { text } => match replay {
             Replay::Encrypted(replay) => {

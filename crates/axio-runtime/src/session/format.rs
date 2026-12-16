@@ -153,6 +153,9 @@ fn spent_in(body: Value) -> Option<Spent> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ItemOut<'a> {
+    Steer {
+        text: &'a str,
+    },
     Message {
         text: &'a str,
     },
@@ -266,6 +269,9 @@ struct UndoIn {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ItemIn {
+    Steer {
+        text: String,
+    },
     Message {
         text: String,
     },
@@ -347,6 +353,7 @@ fn status_named(status: &str, reason: Option<&str>, stop: Option<&str>) -> Optio
 
 fn item_out<'a>(item: &'a Item, seen: Option<&'a Seen>) -> Option<ItemOut<'a>> {
     Some(match item {
+        Item::Steer { text } => ItemOut::Steer { text },
         Item::Message { text } => ItemOut::Message { text },
         Item::Reasoning { text } => ItemOut::Reasoning { text },
         Item::ToolCall {
@@ -668,7 +675,7 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
 fn decode_item(body: Value) -> Option<Body> {
     let known = matches!(
         body.get("type").and_then(Value::as_str),
-        Some("message" | "reasoning" | "tool_call" | "tool_result")
+        Some("steer" | "message" | "reasoning" | "tool_call" | "tool_result")
     );
     let unknown = Body::Unknown {
         kind: "item".into(),
@@ -678,6 +685,7 @@ fn decode_item(body: Value) -> Option<Body> {
     }
     let mut seen = None;
     let item = match serde_json::from_value(body).ok()? {
+        ItemIn::Steer { text } => Item::Steer { text },
         ItemIn::Message { text } => Item::Message { text },
         ItemIn::Reasoning { text } => Item::Reasoning { text },
         ItemIn::ToolCall {

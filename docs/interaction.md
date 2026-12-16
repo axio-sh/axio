@@ -374,8 +374,14 @@ remain undoable. Edits are atomic, so a stopped edit is whole or absent.
 Queued messages return to the editor in order. The session records the
 stop, so resuming never reruns the step. Headless runs exit with 130.
 
-**Follow-ups today.** While Axio works, Enter and Alt+Enter queue
-prompts. After each successful turn, Axio starts the oldest waiting
+**Steering and follow-ups.** While Axio works, Enter marks a plain
+prompt as a steer. After all tools in the step finish, Axio sends it
+as your message after their results. It stays in the conversation.
+If the turn finishes without another step, the prompt waits as a
+follow-up. Alt+Enter always queues a separate turn. File mentions
+also wait so Axio can check access before attaching files.
+
+After each successful turn, Axio starts the oldest waiting
 prompt as a separate turn. `/queue` lists first lines with stable numbers.
 Use `/queue edit N` to take one back or `/queue drop N` to withdraw it.
 Numbers stay attached to the same prompts as the queue advances.
@@ -385,10 +391,6 @@ returns queued work to the draft ahead of any unfinished text.
 The editor reports how many prompts came back. If a stop arrives
 just before the completion message, queued prompts still return
 for review. During an approval, use Ctrl+C.
-
-**Planned steering.** A steer would reach the current turn after a
-running tool or model response and before the next request. Follow-ups
-would still wait for the next turn.
 
 ## Review and permission
 

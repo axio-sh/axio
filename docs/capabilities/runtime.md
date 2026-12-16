@@ -30,7 +30,7 @@ I/O thread carries it out. See the
 | RUN-019 | Image budget per request |  | 08 | Planned |
 | RUN-020 | Output limit fitted to remaining context |  | 08 | Planned |
 | RUN-021 | Images and text-only models |  | 08 | Planned |
-| RUN-022 | Steer the agent mid-turn | ✓ | 05 | Planned |
+| RUN-022 | Steer the agent mid-turn | ✓ | 05 | Partially implemented |
 | RUN-023 | Follow-up queue | ✓ | 05 | Partially implemented |
 | RUN-024 | Take back and clear queued messages |  | 05 | Partially implemented |
 | RUN-025 | Undelivered messages survive a crash |  | 06 | Planned |
@@ -657,7 +657,14 @@ I/O thread carries it out. See the
      count toward the step limit.
   3. The steer appears once in the transcript and stays sent.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+- **Stage.** 05 · **Status.** Partially implemented. Terminal Enter
+  delivers plain text after the step's tool results as user input.
+  Accepted steers persist as items in the turn. Pending prompts can be
+  recalled or withdrawn, and become follow-ups if no step follows.
+  See `steering_follows_the_running_tool_and_survives_into_the_next_turn`
+  and `cancellation_after_one_steer_leaves_the_rest_withdrawable`.
+  Resending before output, steering with attachments and protocol
+  support remain open. · **Docs.** [Control](../interaction.md#control)
 
 ## RUN-023 · Follow-up queue
 

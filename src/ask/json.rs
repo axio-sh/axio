@@ -64,6 +64,7 @@ pub(super) fn outcome_name(outcome: Result<(), Stop>) -> &'static str {
 
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
+        Kind::Steer => "steer",
         Kind::Message => "message",
         Kind::Reasoning => "reasoning",
         Kind::ToolCall => "tool_call",
@@ -253,6 +254,7 @@ pub(super) fn status_names(status: Status) -> (&'static str, Option<&'static str
 
 fn item(item: &Item) -> Value {
     match item {
+        Item::Steer { text } => json!({ "type": "steer", "text": text }),
         Item::Message { text } => json!({ "type": "message", "text": text }),
         Item::Reasoning { text } => json!({ "type": "reasoning", "text": text }),
         Item::ToolCall {

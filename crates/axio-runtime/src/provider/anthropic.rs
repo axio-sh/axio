@@ -262,6 +262,7 @@ fn push<'a>(
     replay: Option<&mut std::slice::Iter<'a, Thinking>>,
 ) {
     match item {
+        Item::Steer { text } => input.push(Input::User(text)),
         Item::Message { text } if !text.trim().is_empty() => input.push(Input::Assistant(text)),
         Item::Reasoning { text } => {
             if let Some(thinking) = replay.and_then(Iterator::next)

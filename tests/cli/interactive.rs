@@ -2133,3 +2133,85 @@ fn unconfigured_status_gives_a_next_step_instead_of_naming_a_model() {
     assert!(session.exit().success());
     assert!(!workspace.data().exists());
 }
+
+#[test]
+fn steering_follows_the_running_tool_and_survives_into_the_next_turn() {
+    let workspace = Workspace::new();
+    workspace.put("work/watch.sh", "echo started\ni=0; while [ ! -f done ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done\necho finished-tool\n");
+    use super::scenario::{Part, bodies, log_shape, output, shape, stream};
+    let call = Part::Call {
+        id: "watch",
+        name: "shell",
+        arguments: json!({"command":"sh watch.sh"}).to_string(),
+    };
+    let server = Server::start(vec![
+        Reply::stream(&stream(1, &[call])),
+        Reply::stream(ANSWER),
+        Reply::stream(TEXT),
+        Reply::stream(ANSWER),
+    ]);
+    let mut session = Session::responses(&workspace, &server, &["--model", "window-model"]);
+    session.type_until(b"Watch\r", "Run sh watch.sh");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "started");
+    session.type_until(b"Withdraw me\r/queue drop 1\r", "Removed queued prompt 1.");
+    session.type_until(b"Correct course\rRecall me\r", "queued  Recall me");
+    session.type_until(b"\x1b[A", "› Recall me");
+    session.type_until(b"\x15Later\x1b\r", "queued  Later");
+    workspace.put("work/done", "");
+    session.shows("notes.txt now says two.");
+    session.shows("Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut resumed = Session::responses(
+        &workspace,
+        &server,
+        &["--model", "window-model", "--continue"],
+    );
+    resumed.type_until(b"Continue please\r", "notes.txt now says two.");
+    resumed.idle();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    let requests = bodies(&server, 4);
+    assert_eq!(requests[3]["input"][3]["content"], "Correct course");
+    assert_eq!(
+        shape(&requests[1]),
+        [
+            "user",
+            "function_call watch",
+            "function_call_output watch",
+            "user"
+        ]
+    );
+    assert!(output(&requests[1], "watch").contains("finished-tool"));
+    assert_eq!(requests[1]["input"][3]["content"], "Correct course");
+    assert_eq!(
+        shape(&requests[2]),
+        [
+            "user",
+            "function_call watch",
+            "function_call_output watch",
+            "user",
+            "assistant",
+            "user"
+        ]
+    );
+    assert_eq!(requests[2]["input"][3]["content"], "Correct course");
+    assert_eq!(requests[2]["input"][5]["content"], "Later");
+    assert!(server.finish().is_empty());
+    assert_eq!(
+        log_shape(&session_log(&workspace)),
+        [
+            "prompt",
+            "call watch",
+            "watch done",
+            "steer",
+            "message",
+            "prompt",
+            "message",
+            "prompt",
+            "message"
+        ]
+    );
+}

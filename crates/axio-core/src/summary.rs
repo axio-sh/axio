@@ -117,7 +117,9 @@ pub fn request(entries: &[Entry], kept: &[Entry], note: &str) -> String {
 /// `reasoning` bytes of allowance remain, which it uses up.
 fn render(entry: &Entry, reasoning: &mut usize) -> String {
     let (label, body, limit) = match entry {
-        Entry::Prompt(text) => ("[user]".to_owned(), text.as_str(), TEXT_LIMIT),
+        Entry::Prompt(text) | Entry::Item(Item::Steer { text }) => {
+            ("[user]".to_owned(), text.as_str(), TEXT_LIMIT)
+        }
         Entry::Summary(text) => ("[earlier summary]".to_owned(), text.as_str(), TEXT_LIMIT),
         Entry::Item(Item::Message { text }) => {
             ("[assistant]".to_owned(), text.as_str(), TEXT_LIMIT)

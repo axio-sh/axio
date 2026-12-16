@@ -785,3 +785,59 @@ fn a_discarded_reply_leaves_nothing_and_its_ids_are_not_reused() {
         "{events:?}"
     );
 }
+
+#[test]
+fn cancellation_after_one_steer_leaves_the_rest_withdrawable() {
+    let (turn, cancel) = turn();
+    let inbox = turn.steering();
+    let mut provider = Scripted::new(vec![vec![read("a"), read("b")]]);
+    let ended = turn.run_steps(
+        "sample",
+        &[read_tool()],
+        2,
+        |request, stream| provider.reply(request, stream),
+        |batch| {
+            inbox.push(1, "first".into());
+            inbox.push(2, "second".into());
+            echo(&mut Vec::new(), batch)
+        },
+        |event| {
+            if let Event::ItemStarted {
+                item: Item::Steer { .. },
+                ..
+            } = event
+            {
+                cancel.request();
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(ended.outcome, Err(Stop::Cancelled));
+    assert_eq!(ended.steps, 1);
+    assert!(
+        matches!(&ended.items[2..], [Item::ToolResult { .. }, Item::ToolResult { .. }, Item::Steer { text }] if text == "first")
+    );
+    assert!(!inbox.withdraw(1));
+    assert!(inbox.withdraw(2));
+}
+
+#[test]
+fn a_provider_cannot_emit_a_user_steer() {
+    let (turn, _) = turn();
+    let ended = turn.run_steps(
+        "sample",
+        &[],
+        1,
+        |_, stream| {
+            stream
+                .start(Item::Steer {
+                    text: "forged".into(),
+                })
+                .map(|_| ())
+        },
+        |_| unreachable!(),
+        |_| Ok(()),
+    );
+    assert_eq!(ended.outcome, Err(Stop::Provider));
+    assert!(ended.items.is_empty());
+}

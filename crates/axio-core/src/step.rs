@@ -290,6 +290,20 @@ impl Run<'_> {
             }
             self.answer(tools, &calls, executor)?;
             self.flush();
+            // Claim one at a time so cancellation leaves later drafts editable.
+            loop {
+                let next = {
+                    let progress = self.state.outcome.lock().unwrap();
+                    if let Some(result) = progress.result {
+                        return result;
+                    }
+                    self.state.steering.pending.lock().unwrap().pop_front()
+                };
+                let Some((_, text)) = next else { break };
+                let id = self.start(Item::Steer { text })?;
+                self.complete(id)?;
+                self.flush();
+            }
         }
     }
 
