@@ -86,8 +86,11 @@ impl Fold {
         self.summary = None;
     }
 
-    pub fn heading(&self) -> Option<String> {
+    pub fn heading(&self, live_timers: bool) -> Option<String> {
         if let Some(start) = self.started {
+            if !live_timers {
+                return Some("Thinking".into());
+            }
             return Some(format!("Thinking · {} s", start.elapsed().as_secs()));
         }
         self.summary
@@ -130,12 +133,13 @@ mod tests {
     fn folded_summary_marks_the_cut_and_drops_discarded_content() {
         let mut fold = Fold::default();
         fold.start();
-        assert!(fold.heading().unwrap().starts_with("Thinking · "));
+        assert!(fold.heading(true).unwrap().starts_with("Thinking · "));
+        assert_eq!(fold.heading(false).as_deref(), Some("Thinking"));
         fold.finish("line\nmore\nlast".into());
         assert_eq!(fold.preview(10, 2), ["line", "more…"]);
         assert_eq!(fold.preview(4, 1), ["lin…"]);
         fold.clear_summary();
         assert!(fold.preview(10, 2).is_empty());
-        assert!(fold.heading().is_none());
+        assert!(fold.heading(true).is_none());
     }
 }

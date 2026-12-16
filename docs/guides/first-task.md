@@ -246,9 +246,11 @@ the filter and Left or Right to navigate. Esc clears the filter first.
 The inspector shows the session's
 recent call details. It cannot approve actions or run tools.
 
-Motion is off by default. In `/appearance` choose Motion and then pulse
-to add a once-per-second mark beside the elapsed time. The wait reason
-stays visible in words. Choose still to remove the mark.
+In `/appearance` or `/settings`, select **Motion** and use ← or →.
+The default, **still**, shows elapsed time. **Pulse** adds a mark that
+changes once a second. **Reduced** hides the pulse, live timers and
+retry countdowns. You can still see what Axio is doing, why it is
+waiting and how to stop it. Completed work can still show its duration.
 
 ### Try an offline session from source
 

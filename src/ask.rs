@@ -1170,7 +1170,7 @@ impl Host<'_> {
                 let _ = self.out.write(b"\n");
             }
         }
-        stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
+        stdio::diagnostic(&provider::retrying(name, retry, Some(retry.delay), true));
     }
 
     /// Reports a refusal to the user and returns what the model is told.

@@ -387,6 +387,7 @@ impl Session {
         let elapsed = self
             .turn
             .as_ref()
+            .filter(|_| self.design.live_timers())
             .map(|_| self.turn_started.elapsed().as_secs());
         if self.terminal.in_view() && !view.needs_frame(size) && view.elapsed == elapsed {
             return Ok(());
@@ -448,14 +449,14 @@ impl Session {
             }
             1 => {
                 for row in self.rows.values() {
-                    let title = super::wording::running_for(&row.title, row.started.elapsed());
+                    let title = self.design.running(&row.title, row.started);
                     if side.len() == view.selected {
                         body = format!("{title}\n\n{}", row.preview);
                     }
                     side.push(title);
                 }
                 if let Some((title, started)) = &self.searching {
-                    let text = super::wording::running_for(title, started.elapsed());
+                    let text = self.design.running(title, *started);
                     if side.len() == view.selected {
                         body.clone_from(&text);
                     }
@@ -556,7 +557,7 @@ impl Session {
             } else {
                 "Waiting for reply"
             };
-            let stage = super::wording::running_for(stage, self.turn_started.elapsed());
+            let stage = self.design.running(stage, self.turn_started);
             *rows.last_mut().unwrap() = format!("{stage} · Esc close · Ctrl+C stop · Tab view");
         }
         if view.mode == 2 && view.count > 0 && rows.len() > 1 {

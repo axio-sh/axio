@@ -35,7 +35,7 @@ const FIELDS: &[(&str, &[&str])] = &[
     ("Status", &["full", "model", "off"]),
     ("Spacing", &["normal", "compact", "airy"]),
     ("Shortcut", &["off", "f2", "f4"]),
-    ("Motion", &["still", "pulse"]),
+    ("Motion", &["still", "pulse", "reduced"]),
     ("Reasoning", &["summary", "hidden"]),
     ("Notifications", &["bell", "off"]),
 ];
@@ -251,6 +251,18 @@ impl Design {
             notifications: self.notifications,
             ..preset
         };
+    }
+
+    pub fn live_timers(self) -> bool {
+        self.motion != "reduced"
+    }
+
+    pub fn running(self, title: &str, start: std::time::Instant) -> String {
+        if self.live_timers() {
+            super::wording::running_for(title, start.elapsed())
+        } else {
+            title.to_owned()
+        }
     }
 
     pub fn appearance(self) -> Appearance {

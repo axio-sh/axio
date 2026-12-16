@@ -2455,3 +2455,63 @@ fn a_command_decline_sends_the_reason_in_the_next_request_only_as_tool_output() 
     assert!(output(&requests[1], "create").ends_with("User reason: Keep the directory clean"));
     assert!(server.finish().is_empty());
 }
+
+#[test]
+fn reduced_motion_keeps_wait_reasons_and_stop_keys_after_restart() {
+    let workspace = Workspace::new();
+    workspace.put("wait.json", r#"{"replies":[[{"pause_ms":20000}]]}"#);
+    let script = workspace.0.join("wait.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/appearance\r", "Appearance");
+    session.type_until(b"\x1b[F\x1b[D", "▸ Motion");
+    assert!(
+        session.visible().contains("reduced"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\r", "Appearance applied");
+    session.type_until(b"/appearance save calm\r", "Saved appearance calm");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Wait\r", "Waiting for reply · Esc stops");
+    session.model.capture = Some(Vec::new());
+    std::thread::sleep(Duration::from_millis(1200));
+    session.pump();
+    assert!(session.visible().contains("Waiting for reply · Esc stops"));
+    assert!(!String::from_utf8_lossy(session.model.capture.as_ref().unwrap()).contains("1 s"));
+    session.type_until(b"/inspect\r", "Waiting for reply · Esc close · Ctrl+C stop");
+    session.type_until(b"q", "Waiting for reply · Esc stops");
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn reduced_motion_retries_keep_the_cause_attempt_and_cancellation() {
+    let workspace = Workspace::new();
+    let limited = Reply::status(
+        429,
+        "application/json",
+        r#"{"error":{"message":"synthetic","type":"requests","code":"rate_limit_exceeded"}}"#,
+    )
+    .header("retry-after", "30");
+    let server = Server::start(vec![limited]);
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.type_until(b"/appearance\r", "Appearance");
+    session.type_until(b"\x1b[F\x1b[D", "reduced");
+    session.type_until(b"\r", "Appearance applied");
+    session.type_until(
+        b"Say hello\r",
+        "Rate limited by openai · waiting to retry (attempt 2 of 4) · Esc stops",
+    );
+    session.type_until(b"\x1b", "Stopped.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    server.request();
+    server.closed();
+    assert!(server.finish().is_empty());
+}

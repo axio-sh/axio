@@ -1335,7 +1335,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   A model-supplied plan also shows the completed count and current task
   above the draft when space permits. See TOOL-027 and
   `task_progress_updates_in_place_and_follows_the_resumed_branch`.
-  Motion starts disabled. See
+  The default still setting shows time without a pulse. Reduced motion
+  hides live timers and retry countdowns while preserving wait reasons,
+  attempt counts and stop keys. See
+  `reduced_motion_keeps_wait_reasons_and_stop_keys_after_restart` and
+  `reduced_motion_retries_keep_the_cause_attempt_and_cancellation`.
+  For pulse and layout coverage see
   `a_saved_motion_choice_and_shortcut_keep_multiline_drafts` and
   `each_layout_restores_a_draft_across_full_screen_and_resize`. Evidence: `tests/cli/interactive.rs`
   (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`
