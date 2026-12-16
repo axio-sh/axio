@@ -2657,10 +2657,12 @@ in the draft, and the approval says when keys went there. Yes reworks
 the preview and runs the call only if it is unchanged; otherwise the
 row says the file changed since the edit was proposed and nothing is
 written. A decline is recorded as a refused call whose output starts
-with `Declined`. A diff that does not fit beside the editor goes to the
-transcript whole before the approval opens. The project approval
-scope, typed reasons for a decline and the full-screen review are not
-built.
+with `Declined`. A model call shows why the rules require review.
+After the guard, `r` opens a separate editor whose Enter appends a
+reason to the refusal. Esc discards that editor and restarts the
+approval guard. A diff that does not fit beside the editor goes to the
+transcript whole before the approval opens. Press `d` for full-screen
+diff review. Project-wide approval remains planned.
 
 **Running commands.** While a command runs, its row shows its latest
 lines below it, at most five, as the shell tool offers them every

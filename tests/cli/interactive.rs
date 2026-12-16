@@ -2215,3 +2215,118 @@ fn steering_follows_the_running_tool_and_survives_into_the_next_turn() {
         ]
     );
 }
+
+#[test]
+fn a_decline_reason_reaches_the_tool_result_without_touching_the_file_or_draft() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let notes = workspace.work().join("notes.txt");
+    let before = fs::metadata(&notes).unwrap();
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", PROPOSAL);
+    session.shows("y yes · n no · Esc declines");
+    assert!(
+        session
+            .visible()
+            .contains("changing files needs approval by default"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\x1b[200~my draft\x1b[201~", "› my draft");
+    session.type_until(b"r", "Decline with reason");
+    session.type_until(b"\x1b[200~Keep draft\ry\x1b[201~", "Keep draft");
+    assert!(!session.visible().contains("Done."));
+    session.type_until(b"\x7f\x7f please\r", "Done.");
+    session.idle();
+    session.shows("› my draft");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    let after = fs::metadata(&notes).unwrap();
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(after.ino(), before.ino());
+    let log = session_log(&workspace);
+    let output = super::resume::recorded_output(&log, "edit-1");
+    assert!(
+        output.starts_with("Declined") && output.ends_with("Keep draft please"),
+        "{output}"
+    );
+    assert!(!output.contains("my draft"));
+}
+
+#[test]
+fn escaping_a_reason_returns_to_review_without_approving() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", "Esc declines");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"rskip this", "skip this");
+    session.type_until(b"\x1b", "Review first");
+    session.send(b"y\r");
+    session.shows("went to the draft");
+    session.shows("y yes · n no · Esc declines");
+    session.type_until(b"n", "Done.");
+    session.idle();
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    assert!(
+        !super::resume::recorded_output(&session_log(&workspace), "edit-1").contains("skip this")
+    );
+}
+
+#[test]
+fn a_long_reason_never_sends_silently_and_ctrl_c_still_stops() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Finish the notes\r", "r reason");
+    session.type_until(b"r\r", "Decline with reason");
+    session.type_until(
+        format!("\x1b[200~{}\x1b[201~\r", "x".repeat(2049)).as_bytes(),
+        "Shorten to 2048 bytes",
+    );
+    session.type_until(b"\x03", "Stopped.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    assert!(
+        !super::resume::recorded_output(&session_log(&workspace), "edit-1").contains("User reason")
+    );
+}
+
+#[test]
+fn a_command_decline_sends_the_reason_in_the_next_request_only_as_tool_output() {
+    use super::scenario::{Part, bodies, output, shape, stream};
+    let workspace = Workspace::new();
+    let call = Part::Call {
+        id: "create",
+        name: "shell",
+        arguments: json!({"command":"echo unsafe > marker"}).to_string(),
+    };
+    let server = Server::start(vec![
+        Reply::stream(&stream(1, &[call])),
+        Reply::stream(TEXT),
+    ]);
+    let mut session = Session::responses(&workspace, &server, &["--model", "window-model"]);
+    session.type_until(b"Make a marker\r", "r reason");
+    session.shows("Why · the command uses a redirection to a file");
+    session.type_until(b"rKeep the directory clean\r", "Hello, world.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.work().join("marker").exists());
+    let requests = bodies(&server, 2);
+    assert_eq!(
+        shape(&requests[1]),
+        [
+            "user",
+            "function_call create",
+            "function_call_output create"
+        ]
+    );
+    assert!(output(&requests[1], "create").ends_with("User reason: Keep the directory clean"));
+    assert!(server.finish().is_empty());
+}

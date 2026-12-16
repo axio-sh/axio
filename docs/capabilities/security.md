@@ -74,9 +74,12 @@ in the target architecture. The user-facing behaviour is in
 - **Verification.** Unit test; PTY script
 - **Stage.** 05 · **Status.** Partially implemented: the interactive
   session asks before every call the default rules do not allow, and
-  statements 2 to 4 hold there. Statement 1 holds except for a reason:
-  the model receives a refusal that starts with `Declined`, and no
-  reason can be typed yet. The approval is bound to the change it shows,
+  statements 1 to 4 hold there. Pressing `r` opens an optional reason
+  editor. The model receives a refusal that starts with `Declined` and
+  includes the submitted explanation. See
+  `a_decline_reason_reaches_the_tool_result_without_touching_the_file_or_draft`
+  and `a_command_decline_sends_the_reason_in_the_next_request_only_as_tool_output`.
+  The approval is bound to the change it shows,
   which is worked out again before the call runs, but not yet to a hash
   of the policy. A command's prompt offers `Yes, once`, `Yes for this
   session` ([SEC-006](#sec-006--remembered-approvals-with-explicit-scope))

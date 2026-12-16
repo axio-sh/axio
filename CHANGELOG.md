@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- See why a tool needs approval and press `r` to decline with a reason while keeping your draft. ([#179](https://github.com/umbral-au/axio/pull/179))
 - Follow the current task above the draft and use `/tasks` to see the full plan after resuming or branching. ([#177](https://github.com/umbral-au/axio/pull/177))
 - Press Enter while a tool runs to steer the next step, or Alt+Enter to keep a separate follow-up. ([#175](https://github.com/umbral-au/axio/pull/175))
 - Run queued follow-ups as separate turns and use `/queue edit N` or `/queue drop N` to manage individual prompts. ([#173](https://github.com/umbral-au/axio/pull/173))

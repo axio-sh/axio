@@ -219,8 +219,11 @@ enum Backend {
     Broken(String),
 }
 
+const REASON_BYTES: usize = 2048;
+
 /// An approval, or the trust question, waiting for the user.
 struct Pending {
+    reason: Option<Box<axio_term::Editor>>,
     diff: Option<diff::View>,
     full_diff: Option<axio_runtime::files::ReviewDiff>,
     title: String,
@@ -296,6 +299,8 @@ enum Picker {
 enum Reply {
     /// The worker, for a call.
     Call(Sender<Answer>),
+    /// A file mention is checked before any request goes to the model.
+    Attachment(Sender<Answer>),
     /// This thread, for the trust of the folder's settings.
     Trust,
     /// This thread, for continuing a session recorded in another folder.
@@ -1027,7 +1032,7 @@ impl Session {
                     }
                     continue;
                 }
-                if self.diff_event(&event) {
+                if self.reason_event(&event) || self.diff_event(&event) {
                     continue;
                 }
                 if let Some(Picker::Workspace(view)) = &mut self.picker
@@ -1140,6 +1145,40 @@ impl Session {
         Ok(())
     }
 
+    // Keep the draft and approval shortcuts out of the reason editor.
+    fn reason_event(&mut self, event: &Event) -> bool {
+        let Some(pending) = &mut self.approval else {
+            return false;
+        };
+        let Some(editor) = &mut pending.reason else {
+            return false;
+        };
+        match event {
+            Event::Paste(text) => editor.paste(text),
+            Event::Key(key)
+                if *key == axio_term::Key::ctrl('c') || *key == axio_term::Key::ctrl('z') =>
+            {
+                return false;
+            }
+            Event::Key(key) if *key == axio_term::Key::plain(KeyCode::Escape) => {
+                pending.reason = None;
+                self.control.open_prompt(Instant::now());
+            }
+            Event::Key(key) if *key == axio_term::Key::plain(KeyCode::Enter) => {
+                let text = editor.expanded();
+                let reason = text.trim();
+                if !reason.is_empty() && reason.len() <= REASON_BYTES {
+                    self.answer(Some(Answer::No(Some(reason.to_owned()))));
+                }
+            }
+            Event::Key(key) => {
+                editor.key(*key);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
             Command::Submit(text) => self.submit(text),
@@ -1156,7 +1195,7 @@ impl Session {
                         ..
                     })
                 );
-                self.answer((!stopping && !later).then_some(Answer::No));
+                self.answer((!stopping && !later).then_some(Answer::No(None)));
             }
             Command::Answer(key) => {
                 let plain = key.mods.without(Modifiers::SHIFT).is_empty();
@@ -1164,6 +1203,11 @@ impl Session {
                     return Ok(false);
                 };
                 match key.code {
+                    KeyCode::Char('r' | 'R')
+                        if plain && matches!(pending.reply, Reply::Call(_)) =>
+                    {
+                        pending.reason = Some(Box::new(axio_term::Editor::new()));
+                    }
                     KeyCode::Char('d') if plain && pending.has_diff() => {
                         pending.diff = Some(diff::View::default());
                     }
@@ -1239,7 +1283,7 @@ impl Session {
     fn choose(&mut self, pick: Pick) {
         match pick {
             Pick::Yes => self.answer(Some(Answer::Yes)),
-            Pick::No => self.answer(Some(Answer::No)),
+            Pick::No => self.answer(Some(Answer::No(None))),
             Pick::Session => {
                 let rules = self
                     .approval
@@ -1259,7 +1303,7 @@ impl Session {
         let pending = self.approval.take();
         self.control.close();
         match pending.map(|pending| pending.reply) {
-            Some(Reply::Call(reply)) => {
+            Some(Reply::Call(reply) | Reply::Attachment(reply)) => {
                 if let Some(answer) = answer {
                     let _ = reply.send(answer);
                 }
@@ -3105,13 +3149,19 @@ impl Session {
                 }
             }
             Update::Approval(Approval {
+                can_explain,
                 full_diff,
                 title,
                 rows,
                 session,
                 reply,
             }) => {
-                self.open(title, rows, session, Reply::Call(reply), full_diff);
+                let reply = if can_explain {
+                    Reply::Call(reply)
+                } else {
+                    Reply::Attachment(reply)
+                };
+                self.open(title, rows, session, reply, full_diff);
             }
             Update::Compacting(title) => {
                 self.status.context = None;
@@ -3313,12 +3363,13 @@ impl Session {
             self.picker = None;
         }
         self.approval = Some(Pending {
+            reason: None,
             diff: None,
             full_diff,
             title,
             rows,
             picked: match reply {
-                Reply::Call(_) => Pick::Yes,
+                Reply::Call(_) | Reply::Attachment(_) => Pick::Yes,
                 Reply::Trust | Reply::Elsewhere => Pick::No,
             },
             session,

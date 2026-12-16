@@ -1678,7 +1678,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 05 · **Status.** Partially implemented: statements 1 to 3
   hold for the interactive session's approvals. A pasted `y` and Enter,
   and a key typed as the approval appears, go to the draft, the approval
-  says so, and nothing runs until a key after the guard answers. Keys
+  says so, and nothing runs until a key after the guard answers.
+  Returning from the decline editor restarts the guard. See
+  `escaping_a_reason_returns_to_review_without_approving` and
+  `a_long_reason_never_sends_silently_and_ctrl_c_still_stops`. Keys
   sent with a draft do not count as typed before a prompt. Questions and
   setup prompts do not exist yet, and no replay script covers prompts.
   Evidence: `crates/axio-term/src/control/tests.rs`

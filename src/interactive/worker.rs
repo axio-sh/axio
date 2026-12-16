@@ -214,6 +214,7 @@ pub(super) struct Retrying {
 
 /// A call that needs the user's approval.
 pub(super) struct Approval {
+    pub(super) can_explain: bool,
     pub(super) full_diff: Option<axio_runtime::files::ReviewDiff>,
     pub(super) title: String,
     pub(super) rows: Vec<(String, Shade)>,
@@ -224,10 +225,10 @@ pub(super) struct Approval {
 }
 
 /// The user's answer to an approval.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub(super) enum Answer {
     Yes,
-    No,
+    No(Option<String>),
     /// The turn stopped, or the interface went away.
     Stopped,
 }
@@ -476,9 +477,12 @@ impl Worker {
             }
             if verdict.decision == Decision::Ask {
                 let call = Call::new("mention", files::READ, &arguments);
-                match self.tools.ask(&turn.stop_token(), &call, None, None, None) {
+                match self
+                    .tools
+                    .ask(&turn.stop_token(), &call, None, None, None, None)
+                {
                     Ok(Answer::Yes) => {}
-                    Ok(Answer::No) => {
+                    Ok(Answer::No(_)) => {
                         return Err(AttachError::Failed(format!(
                             "Declined reading {}. Nothing was sent.",
                             spec.path
@@ -1107,13 +1111,19 @@ impl Tools {
                     preview.as_ref(),
                     session,
                     full_diff,
+                    Some(&verdict.reason),
                 )? {
                     Answer::Yes => {}
-                    Answer::No => {
+                    Answer::No(reason) => {
                         let title = format!("Declined: {}", wording::action(&call));
-                        let details = wording::details(&call, DECLINED, None);
+                        let mut refusal = DECLINED.to_owned();
+                        if let Some(reason) = reason {
+                            refusal.push_str("\nUser reason: ");
+                            refusal.push_str(&reason);
+                        }
+                        let details = wording::details(&call, &refusal, None);
                         self.finish(key, title, false, String::new(), details);
-                        batch.refuse(index, DECLINED.into())?;
+                        batch.refuse(index, refusal)?;
                         continue;
                     }
                     Answer::Stopped => {
@@ -1191,6 +1201,7 @@ impl Tools {
         preview: Option<&Preview>,
         session: Option<Vec<Rule>>,
         full_diff: Option<axio_runtime::files::ReviewDiff>,
+        why: Option<&str>,
     ) -> Result<Answer, Stop> {
         let (reply, answers) = mpsc::channel();
         let wake = reply.clone();
@@ -1222,7 +1233,11 @@ impl Tools {
                 rows.push((format!("  {text}"), Shade::Context));
             }
         }
+        if let Some(why) = why {
+            rows.push((format!("Why · {why}"), Shade::Note));
+        }
         let approval = Approval {
+            can_explain: why.is_some(),
             full_diff,
             title: wording::proposal(call, preview),
             rows,
