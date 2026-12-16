@@ -25,7 +25,10 @@ impl Status {
 impl Session {
     fn model_label(&self) -> String {
         self.current_model().unwrap_or_else(|| match self.backend {
-            super::Backend::None => "Axio".into(),
+            super::Backend::None if self.settings.model().is_some() => {
+                "Setup needed · /provider".into()
+            }
+            super::Backend::None => "No model · /provider".into(),
             super::Backend::Broken(_) => "Setup needed".into(),
             _ => "Offline script".into(),
         })
@@ -61,7 +64,9 @@ impl Session {
                 "Resume with {}",
                 super::resume_command(id, &self.settings)
             ));
-        } else {
+        } else if matches!(self.backend, super::Backend::None) {
+            lines.push("Ctrl+G opens provider setup and keeps your draft".into());
+        } else if !matches!(self.backend, super::Backend::Broken(_)) {
             lines.push("New session · send a prompt to start recording".into());
         }
         lines.push("/permissions shows the active rules · /usage shows totals".into());

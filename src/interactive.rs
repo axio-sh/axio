@@ -101,8 +101,8 @@ use wording::Shade;
 use worker::{Answer, Approval, Job, Retrying, Running, Tools, UndoUpdate, Update, Worker};
 
 const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
-                        Enter starts /provider · Ctrl+G opens it with a draft · axio auth set PROVIDER.\n\
-                        /help lists providers and commands · Ctrl+D exits.";
+                        Enter opens /provider · Ctrl+G keeps your draft.\n\
+                        Keys: axio auth set PROVIDER · /help for commands · Ctrl+D exits.";
 const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
     anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\

@@ -539,6 +539,7 @@ fn setup_recovers_a_missing_builtin_key_locally() {
         &[],
     );
     session.shows("OPENCODE_GO_API_KEY");
+    assert!(session.visible().contains("Setup needed · /provider"));
     session.type_until(b"\r", "Enter add key");
     session.type_until(b"\r", "input hidden");
     session.send(b"synthetic-onboarding-only\r");
