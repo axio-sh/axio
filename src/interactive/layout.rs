@@ -67,6 +67,9 @@ impl Session {
     }
 
     fn panel_rows(&mut self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
+        if let Some((title, start)) = &self.searching {
+            above.push(vec![(wording::running_for(title, start.elapsed()), DIM)]);
+        }
         for text in &self.queued {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);

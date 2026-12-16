@@ -134,6 +134,7 @@ pub(super) enum Update {
     Retrying(Retrying),
     /// A command started; Esc stops it.
     Started {
+        search: bool,
         key: u64,
         title: String,
     },
@@ -145,6 +146,7 @@ pub(super) enum Update {
     /// A call ended, or was refused or declined, with text below its row
     /// and the details its row opens to.
     Finished {
+        operation: Option<super::activity::Operation>,
         key: u64,
         title: String,
         failed: bool,
@@ -980,6 +982,7 @@ impl Tools {
 
     fn finish(&self, key: u64, title: String, failed: bool, body: String, details: String) {
         self.send(Update::Finished {
+            operation: None,
             key,
             title,
             failed,
@@ -1184,6 +1187,7 @@ impl Tools {
             Ok(registration) => registration,
             Err(stop) => {
                 self.send(Update::Started {
+                    search: false,
                     key,
                     title: wording::running(call),
                 });
@@ -1207,6 +1211,7 @@ impl Tools {
             &cancel,
             || {
                 self.send(Update::Started {
+                    search: false,
                     key,
                     title: wording::running(call),
                 });
@@ -1292,6 +1297,7 @@ impl Tools {
         })?;
         self.running.begin(cancel.clone());
         self.send(Update::Started {
+            search: false,
             key,
             title: wording::running(call),
         });
@@ -1370,6 +1376,7 @@ impl Tools {
             })?);
             self.running.begin(cancel.clone());
             self.send(Update::Started {
+                search,
                 key,
                 title: wording::running(call),
             });
@@ -1402,6 +1409,26 @@ impl Tools {
             Some(Err(failure)) => Err(failure.to_string()),
             None => Err(format!("{} is not a file tool.", call.name)),
         };
+        use super::activity::Operation;
+        let operation = match &result {
+            Ok(done) if call.name == files::READ => {
+                // Each returned source line ends with LF before the range note.
+                Some(Operation::Read(
+                    done.output.bytes().filter(|&b| b == b'\n').count(),
+                ))
+            }
+            Ok(done)
+                if search
+                    && !by_user
+                    && done
+                        .found
+                        .as_ref()
+                        .is_some_and(|found| found.stopped.is_none()) =>
+            {
+                Some(Operation::Search)
+            }
+            _ => None,
+        };
         let (title, failed, body, result) = match result {
             Ok(done) => {
                 let mut stopped = false;
@@ -1427,7 +1454,14 @@ impl Tools {
         let diff = preview
             .filter(|_| !failed)
             .map(|preview| preview.diff.as_str());
-        self.finish(key, title, failed, body, wording::details(call, text, diff));
+        self.send(Update::Finished {
+            key,
+            title,
+            failed,
+            body,
+            details: wording::details(call, text, diff),
+            operation,
+        });
         batch.report(index, self.shell.processes().noted(result))
     }
 }
