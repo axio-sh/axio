@@ -143,6 +143,26 @@ where available and only modifyOtherKeys under tmux. `\` then Enter and
 Ctrl+J work everywhere. History is per repository, local and deletable.
 An unsent draft survives pickers, prompts, interrupts and restarts.
 
+**Custom shortcuts.** In the user configuration folder, create
+`keybindings.conf` and restart Axio. Run `/keybindings` to see
+active replacements. Project files cannot change them.
+
+```text
+# Default key = replacement keys
+Ctrl+R = F8, Alt+R
+F3 = F9
+```
+
+This example moves prompt search to F8 or Alt+R and the workspace to
+F9. List the original key on the right too if you want to keep it.
+To exchange two keys, give each a line. Names ignore case. Use Ctrl,
+Alt or Shift with a letter, arrow, Home, End, PageUp, PageDown, Tab,
+Enter, Backspace, Delete, Escape or F1 through F12. Some terminals
+send identical codes for different combinations. A duplicate or
+conflict reports its line and keeps all defaults. Ctrl+C stays fixed.
+Plain typing, approval answers and hidden credential entry retain
+their usual keys. Some hints show default keys.
+
 **External editor.** While idle, press Ctrl+X then Ctrl+E within
 two seconds. Axio opens a temporary Markdown file with the full
 draft, including folded pastes. Set `VISUAL` or, if empty, `EDITOR`

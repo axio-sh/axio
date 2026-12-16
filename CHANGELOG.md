@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Set multiple shortcuts in the user’s `keybindings.conf`. Conflicts report the line and keep the defaults. ([#153](https://github.com/umbral-au/axio/pull/153))
+
 - Press Ctrl+X then Ctrl+E while idle to edit the draft in `VISUAL` or `EDITOR` and return to Axio for review. ([#151](https://github.com/umbral-au/axio/pull/151))
 
 - Ctrl+R shows the matching line of multiline prompts. Down past the newest prompt restores your original draft after recall. ([#149](https://github.com/umbral-au/axio/pull/149))
