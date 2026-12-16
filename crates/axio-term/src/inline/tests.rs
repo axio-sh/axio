@@ -1280,3 +1280,26 @@ fn prompt_marks_follow_committed_prompts_once_and_never_enter_plain_text() {
         }
     }
 }
+
+#[test]
+fn committed_links_keep_the_exact_visible_target_and_plain_mode_stays_plain() {
+    let source = "[docs](https://example.org/docs)\nhttps://user@example.org\nhttps://example.org/very-long-address-that-wraps\n";
+    for plain in [true, false] {
+        let mut inline = Inline::new(
+            size(32, 12),
+            Capabilities {
+                plain,
+                ..Default::default()
+            },
+        )
+        .with_links(None);
+        let bytes = stream_text(&mut inline, source, 1);
+        let raw = String::from_utf8_lossy(&bytes);
+        assert_eq!(raw.matches("\x1b]8;;").count(), if plain { 0 } else { 2 });
+        if !plain {
+            assert!(raw.contains(
+                "\x1b]8;;https://example.org/docs\x1b\\https://example.org/docs\x1b]8;;\x1b\\"
+            ));
+        }
+    }
+}

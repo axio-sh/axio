@@ -51,7 +51,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-040 | Search the session in the detail view |  | 07 | Partially implemented |
 | TUI-041 | Mouse wheel in full-screen views |  | 13 | Implemented |
 | TUI-042 | Jump between prompts |  | 13 | Partially implemented |
-| TUI-043 | Terminal hyperlinks |  | 07 | Planned |
+| TUI-043 | Terminal hyperlinks |  | 07 | Partially implemented |
 | TUI-044 | Live activity with elapsed time | ✓ | 05 | Partially implemented |
 | TUI-045 | Status line | ✓ | 05 | Partially implemented |
 | TUI-046 | Startup header and hints |  | 13 | Deferred |
@@ -1289,7 +1289,15 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. An OSC 8 sequence inside model output is not passed through.
   3. A path to an executable file is not linked.
 - **Verification.** Unit test; replay.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Untrusted text](../interaction.md#showing-work)
+- **Stage.** 07 · **Status.** Partially implemented. Styled reply
+  prose links intact ASCII HTTP(S) targets and relative workspace
+  files with extensions, including optional line numbers. Local file
+  links skip symlinks, executable files and SSH sessions. Windows limits
+  targets to selected source and text extensions. Terminal click handling
+  is unverified. See `only_visible_web_targets_and_regular_workspace_files_become_links`,
+  `committed_links_keep_the_exact_visible_target_and_plain_mode_stays_plain`
+  and `links_preserve_balanced_parentheses_and_ignore_invalid_authorities`.
+  **Docs.** [Untrusted text](../interaction.md#showing-work)
 
 ## TUI-044 · Live activity with elapsed time
 

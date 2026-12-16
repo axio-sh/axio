@@ -31,6 +31,7 @@ use crate::style::{Capabilities, Style, sgr, theme};
 use crate::text::{Pool, Row, Span, clusters, push_grouped, truncate, wrap};
 use crate::transcript::{Block, Kind, Notice, Outcome, Transcript};
 
+mod links;
 #[cfg(test)]
 mod tests;
 
@@ -79,6 +80,7 @@ pub enum Drawn {
 /// Draws a [`Transcript`] inline. See the [module](self) documentation.
 #[derive(Debug)]
 pub struct Inline {
+    links: Option<links::Links>,
     size: Size,
     caps: Capabilities,
     /// The live region as the terminal shows it once the pending frame
@@ -114,6 +116,7 @@ impl Inline {
     /// command line.
     pub fn new(size: Size, caps: Capabilities) -> Inline {
         Inline {
+            links: None,
             size,
             caps,
             shown: Vec::new(),
@@ -129,6 +132,15 @@ impl Inline {
             sent: 0,
             last: None,
         }
+    }
+
+    /// Link visible URLs in committed prose and, with a local workspace,
+    /// regular non-executable files beneath its canonical root.
+    pub fn with_links(mut self, root: Option<&std::path::Path>) -> Self {
+        self.links = Some(links::Links {
+            root: root.and_then(|path| path.canonicalize().ok()),
+        });
+        self
     }
 
     pub fn size(&self) -> Size {
@@ -269,7 +281,7 @@ impl Inline {
         let back = out.len();
         out.extend_from_slice(b"\r\x1b[J");
         let cols = usize::from(self.size.cols);
-        let writer = Writer::Styled(caps);
+        let writer = Writer::Styled(caps, self.links.as_ref());
         let committed = commit(
             transcript,
             out,
@@ -376,7 +388,9 @@ fn line(out: &mut Vec<u8>, spans: &[Span], caps: Capabilities) {
 }
 
 /// Writes one committed row with its styles, closing them at the end.
-fn row_line(out: &mut Vec<u8>, row: &Row, caps: Capabilities) {
+fn row_line(out: &mut Vec<u8>, row: &Row, caps: Capabilities, links: &[links::Link]) {
+    let mut links = links.iter().peekable();
+    let mut offset = 0;
     let mut current = Style::PLAIN;
     for column in 0..row.width() {
         let (text, width, style) = row.cell(column);
@@ -388,7 +402,19 @@ fn row_line(out: &mut Vec<u8>, row: &Row, caps: Capabilities) {
             sgr(out, style);
             current = style;
         }
+        if let Some(link) = links.peek()
+            && link.start == offset
+        {
+            out.extend_from_slice(b"\x1b]8;;");
+            out.extend_from_slice(link.target.as_bytes());
+            out.extend_from_slice(b"\x1b\\");
+        }
         out.extend_from_slice(text.as_bytes());
+        offset += text.len();
+        if links.peek().is_some_and(|link| link.end == offset) {
+            out.extend_from_slice(b"\x1b]8;;\x1b\\");
+            links.next();
+        }
     }
     if current != Style::PLAIN {
         sgr(out, Style::PLAIN);
@@ -407,16 +433,16 @@ fn plain_line(out: &mut Vec<u8>, spans: &[Span]) {
 
 /// How committed lines are written.
 #[derive(Clone, Copy)]
-enum Writer {
-    Styled(Capabilities),
+enum Writer<'a> {
+    Styled(Capabilities, Option<&'a links::Links>),
     /// Plain mode: no escape sequence and no wrapping.
     Plain,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn spans(self, out: &mut Vec<u8>, spans: &[Span]) {
         match self {
-            Writer::Styled(caps) => line(out, spans, caps),
+            Writer::Styled(caps, _) => line(out, spans, caps),
             Writer::Plain => plain_line(out, spans),
         }
     }
@@ -433,10 +459,10 @@ impl Writer {
         pool: &mut Pool,
     ) {
         match self {
-            Writer::Styled(caps) => {
+            Writer::Styled(caps, _) => {
                 wrap(spans, cols, indent, rows, pool);
                 for row in rows.iter() {
-                    row_line(out, row, caps);
+                    row_line(out, row, caps, &[]);
                 }
                 pool.give(rows);
             }
@@ -454,14 +480,21 @@ impl Writer {
         pool: &mut Pool,
     ) {
         let fit = match self {
-            Writer::Styled(_) => Fit::Scrollback(cols),
+            Writer::Styled(..) => Fit::Scrollback(cols),
             Writer::Plain => Fit::Plain,
         };
         for item in items.drain(..) {
             lay_out(&item, fit, rows, pool);
-            for row in rows.iter() {
+            for (i, row) in rows.iter().enumerate() {
                 match self {
-                    Writer::Styled(caps) => row_line(out, row, caps),
+                    Writer::Styled(caps, links) => {
+                        let targets = links
+                            .filter(|_| matches!(item, Item::Prose { .. }))
+                            .map_or_else(Vec::new, |links| {
+                                links.scan(row.text(), i == 0, i + 1 == rows.len())
+                            });
+                        row_line(out, row, caps, &targets);
+                    }
                     Writer::Plain => {
                         for column in 0..row.width() {
                             out.extend_from_slice(row.cell(column).0.as_bytes());
@@ -553,7 +586,7 @@ fn separated(last: Option<Group>, group: Group) -> bool {
 
 /// Commits the blank row a block starts after, if any, before its first
 /// row.
-fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut Block) {
+fn open(out: &mut Vec<u8>, writer: Writer<'_>, last: &mut Option<Group>, block: &mut Block) {
     if block.started {
         return;
     }
@@ -562,7 +595,7 @@ fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut
     if !block.compact && separated(*last, group) {
         writer.spans(out, &[]);
     }
-    if group == Group::Prompt && matches!(writer, Writer::Styled(_)) {
+    if group == Group::Prompt && matches!(writer, Writer::Styled(..)) {
         out.extend_from_slice(b"\x1b]133;A\x07");
     }
     *last = Some(group);
@@ -573,7 +606,7 @@ fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut
 #[allow(clippy::too_many_arguments)]
 fn commit_line(
     out: &mut Vec<u8>,
-    writer: Writer,
+    writer: Writer<'_>,
     kind: Kind,
     index: usize,
     text: &str,
@@ -597,7 +630,7 @@ fn commit_line(
 fn commit(
     transcript: &mut Transcript,
     out: &mut Vec<u8>,
-    writer: Writer,
+    writer: Writer<'_>,
     cols: usize,
     pool: &mut Pool,
     last: &mut Option<Group>,
