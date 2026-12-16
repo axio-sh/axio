@@ -1986,3 +1986,32 @@ fn idle_exit_warning_clears_without_a_key() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn unconfigured_status_gives_a_next_step_instead_of_naming_a_model() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch_as("axio-dev", &workspace, None, &[], &[]);
+    session.shows("Ask Axio");
+    let screen = session.visible();
+    assert!(
+        screen.contains("No model · /provider") && screen.contains("axio-dev auth set"),
+        "{screen}"
+    );
+    session.type_until(b"/status\r", "Workspace:");
+    let status = session.contents();
+    assert!(status.contains("Model: No model · /provider"), "{status}");
+    assert!(
+        !status.contains("send a prompt to start recording"),
+        "{status}"
+    );
+    session.type_until(b"my draft", "› my draft");
+    session.type_until(b"\x07", "Choose a model");
+    session.send(b"\x1b");
+    session.until("setup closed with draft intact", |s| {
+        !s.contains("Choose a model") && s.contains("› my draft")
+    });
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().exists());
+}

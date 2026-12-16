@@ -42,6 +42,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Point to `/provider` in the footer and `/status` when setup is incomplete. ([#125](https://github.com/umbral-au/axio/pull/125))
+
 - On macOS, Axio reuses one successful ChatGPT Keychain unlock while
   it runs. Browsing models no longer requests stored API key values.
 - Opening `@` refreshes files changed outside Axio, including renames.

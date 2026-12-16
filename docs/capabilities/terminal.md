@@ -1239,7 +1239,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      hidden.
 - **Verification.** Unit test of layout; replay.
 - **Stage.** 05 · **Status.** Partially implemented. The editor fits
-  the model, context, spend, folder, turn count and details hint. Reviews
+  the model, context, spend, folder, turn count and details hint. Before
+  setup, the footer and `/status` point to `/provider` and distinguish a
+  missing model from incomplete setup. See
+  `unconfigured_status_gives_a_next_step_instead_of_naming_a_model` and
+  `setup_recovers_a_missing_builtin_key_locally`. Reviews
   and pickers take focus. Permission mode, sandbox status, pending count
   and field preferences remain open. See `src/interactive/status.rs` and
   `tests/cli/interactive.rs` (`first_frame_shows_active_model_and_folder_without_a_request`,
