@@ -54,6 +54,10 @@ between results and Esc clears the filter. Otherwise Esc closes the view without
 it and stops an active turn. Approvals and turn completion return to
 the inline editor with the draft intact.
 
+The inspector tab shows running calls and recent output. Left and Right
+choose a call. Enter toggles a completed result between its preview
+and its recorded detail. Reading results never repeats a call.
+
 **Headless and protocol modes.** Without a terminal, or when `axio ask`
 runs one prompt, Axio never enters raw mode or prompts. Answers go to
 stdout and diagnostics to stderr; `--json` writes the event stream to

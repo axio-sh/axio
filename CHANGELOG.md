@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Follow running calls and press Enter to expand or collapse completed results in the inspector. ([#137](https://github.com/umbral-au/axio/pull/137))
+
 - Search recent prompts and replies with `/` in the full-screen workspace, including after resume. ([#136](https://github.com/umbral-au/axio/pull/136))
 
 - Complete design options with Tab, jump across drafts with Ctrl+Home and Ctrl+End, and edit folded pastes with F6. ([#135](https://github.com/umbral-au/axio/pull/135))

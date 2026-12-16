@@ -792,6 +792,7 @@ struct Session {
 
 /// The row of a running call, whose sentence counts the seconds.
 struct LiveRow {
+    preview: String,
     id: BlockId,
     /// The sentence without the time.
     title: String,
@@ -2727,6 +2728,7 @@ impl Session {
                 Update::Text(_)
                 | Update::Step
                 | Update::Discarded
+                | Update::Progress { .. }
                 | Update::Started { .. }
                 | Update::Finished { .. }
                 | Update::Compacting(_)
@@ -2795,6 +2797,7 @@ impl Session {
                 }
                 let id = self.transcript.output(&title);
                 let row = LiveRow {
+                    preview: String::new(),
                     id,
                     title,
                     started: Instant::now(),
@@ -2804,8 +2807,10 @@ impl Session {
                 self.control.set_work(Work::Tool);
             }
             Update::Progress { key, lines } => {
-                if let Some(row) = self.rows.get(&key) {
+                if let Some(row) = self.rows.get_mut(&key) {
                     self.transcript.replace(row.id, &lines);
+                    let start = lines.ceil_char_boundary(lines.len().saturating_sub(8192));
+                    row.preview = lines[start..].to_owned();
                 }
             }
             Update::RefreshFiles => self.index_stale = true,
