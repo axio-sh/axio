@@ -161,6 +161,22 @@ impl Session {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
             above.extend(sessions.rows(space, std::time::SystemTime::now()));
+        } else if let Some(Picker::Copy { blocks, picked }) = &self.picker {
+            above.push(vec![(
+                format!("Copy code · {}/{}", picked + 1, blocks.len()),
+                BOLD,
+            )]);
+            let room = half.saturating_sub(above.len() + 2).max(1);
+            let start = picked.saturating_sub(room - 1);
+            for (row, (number, preview)) in blocks.iter().enumerate().skip(start).take(room) {
+                let (mark, style) = if row == *picked {
+                    ("›", CHOSEN)
+                } else {
+                    (" ", Style::PLAIN)
+                };
+                above.push(vec![(format!("{mark} {number} · {preview}"), style)]);
+            }
+            above.push(vec![("↑ ↓ choose · Enter copy · Esc cancel".into(), DIM)]);
         } else if let Some(Picker::Details(picked)) = self.picker {
             above.push(vec![("Open which activity?".into(), BOLD)]);
             let room = half.saturating_sub(above.len() + 2).max(1);

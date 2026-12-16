@@ -29,7 +29,7 @@ impl Answer {
         }
     }
 
-    pub(super) fn copy(&self, arg: &str, out: &mut impl Write) -> Result<(), &'static str> {
+    fn clean(&self) -> Result<String, &'static str> {
         if self.overflow {
             return Err("Reply too large for terminal copy. Select it in scrollback.");
         }
@@ -37,10 +37,38 @@ impl Answer {
         if clean.is_empty() {
             return Err("No completed reply to copy.");
         }
+        Ok(clean)
+    }
+
+    pub(super) fn blocks(&self) -> Result<Vec<(usize, String)>, &'static str> {
+        let clean = self.clean()?;
+        let blocks: Vec<_> = axio_term::code_blocks(&clean)
+            .enumerate()
+            .filter(|(_, block)| !block.is_empty())
+            .map(|(i, block)| {
+                let preview = block
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("(whitespace)")
+                    .replace('\t', "    ");
+                (i + 1, preview)
+            })
+            .collect();
+        if blocks.is_empty() {
+            return Err("No complete code blocks to copy.");
+        }
+        Ok(blocks)
+    }
+
+    pub(super) fn copy(&self, arg: &str, out: &mut impl Write) -> Result<(), &'static str> {
+        let clean = self.clean()?;
         let selected = if arg.is_empty() {
             clean.as_str()
         } else {
-            let n = arg.parse::<usize>().map_err(|_| "Use /copy or /copy N.")?;
+            let n = arg
+                .parse::<usize>()
+                .map_err(|_| "Use /copy, /copy code or /copy N.")?;
             axio_term::code_block(&clean, n)
                 .filter(|s| !s.is_empty())
                 .ok_or("No such code block in this reply.")?

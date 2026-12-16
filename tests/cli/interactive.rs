@@ -43,6 +43,7 @@ struct Model {
     state: State,
     params: Vec<u8>,
     replies: Vec<u8>,
+    capture: Option<Vec<u8>>,
 }
 
 #[derive(Default, PartialEq)]
@@ -55,6 +56,9 @@ enum State {
 
 impl Model {
     fn feed(&mut self, bytes: &[u8]) {
+        if let Some(output) = &mut self.capture {
+            output.extend_from_slice(bytes);
+        }
         for &byte in bytes {
             match (&self.state, byte) {
                 (_, 0x18) => self.state = State::Ground,

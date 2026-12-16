@@ -278,6 +278,10 @@ enum Picker {
     Branch(usize),
     /// Ctrl+O: the picked activity row, newest first.
     Details(usize),
+    Copy {
+        blocks: Vec<(usize, String)>,
+        picked: usize,
+    },
     Sessions(Sessions),
     Models(Box<models::Picker>),
     /// `/undo`: conflict prompt waiting for `r`, `d` or `Esc`.
@@ -1589,15 +1593,16 @@ impl Session {
                     "Use /activity grouped or /activity each.",
                 ),
             },
-            Name::Copy => {
-                match self.answer.copy(rest, &mut io::stdout().lock()) {
-                    Ok(()) => self.transcript.notice(
-                        Notice::Info,
-                        "Clipboard request sent. Your terminal decides whether to allow it.",
-                    ),
-                    Err(why) => self.transcript.notice(Notice::Failure, why),
-                };
-            }
+            Name::Copy if rest == "code" => match self.answer.blocks() {
+                Ok(blocks) => {
+                    self.picker = Some(Picker::Copy { blocks, picked: 0 });
+                    self.control.open_picker();
+                }
+                Err(why) => {
+                    self.transcript.notice(Notice::Failure, why);
+                }
+            },
+            Name::Copy => self.copy_reply(rest),
             Name::Composer => {
                 self.design.frame = match rest {
                     "bare" => "bare",
@@ -2505,6 +2510,16 @@ impl Session {
         }
     }
 
+    fn copy_reply(&mut self, rest: &str) {
+        match self.answer.copy(rest, &mut io::stdout().lock()) {
+            Ok(()) => self.transcript.notice(
+                Notice::Info,
+                "Clipboard request sent. Your terminal decides whether to allow it.",
+            ),
+            Err(why) => self.transcript.notice(Notice::Failure, why),
+        };
+    }
+
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
             Some(Picker::Workspace(view)) => {
@@ -2563,6 +2578,17 @@ impl Session {
                             search.picked = next;
                         }
                     }
+                }
+                return;
+            }
+            Some(Picker::Copy { blocks, picked }) => {
+                if let Some(next) = palette::navigate(*picked, blocks.len(), key.code) {
+                    *picked = next;
+                } else if key == axio_term::Key::plain(KeyCode::Enter) {
+                    let number = blocks[*picked].0;
+                    self.picker = None;
+                    self.control.close();
+                    self.copy_reply(&number.to_string());
                 }
                 return;
             }

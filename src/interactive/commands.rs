@@ -177,8 +177,8 @@ pub(super) const COMMANDS: [Spec; 25] = [
     Spec {
         name: Name::Copy,
         word: "/copy",
-        args: "[N]",
-        summary: "Copy the last reply or fenced block N",
+        args: "[code|N]",
+        summary: "Copy the last reply, choose code or copy block N",
         busy: Some("Wait for the reply to finish before copying."),
     },
     Spec {
