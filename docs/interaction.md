@@ -48,7 +48,9 @@ questions stay inline.
 
 F3 or `/inspect` opens a read-only view even while a turn runs. The
 workspace follows the latest reply until you scroll back. End resumes
-following. Esc closes the view without interrupting work. Ctrl+C closes
+following. In the workspace, / searches the last 100 prompts and
+their reply previews. Enter keeps the filter, Left and Right move
+between results and Esc clears the filter. Otherwise Esc closes the view without interrupting work. Ctrl+C closes
 it and stops an active turn. Approvals and turn completion return to
 the inline editor with the draft intact.
 

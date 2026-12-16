@@ -1170,3 +1170,48 @@ fn tab_completes_design_arguments_without_running_or_erasing_undo() {
     assert!(session.exit().success());
     assert!(logs(&workspace).is_empty());
 }
+
+#[test]
+fn workspace_searches_resumed_answers_and_leaves_the_draft_alone() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "past.json",
+        r#"{"replies":[[{"text":"Quartz hills."}],[{"text":"Cobalt sea."}]]}"#,
+    );
+    let script = workspace.0.join("past.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    for (prompt, answer) in [
+        ("First question", "Quartz hills."),
+        ("Last question", "Cobalt sea."),
+    ] {
+        session.type_until(format!("{prompt}\r").as_bytes(), answer);
+        session.idle();
+    }
+    session.type_until(b"\x1bOR", "AXIO / workspace");
+    session.type_until(b"\x1b[C", "Quartz hills.");
+    assert!(session.visible().contains("Quartz hills."));
+    session.type_until(b"q", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+
+    let mut session = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    session.type_until(b"my draft\x1bOR", "AXIO / workspace");
+    session.type_until(b"/quARTz", "Quartz hills.");
+    let screen = session.visible();
+    assert!(
+        screen.contains("First question") && !screen.contains("Last question"),
+        "{screen}"
+    );
+    session.type_until(b"zzz", "No matching turns");
+    session.type_until(b"\x1b", "Cobalt sea.");
+    session.type_until(b"/first question\r", "Quartz hills.");
+    session.type_until(b"q", "› my draft");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/new\r", "Started a new session");
+    session.type_until(b"\x1bOR", "AXIO / workspace");
+    session.type_until(b"/quartz", "No matching turns");
+    session.send(b"\x1b");
+    session.type_until(b"q", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

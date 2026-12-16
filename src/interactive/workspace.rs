@@ -5,6 +5,49 @@ use std::io::{self, Write};
 
 const MODES: [&str; 4] = ["workspace", "inspector", "review", "command-centre"];
 
+const TURNS: usize = 100;
+
+#[derive(Default)]
+pub(super) struct Replies(std::collections::BTreeMap<usize, String>);
+
+impl Replies {
+    pub fn record(&mut self, index: usize, answer: &str) {
+        self.0.insert(index, answer.to_owned());
+        if self.0.len() > TURNS {
+            self.0.pop_first();
+        }
+    }
+
+    pub fn truncate(&mut self, index: usize) {
+        self.0.retain(|i, _| *i < index);
+    }
+
+    pub fn restore(&mut self, branch: &super::Branch) {
+        self.0.clear();
+        let mut index = branch.prompts.len();
+        let mut last = None;
+        for entry in branch.history.entries().iter().rev() {
+            match entry {
+                super::Entry::Item(super::Item::Message { text }) if last.is_none() => {
+                    last = Some(text)
+                }
+                super::Entry::Prompt(_) => {
+                    index -= 1;
+                    let mut answer = super::copy::Answer::default();
+                    if let Some(text) = last.take() {
+                        answer.append(text);
+                    }
+                    self.record(index, answer.preview());
+                    if self.0.len() == TURNS {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 type Position = (Size, usize, usize, usize, usize);
 
 #[derive(Default)]
@@ -14,11 +57,58 @@ pub(super) struct Workspace {
     selected: usize,
     scroll: usize,
     follow: bool,
+    filter: Option<String>,
+    editing: bool,
     split: usize,
     count: usize,
 }
 
 impl Workspace {
+    pub(super) fn search_event(&mut self, event: &axio_term::Event) -> bool {
+        use axio_term::{Event, Key, Modifiers};
+        if self.mode != 0 {
+            return false;
+        }
+        let Event::Key(key) = event else {
+            return self.editing && matches!(event, Event::Paste(_));
+        };
+        if *key == Key::plain(KeyCode::Escape) && self.filter.is_some() {
+            self.filter = None;
+            self.editing = false;
+        } else if !self.editing {
+            if *key != Key::char('/') {
+                return false;
+            }
+            self.filter = Some(String::new());
+            self.editing = true;
+        } else {
+            let query = self.filter.as_mut().unwrap();
+            match key.code {
+                KeyCode::Backspace => {
+                    query.pop();
+                }
+                KeyCode::Char(c)
+                    if key.mods.without(Modifiers::SHIFT).is_empty() && !c.is_control() =>
+                {
+                    if query.len() < 128 {
+                        query.push(c);
+                    }
+                }
+                KeyCode::Enter => {
+                    self.editing = false;
+                    self.invalidate();
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        self.selected = 0;
+        self.scroll = 0;
+        self.follow = false;
+        self.invalidate();
+        true
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.painted = None;
     }
@@ -40,6 +130,8 @@ impl Workspace {
         }
         match code {
             KeyCode::Tab => {
+                self.filter = None;
+                self.editing = false;
                 self.mode = (self.mode + 1) % MODES.len();
                 self.selected = 0;
                 self.scroll = 0;
@@ -173,25 +265,36 @@ impl Session {
         let mut body = String::new();
         match view.mode {
             0 => {
-                let mut prompts = self
+                let query = view.filter.as_deref().unwrap_or("").to_lowercase();
+                let pending = self
                     .pending_prompt
-                    .iter()
-                    .chain(self.prompts.iter().rev())
-                    .take(100);
-                side.extend(
-                    prompts
-                        .clone()
-                        .map(|p| p.lines().next().unwrap_or("").to_owned()),
-                );
-                if let Some(prompt) = prompts.nth(view.selected) {
-                    body.push_str("› ");
-                    body.push_str(prompt);
-                    body.push_str("\n\n");
+                    .as_deref()
+                    .map(|p| (p, self.answer.preview()));
+                let past = self.prompts.iter().enumerate().rev().map(|(i, p)| {
+                    (
+                        p.as_str(),
+                        self.replies.0.get(&i).map(String::as_str).unwrap_or(""),
+                    )
+                });
+                for (prompt, answer) in pending.into_iter().chain(past).take(TURNS) {
+                    if !query.is_empty()
+                        && !prompt.to_lowercase().contains(&query)
+                        && !answer.to_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    if side.len() == view.selected {
+                        body = format!("› {prompt}\n\n{answer}");
+                    }
+                    side.push(prompt.lines().next().unwrap_or("").to_owned());
                 }
-                if view.selected == 0 {
-                    body.push_str(self.answer.preview());
-                } else {
-                    body.push_str("Only the latest reply is held in this view. Earlier answers remain in scrollback.");
+                if side.is_empty() {
+                    body = if query.is_empty() {
+                        "No turns yet."
+                    } else {
+                        "No matching turns."
+                    }
+                    .into();
                 }
             }
             1 | 2 => {
@@ -261,6 +364,20 @@ impl Session {
             };
             *rows.last_mut().unwrap() = format!("{stage} · Esc close · Ctrl+C stop · Tab view");
         }
+        if view.mode == 0 && rows.len() > 1 {
+            if let Some(query) = &view.filter {
+                let hint = if view.editing {
+                    "Enter accept"
+                } else {
+                    "← → turn"
+                };
+                rows[0] = format!("Find · {} matches · {hint} · Esc clear", side.len());
+                *rows.last_mut().unwrap() = format!("/ {query}");
+            } else if !live {
+                *rows.last_mut().unwrap() =
+                    "F3 or Esc close · / find · ← → turn · ↑ ↓ scroll · Tab view".into();
+            }
+        }
         self.terminal.show_view(&rows, size)?;
         view.painted = Some(view.position(size));
         Ok(())
@@ -270,6 +387,20 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replies_drop_old_and_abandoned_turns() {
+        let mut replies = Replies::default();
+        for index in 0..=TURNS {
+            replies.record(index, "old");
+        }
+        assert_eq!(replies.0.len(), TURNS);
+        assert!(!replies.0.contains_key(&0));
+        replies.truncate(2);
+        replies.record(2, "new");
+        assert_eq!(replies.0.len(), 2);
+        assert_eq!(replies.0[&2], "new");
+    }
 
     #[test]
     fn live_workspace_tracks_the_tail_until_the_reader_scrolls_back() {

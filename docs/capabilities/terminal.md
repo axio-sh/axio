@@ -48,7 +48,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-037 | Detail view | ✓ | 07 | Partially implemented |
 | TUI-038 | Styled prompt cards |  | 13 | Deferred |
 | TUI-039 | Reasoning display control |  | 05 | Planned |
-| TUI-040 | Search the session in the detail view |  | 07 | Planned |
+| TUI-040 | Search the session in the detail view |  | 07 | Partially implemented |
 | TUI-041 | Mouse wheel in full-screen views |  | 13 | Planned |
 | TUI-042 | Jump between prompts |  | 13 | Planned |
 | TUI-043 | Terminal hyperlinks |  | 07 | Planned |
@@ -1155,7 +1155,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   1. A search finds matches inside folded command output.
   2. Next and previous move between matches in order.
 - **Verification.** Unit test; PTY script (interaction scenario 16).
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Surfaces](../interaction.md#surfaces)
+- **Stage.** 07 · **Status.** Partially implemented. In the workspace,
+  / filters up to 100 recent prompts and their 48 KiB reply previews,
+  including after resume. Left and Right navigate results. Full-log
+  search and folded tool output remain open. See
+  `workspace_searches_resumed_answers_and_leaves_the_draft_alone`
+  and `replies_drop_old_and_abandoned_turns`. · **Docs.** [Surfaces](../interaction.md#surfaces)
 
 ## TUI-041 · Mouse wheel in full-screen views
 

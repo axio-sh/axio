@@ -377,6 +377,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         turn: None,
         text: None,
         answer: copy::Answer::default(),
+        replies: workspace::Replies::default(),
         reply: Vec::new(),
         rows: HashMap::new(),
         details: VecDeque::new(),
@@ -726,6 +727,7 @@ struct Session {
     /// breaks off abandons.
     reply: Vec<BlockId>,
     answer: copy::Answer,
+    replies: workspace::Replies,
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, LiveRow>,
     /// Finished activity rows and their details, oldest first.
@@ -927,6 +929,11 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                if let Some(Picker::Workspace(view)) = &mut self.picker
+                    && view.search_event(&event)
+                {
+                    continue;
+                }
                 if let Event::Key(key) = &event
                     && *key == axio_term::Key::plain(KeyCode::Tab)
                     && let Some(value) = self.completion()
@@ -1243,7 +1250,8 @@ impl Session {
                 self.transcript.notice(Notice::Info, &self.setup_hint());
             }
             Backend::Ready(model) => {
-                if let Log::Continue { spent, .. } = &model.log {
+                if let Log::Continue { spent, branch, .. } = &model.log {
+                    self.replies.restore(branch);
                     self.usage_details = Some(crate::usage::details(None, spent, None));
                     self.status.cost = spent.cost();
                 }
@@ -2209,6 +2217,7 @@ impl Session {
         self.status = status::Status::default();
         self.usage_details = None;
         self.prompts.clear();
+        self.replies = workspace::Replies::default();
         self.details.clear();
         self.answer = copy::Answer::default();
         self.approved = Arc::default();
@@ -2577,6 +2586,7 @@ impl Session {
         self.details.clear();
         self.answer = copy::Answer::default();
         self.prompts = prompt_texts(&branch);
+        self.replies.restore(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
         self.approved = Arc::default();
@@ -2877,6 +2887,7 @@ impl Session {
                         self.status.context = None;
                         self.answer = copy::Answer::default();
                         self.details.clear();
+                        self.replies.truncate(index);
                         let text = sessions::restore_branch(
                             &mut self.prompts,
                             index,
@@ -3089,6 +3100,8 @@ impl Session {
             self.answer = copy::Answer::default();
         }
         if let Some(text) = self.pending_prompt.take() {
+            self.replies
+                .record(self.prompts.len(), self.answer.preview());
             self.prompts.push(text);
         }
         if let Some(id) = self.text.take() {
