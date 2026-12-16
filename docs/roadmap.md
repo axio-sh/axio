@@ -2,15 +2,14 @@
 
 ## Current position
 
-The [alpha candidate](alpha.md) can be built from source. The
-[publication checklist](alpha.md#before-publication) covers what remains
-before a public prerelease. Stage 07 has scripted coverage, 11 of 11
-passing [first-usable live runs](#07--first-usable) and every past fix
-passing live on three models. Its
-[acceptance](#07--first-usable) now needs only the release rehearsal on
-the candidate commit that
+[`v0.1.0-alpha.1`](https://github.com/umbral-au/axio/releases/tag/v0.1.0-alpha.1)
+is published as an unsigned prerelease from `581fc33`
+([first alpha](alpha.md)). Stage 07 is
+[accepted](#07--first-usable) on the evidence
 [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
-sets out.
+sets out: 11 of 11 passing first-usable live runs, every past fix
+passing live on three models and the release rehearsal on the release
+commit.
 
 | Work | Implemented | Still open |
 | --- | --- | --- |
@@ -291,13 +290,16 @@ they start.
     2.0 to 3.5 million tokens and used 2.39 million. Every other pass
     was within the fix's own allowance. The paid runs cost US$1.14 of
     the month's US$10 cap.
-  - **Acceptance, pending the rehearsal.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
+  - **Accepted, 16 December 2026.** [Decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
     replaced the two weeks of maintainer use with evidence gathered now:
     repeated first-usable live runs with their pass rate, a live check
     on real bugs from Axio's own history and the release rehearsal on
-    the candidate commit. The first two are recorded above; the
-    rehearsal remains. Defects found later are filed as issues that
-    name the commit `axio --version` shows.
+    the candidate commit. The first two are recorded above. The
+    [release rehearsal](https://github.com/umbral-au/axio/actions/runs/49686208349)
+    passed on Linux, macOS and Windows at `581fc33`, and the
+    [release run](https://github.com/umbral-au/axio/actions/runs/49687410992)
+    built `v0.1.0-alpha.1` from the same commit. Defects found later
+    are filed as issues that name the commit `axio --version` shows.
 
 ### 08 · Providers and context
 
@@ -361,7 +363,8 @@ scenario as a fixture, and retired the temporary `demo` command.
   the Stage 07 task on OpenCode Go within its token bound and the
   subscription's usage. Its first run passed on 15 December 2026 UTC,
   and 11 of 11 runs have passed ([Stage 07](#07--first-usable)).
-- **Acceptance.** Stage 07's acceptance needs the evidence
+- **Acceptance.** Stage 07 was accepted on 16 December 2026 on the
+  evidence
   [decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)
   sets out.
 

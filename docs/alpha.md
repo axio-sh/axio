@@ -3,6 +3,9 @@
 The first alpha is `0.1.0-alpha.1`. It ships as an opt-in GitHub
 prerelease of unsigned archives with published SHA-256 checksums
 ([decision 28](decisions.md#28--stage-07-acceptance-and-the-unsigned-alpha)).
+[`v0.1.0-alpha.1`](https://github.com/umbral-au/axio/releases/tag/v0.1.0-alpha.1)
+was published on 16 December 2026 from `581fc33`, after the rehearsal
+and the release run passed on all three platforms.
 Signing and notarisation follow in a [later release](#later-releases).
 The version in Cargo implies no release. Only the owner publishes one.
 
