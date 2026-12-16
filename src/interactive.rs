@@ -2485,11 +2485,10 @@ impl Session {
             Some(Picker::Branch(row)) => *row,
             Some(Picker::Search(search)) => {
                 match (key.code, key.mods) {
-                    (KeyCode::Char('r'), Modifiers::CTRL) | (KeyCode::Down, _) => {
+                    (KeyCode::Char('r'), Modifiers::CTRL) => {
                         let count = search.matches(&self.prompts).len();
                         search.picked = (search.picked + 1).min(count.saturating_sub(1));
                     }
-                    (KeyCode::Up, _) => search.picked = search.picked.saturating_sub(1),
                     (KeyCode::Backspace, _) => search.edit(None),
                     (KeyCode::Char(c), Modifiers::NONE | Modifiers::SHIFT) => search.edit(Some(c)),
                     (KeyCode::Enter, _) => {
@@ -2497,11 +2496,16 @@ impl Session {
                         self.picker = None;
                         self.control.close();
                         if let Some(at) = found {
-                            self.history.reset();
-                            self.control.editor_mut().set_text(&self.prompts[at]);
+                            self.history
+                                .select(&self.prompts, at, self.control.editor_mut());
                         }
                     }
-                    _ => {}
+                    (code, _) => {
+                        let count = search.matches(&self.prompts).len();
+                        if let Some(next) = palette::navigate(search.picked, count, code) {
+                            search.picked = next;
+                        }
+                    }
                 }
                 return;
             }

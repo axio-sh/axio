@@ -195,7 +195,11 @@ are explicit here and omitted from the short turn line.
 prompts on this branch. Down past the newest returns to the draft.
 Ctrl+R searches the last 10,000 prompts, keeping up to 200 matches.
 If a turn finishes during search, reopen Ctrl+R to include its prompt.
-Enter fills the editor. Esc or Ctrl+C restores the original draft.
+The preview shows the first line containing the match. Home and End
+jump to the first and last results. Page Up and Page Down move five
+results at a time. Enter fills the editor. Down past the newest prompt
+returns to the original draft, including its cursor and folded pastes.
+Esc or Ctrl+C cancels the search.
 
 **Choosing a model.** Open `/provider [NAME]` to browse providers or
 `/model` to start at the active model, even if unlisted. At 60 columns

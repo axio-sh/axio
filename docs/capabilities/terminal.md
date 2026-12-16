@@ -632,6 +632,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   branch, resumed ones included, and Down returns to newer prompts and
   then to the draft, whose placeholders are kept. Ctrl+R finds an earlier
   prompt by substring, ignoring case; Esc cancels and leaves the draft.
+  The result shows the matching line. Home, End and page keys move
+  through results. After selection, Down past the newest prompt
+  restores the draft, cursor and folded pastes. See
+  `selecting_history_twice_preserves_the_initial_cursor_and_paste` and
+  `search_shows_the_line_that_matched`.
   The list stays fixed as a turn finishes
   (`finishing_a_turn_does_not_move_an_open_search`). A recalled prompt
   only fills the draft. Menus, pickers and prompts keep

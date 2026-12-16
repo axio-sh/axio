@@ -36,16 +36,19 @@ impl History {
             Some(0) => return false,
             Some(at) => at - 1,
             None => match prompts.len().checked_sub(1) {
-                Some(at) => {
-                    self.draft = Some(editor.draft());
-                    at
-                }
+                Some(at) => at,
                 None => return false,
             },
         };
+        self.select(prompts, at, editor);
+        true
+    }
+
+    /// Searches and arrow navigation share the draft from before the first recall.
+    pub(super) fn select(&mut self, prompts: &[String], at: usize, editor: &mut Editor) {
+        self.draft.get_or_insert_with(|| editor.draft());
         self.at = Some(at);
         editor.set_text(&prompts[at]);
-        true
     }
 
     /// Shows the prompt after the one shown, or the kept draft after the
@@ -112,6 +115,14 @@ impl Search {
         }
         self.matches.take();
         self.picked = 0;
+    }
+
+    pub(super) fn preview<'a>(&self, prompt: &'a str) -> &'a str {
+        let query = self.query.to_lowercase();
+        prompt
+            .lines()
+            .find(|line| query.is_empty() || line.to_lowercase().contains(&query))
+            .unwrap_or("")
     }
 
     pub(super) fn matches(&self, prompts: &[String]) -> &[usize] {
