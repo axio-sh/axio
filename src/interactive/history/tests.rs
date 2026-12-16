@@ -34,6 +34,36 @@ fn up_recalls_older_prompts_and_down_returns_to_the_draft() {
 }
 
 #[test]
+fn selecting_history_twice_preserves_the_initial_cursor_and_paste() {
+    let prompts = prompts();
+    let mut history = History::default();
+    let mut editor = Editor::new();
+    let paste = "long\n".repeat(32);
+    editor.paste(&paste);
+    editor.key(Key::char('a'));
+    editor.key(Key::plain(KeyCode::Left));
+    let cursor = editor.cursor();
+    history.select(&prompts, 1, &mut editor);
+    assert_eq!(editor.text(), prompts[1]);
+    history.select(&prompts, 2, &mut editor);
+    assert!(history.newer(&prompts, &mut editor));
+    assert_eq!(editor.cursor(), cursor);
+    assert!(editor.text().starts_with("[Pasted text"));
+    assert_eq!(editor.take(), format!("{paste}a"));
+}
+
+#[test]
+fn search_shows_the_line_that_matched() {
+    let mut search = Search::new(1);
+    let prompt = "unrelated\nFind My File\nmore";
+    assert_eq!(search.preview(prompt), "unrelated");
+    for c in "my file".chars() {
+        search.edit(Some(c));
+    }
+    assert_eq!(search.preview(prompt), "Find My File");
+}
+
+#[test]
 fn no_prompts_leave_the_draft_alone() {
     let mut history = History::default();
     let mut editor = Editor::new();

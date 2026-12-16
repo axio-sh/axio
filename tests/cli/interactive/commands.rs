@@ -606,6 +606,7 @@ fn setup_history_search_only_fills_the_draft_and_cancel_preserves_it() {
                 .nth(1)
                 .is_some_and(|line| line.contains("› Summarise the file"))
     });
+    session.type_until(b"\x1b[B", "› New draft");
     session.send(b"\x15\x04");
     assert!(session.exit().success());
     assert_eq!(

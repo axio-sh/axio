@@ -194,7 +194,7 @@ impl Session {
             let room = half.saturating_sub(above.len() + 2).max(1);
             let start = search.picked.saturating_sub(room - 1);
             for (row, &at) in matches.iter().enumerate().skip(start).take(room) {
-                let first = self.prompts[at].lines().next().unwrap_or("");
+                let preview = search.preview(&self.prompts[at]);
                 let style = if row == search.picked {
                     CHOSEN
                 } else {
@@ -204,7 +204,7 @@ impl Session {
                     format!(
                         "{}{}",
                         if row == search.picked { "▸ " } else { "  " },
-                        first
+                        preview
                     ),
                     style,
                 )]);
