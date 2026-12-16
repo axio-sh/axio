@@ -472,11 +472,12 @@ impl Session {
                     return;
                 }
                 format!(
-                    "Appearance shortcut: {}. Choose f2, f4 or off. {} details · {} history · {} providers.{}",
+                    "Appearance shortcut: {}. Choose f2, f4 or off. {} details · {} history · {} providers · {} activity.{}",
                     self.design.shortcut,
                     self.bindings.label(axio_term::Key::ctrl('o')),
                     self.bindings.label(axio_term::Key::ctrl('r')),
                     self.bindings.label(axio_term::Key::ctrl('g')),
+                    self.bindings.label(axio_term::Key::ctrl('t')),
                     self.bindings.summary()
                 )
             }

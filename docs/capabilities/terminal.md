@@ -1194,7 +1194,14 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   1. By default, reasoning occupies one row with elapsed time.
   2. Ctrl+T toggles dimmed summaries for current and later turns.
 - **Verification.** Unit test; scripted provider fixture; replay.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Reasoning and folding](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented. Responses shows
+  elapsed time and Ctrl+T toggles the latest completed summary and
+  recent activity. The dimmed preview reads at most 4 KiB of summary
+  text and uses up to six rows. Other formats supply activity only.
+  See `summary_fold_preserves_the_draft_and_only_shows_provider_summaries`,
+  `activity_fold_excludes_unlabelled_reasoning` and
+  `folded_summary_marks_the_cut_and_drops_discarded_content`.
+  **Docs.** [Reasoning and folding](../interaction.md#showing-work)
 
 ## TUI-040 · Search the session in the detail view
 

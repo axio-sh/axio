@@ -59,3 +59,83 @@ impl Group {
         }
     }
 }
+
+#[derive(Default)]
+pub(super) struct Fold {
+    pub calls: usize,
+    started: Option<std::time::Instant>,
+    summary: Option<(u64, String)>,
+}
+
+impl Fold {
+    pub fn start(&mut self) {
+        self.started = Some(std::time::Instant::now());
+        self.summary = None;
+    }
+
+    pub fn finish(&mut self, text: String) {
+        if let Some(start) = self.started.take()
+            && !text.trim().is_empty()
+        {
+            self.summary = Some((start.elapsed().as_secs(), text));
+        }
+    }
+
+    pub fn clear_summary(&mut self) {
+        self.started = None;
+        self.summary = None;
+    }
+
+    pub fn heading(&self) -> Option<String> {
+        if let Some(start) = self.started {
+            return Some(format!("Thinking · {} s", start.elapsed().as_secs()));
+        }
+        self.summary
+            .as_ref()
+            .map(|(secs, _)| format!("Thought · {secs} s"))
+    }
+
+    pub fn preview(&self, width: usize, room: usize) -> Vec<String> {
+        let mut rows: Vec<String> = Vec::new();
+        let Some((_, text)) = &self.summary else {
+            return rows;
+        };
+        for line in text.lines() {
+            let mut rest = line;
+            while !rest.is_empty() {
+                if rows.len() == room {
+                    if let Some(last) = rows.last_mut() {
+                        let (part, _) = axio_term::split_at_width(last, width.saturating_sub(1));
+                        *last = format!("{part}…");
+                    }
+                    return rows;
+                }
+                let (part, tail) = axio_term::split_at_width(rest, width);
+                if part.is_empty() {
+                    break;
+                }
+                rows.push(part.to_owned());
+                rest = tail;
+            }
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_summary_marks_the_cut_and_drops_discarded_content() {
+        let mut fold = Fold::default();
+        fold.start();
+        assert!(fold.heading().unwrap().starts_with("Thinking · "));
+        fold.finish("line\nmore\nlast".into());
+        assert_eq!(fold.preview(10, 2), ["line", "more…"]);
+        assert_eq!(fold.preview(4, 1), ["lin…"]);
+        fold.clear_summary();
+        assert!(fold.preview(10, 2).is_empty());
+        assert!(fold.heading().is_none());
+    }
+}

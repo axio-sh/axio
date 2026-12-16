@@ -127,6 +127,40 @@ impl Session {
                 ]);
             }
         }
+        if self.picker.is_none()
+            && self.approval.is_none()
+            && self.pending_change.is_none()
+            && self.queued.is_empty()
+            && !self.stopping
+            && self.retrying.is_none()
+        {
+            let room = half.saturating_sub(above.len() + 3).min(7);
+            if room > 0 && (self.expanded || self.fold.heading().is_some()) {
+                let key = self.bindings.label(axio_term::Key::ctrl('t'));
+                let calls = self.fold.calls;
+                let heading = self.fold.heading().unwrap_or_else(|| {
+                    format!(
+                        "Activity · {calls} {}",
+                        if calls == 1 { "call" } else { "calls" }
+                    )
+                });
+                let action = if self.expanded { "fold" } else { "expand" };
+                above.push(vec![(format!("{heading} · {key} {action}"), DIM)]);
+                if self.expanded {
+                    let preview = self.fold.preview(cols.saturating_sub(2), room - 1);
+                    let left = room - 1 - preview.len();
+                    for line in preview {
+                        above.push(vec![(format!("  {line}"), DIM)]);
+                    }
+                    for detail in self.details.iter().rev().take(calls.min(left)) {
+                        above.push(vec![(
+                            format!("  {}", axio_term::sanitize(&detail.title)),
+                            DIM,
+                        )]);
+                    }
+                }
+            }
+        }
         for text in &self.queued {
             let first = text.lines().next().unwrap_or("");
             above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
