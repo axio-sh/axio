@@ -1220,8 +1220,16 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   including after resume. Left and Right navigate results. Each turn
   opens at its first match, with inverse video across wrapped rows.
   See `search_reveals_a_wrapped_match_and_respects_manual_scroll` and
-  `search_highlights_whole_graphemes_after_expanding_lowercase`. Full-log
-  search and folded tool output remain open. See
+  `search_highlights_whole_graphemes_after_expanding_lowercase`.
+  In the idle inspector, / and Enter search the recorded branch across
+  prompts, replies, call descriptions and folded results, including
+  before compaction. Next and previous wrap between individual matches.
+  External output files and reasoning are excluded. See
+  `inspector_searches_folded_results_after_resume_and_respects_the_branch`,
+  `inspector_tracks_running_output_then_expands_and_folds_the_result`,
+  `a_scripted_summary_replaces_the_older_items_with_its_ledger`,
+  `clearing_search_ignores_a_late_result`,
+  `adjacent_search_results_are_individually_navigable`,
   `workspace_searches_resumed_answers_and_leaves_the_draft_alone`
   and `replies_drop_old_and_abandoned_turns`. · **Docs.** [Surfaces](../interaction.md#surfaces)
 

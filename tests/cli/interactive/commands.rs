@@ -1273,6 +1273,47 @@ fn tab_completes_design_arguments_without_running_or_erasing_undo() {
 }
 
 #[test]
+fn inspector_searches_folded_results_after_resume_and_respects_the_branch() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/data.txt",
+        &format!("first quartz\n{}last QUARTZ\n", "between\n".repeat(60)),
+    );
+    workspace.put("find.json", r#"{"replies":[
+        [{"reasoning":"hidden quartz"},{"tool_call":{"id":"read","name":"read_file","arguments":{"path":"data.txt"}}}],
+        [{"text":"Read complete."}],
+        [{"text":"Abandoned quartz."}]
+    ]}"#);
+    let script = workspace.0.join("find.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"Look\r", "Read complete.");
+    session.idle();
+    session.type_until(b"More\r", "Abandoned quartz.");
+    session.idle();
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    workspace.put("work/data.txt", "changed on disk");
+    let mut session = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    session.type_until(b"draft\x1bOR\t", "AXIO / inspector");
+    session.type_until(b"/quartz\r", "Session · 1/3");
+    session.shows("first quartz");
+    session.type_until(b"n", "last QUARTZ");
+    session.shows("Session · 2/3");
+    session.type_until(b"n", "Abandoned quartz.");
+    session.type_until(b"p", "last QUARTZ");
+    session.type_until(b"\x1b", "AXIO / inspector");
+    session.type_until(b"q", "› draft");
+    session.type_until(b"\x15/branch\r", "Branch before which prompt?");
+    session.type_until(b"\r", "Branched before");
+    session.type_until(b"\x1bOR\t", "AXIO / inspector");
+    session.type_until(b"/quartz\r", "Session · 1/2");
+    assert!(!session.visible().contains("Abandoned"));
+    session.type_until(b"q", "› More");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn workspace_searches_resumed_answers_and_leaves_the_draft_alone() {
     let workspace = Workspace::new();
     workspace.put(
@@ -1354,6 +1395,8 @@ fn inspector_tracks_running_output_then_expands_and_folds_the_result() {
     session.type_until(b"\r", "final-output");
     session.type_until(b"\r", "Enter expand");
     assert!(!session.visible().contains("final-output"));
+    session.type_until(b"/final-output\r", "Session · 1/1 · Result");
+    session.shows("final-output");
     session.type_until(b"q", "Ask Axio");
     session.send(b"\x04");
     assert!(session.exit().success());

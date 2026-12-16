@@ -90,6 +90,7 @@ mod mentions;
 pub(crate) mod models;
 mod palette;
 mod permissions;
+mod session_search;
 pub(crate) mod sessions;
 mod status;
 mod undo;
@@ -146,6 +147,7 @@ enum Message {
     Worker(Update),
     /// This folder's sessions, for the `/resume` picker.
     Sessions(Result<Listing, String>),
+    Matches(std::sync::Weak<()>, session_search::Results),
     /// The workspace file index, or why it could not be built. `generation`
     /// drops a result from an index that was cancelled.
     Index {
@@ -907,6 +909,11 @@ impl Session {
                     }
                     Message::InputClosed => exit = true,
                     Message::Worker(update) => self.update(update),
+                    Message::Matches(token, result) => {
+                        if let Some(Picker::Workspace(view)) = &mut self.picker {
+                            view.found(token, result);
+                        }
+                    }
                     Message::Sessions(listed) => {
                         if let Some(Picker::Sessions(sessions @ Sessions::Loading)) =
                             &mut self.picker
@@ -1012,6 +1019,9 @@ impl Session {
                 if let Some(Picker::Workspace(view)) = &mut self.picker
                     && view.search_event(&event)
                 {
+                    if let Some(request) = view.request() {
+                        self.search_session(request);
+                    }
                     continue;
                 }
                 if let Event::Key(key) = &event

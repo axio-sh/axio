@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Search recorded prompts, replies and folded tool results with `/` in the F3 inspector. ([#169](https://github.com/umbral-au/axio/pull/169))
 - Toggle recent activity and available Responses summaries above the draft with Ctrl+T. ([#167](https://github.com/umbral-au/axio/pull/167))
 - Read crowded Markdown tables with compact columns or stacked labels. ([#165](https://github.com/umbral-au/axio/pull/165))
 - Preview and choose a fenced block with `/copy code`. ([#163](https://github.com/umbral-au/axio/pull/163))
