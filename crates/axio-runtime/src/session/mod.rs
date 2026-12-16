@@ -1012,8 +1012,8 @@ impl Writer {
     }
 
     /// Records one event of a Core turn. Items are written in transcript
-    /// order, and a commit precedes each request and each batch of tool
-    /// calls, so a step is durable before the next one starts and a call
+    /// order, items of a reply Core discarded are never written, and a
+    /// commit precedes each request and each batch of tool calls, so a step is durable before the next one starts and a call
     /// is durable before it runs. The turn's end appends an interruption
     /// marker when it stopped early, then commits. Core ignores errors
     /// from the final events, so a host checks [`Writer::commit`] after
@@ -1022,6 +1022,12 @@ impl Writer {
         match event {
             Event::ItemCompleted { id, item, .. } => {
                 self.done.push((id, item.clone()));
+                Ok(())
+            }
+            // A reply that broke off is sent again; nothing of it is kept.
+            // Its items are still held, as no request or call followed.
+            Event::ReplyDiscarded { ids } => {
+                self.done.retain(|(id, _)| !ids.contains(id));
                 Ok(())
             }
             Event::StepStarted { .. }

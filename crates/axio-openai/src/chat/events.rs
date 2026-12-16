@@ -206,8 +206,9 @@ impl State {
 
     /// An error chunk. A rate limit or an overload before any delta left
     /// nothing in Core, so the request can be sent again, and an overflow
-    /// of the context then can be sent once compacted; anything else is a
-    /// failure. The error's string code is read, or else its type, and
+    /// of the context then can be sent once compacted. An overload later,
+    /// or a server error at any point, broke the reply off. Anything else
+    /// is a failure. The error's string code is read, or else its type, and
     /// a numeric code as the status some servers give; never its message.
     fn fault(&self, data: &str) -> Error {
         #[derive(Deserialize)]
@@ -244,12 +245,13 @@ impl State {
                 Busy::RateLimit
             }
             (Some(503 | 529), _) | (_, Some("overloaded_error")) => Busy::Overloaded,
+            (Some(500 | 502 | 504), _) | (_, Some("server_error" | "api_error")) => Busy::Server,
             _ => return Error::Failed,
         };
-        if begun {
-            Error::Failed
-        } else {
-            Error::Busy(busy)
+        match (begun, busy) {
+            (false, Busy::RateLimit | Busy::Overloaded) => Error::Busy(busy),
+            (true, Busy::RateLimit) => Error::Failed,
+            _ => Error::Broken(busy),
         }
     }
 

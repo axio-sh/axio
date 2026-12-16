@@ -242,7 +242,7 @@ fn stops_reading_at_message_stop() {
 #[test]
 fn reports_errors_and_unfinished_replies_after_their_prefix() {
     let (result, items) = decoded(ERROR);
-    assert_eq!(result, Err(Error::Failed));
+    assert_eq!(result, Err(Error::Broken(Busy::Overloaded)));
     assert_eq!(items, [message("Partial")]);
 
     let (result, items) = decoded(MAX_TOKENS);
@@ -622,13 +622,28 @@ fn a_rate_limit_or_overload_before_any_block_is_busy() {
             );
         }
     }
-    // Another error is a failure, and so is any once a block has begun.
+    // An internal error breaks the reply off wherever it comes, and so
+    // does an overload once a block has begun. A rate limit then, or any
+    // other error, is a failure.
     let api = json!({"type":"error", "error":{"type":"api_error", "message":"Synthetic."}});
-    assert_eq!(decoded(&wire(&[start, api])).0, Err(Error::Failed));
+    assert_eq!(
+        decoded(&wire(&[start.clone(), api])).0,
+        Err(Error::Broken(Busy::Server))
+    );
     let mut begun = events(ERROR);
     begun.remove(2);
     assert_eq!(
         decoded(&wire(&begun)),
-        (Err(Error::Failed), vec![message("")])
+        (Err(Error::Broken(Busy::Overloaded)), vec![message("")])
     );
+    for kind in ["rate_limit_error", "invalid_request_error"] {
+        let error = json!({"type":"error", "error":{"type":kind, "message":"Synthetic."}});
+        let mut begun = events(ERROR);
+        begun.remove(2);
+        *begun.last_mut().unwrap() = error;
+        assert_eq!(decoded(&wire(&begun)).0, Err(Error::Failed), "{kind}");
+    }
+    let other =
+        json!({"type":"error", "error":{"type":"invalid_request_error", "message":"Synthetic."}});
+    assert_eq!(decoded(&wire(&[start, other])).0, Err(Error::Failed));
 }

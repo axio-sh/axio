@@ -7,7 +7,9 @@ use std::time::Duration;
 use axio_runtime::provider::{Reason, Retry};
 
 /// The line for a wait, such as `Rate limited by openai (status 429) ·
-/// retrying in 8 s (attempt 2 of 4)`. `left` is the wait still to come,
+/// retrying in 8 s (attempt 2 of 4)`, or `The reply from anthropic ended
+/// early · discarding the partial reply · retrying in 2 s (attempt 2 of
+/// 4)` for a reply that broke off. `left` is the wait still to come,
 /// shown in whole seconds rounded up so it reads `now` only once it is
 /// over. `status` adds the failed attempt's error status.
 pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) -> String {
@@ -15,8 +17,16 @@ pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) 
         Reason::RateLimit => format!("Rate limited by {name}"),
         Reason::Overloaded => format!("{name} is overloaded"),
         Reason::Server => format!("{name} had a server error"),
+        Reason::Network if retry.broken => format!("Connection to {name} failed during the reply"),
         Reason::Network => format!("Connection to {name} failed"),
+        Reason::Truncated => format!("The reply from {name} ended early"),
         Reason::ContextLength => format!("The request was too long for {name}"),
+    };
+    // What the reply streamed is gone; the next attempt starts afresh.
+    let discarded = if retry.broken {
+        " · discarding the partial reply"
+    } else {
+        ""
     };
     // A stream that reported the failure came with status 200, which says
     // nothing about it.
@@ -29,7 +39,7 @@ pub(crate) fn retrying(name: &str, retry: &Retry, left: Duration, status: bool) 
         seconds => format!("retrying in {seconds} s"),
     };
     let (attempt, attempts) = (retry.attempt, retry.attempts);
-    format!("{cause}{status} · {wait} (attempt {attempt} of {attempts})")
+    format!("{cause}{status}{discarded} · {wait} (attempt {attempt} of {attempts})")
 }
 
 #[cfg(test)]
@@ -45,6 +55,7 @@ mod tests {
             reason,
             status,
             sent: true,
+            broken: false,
             attempt: 2,
             attempts: 4,
             delay: Duration::from_secs(8),
@@ -98,6 +109,30 @@ mod tests {
                 true
             ),
             "Connection to local failed · retrying in 2 s (attempt 2 of 4)"
+        );
+    }
+
+    #[test]
+    fn a_reply_that_broke_off_says_its_partial_reply_is_discarded() {
+        let broken = |reason| Retry {
+            broken: true,
+            ..retry(reason, Some(200))
+        };
+        let line = |reason, name| retrying(name, &broken(reason), Duration::from_secs(2), true);
+        assert_eq!(
+            line(Reason::Truncated, "opencode-go"),
+            "The reply from opencode-go ended early · discarding the partial reply · \
+             retrying in 2 s (attempt 2 of 4)"
+        );
+        assert_eq!(
+            line(Reason::Network, "anthropic"),
+            "Connection to anthropic failed during the reply · discarding the partial reply · \
+             retrying in 2 s (attempt 2 of 4)"
+        );
+        assert_eq!(
+            line(Reason::Overloaded, "anthropic"),
+            "anthropic is overloaded · discarding the partial reply · retrying in 2 s \
+             (attempt 2 of 4)"
         );
     }
 

@@ -305,7 +305,9 @@ permission modes keep working names until the first terminal release.
   `a_turn_costs_its_replies_at_the_catalogue_prices_and_the_session_keeps_the_total`
   for `step.usage`, `tests/cli/retry.rs`
   `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`
-  for `step.retrying`, and `tests/cli/compaction.rs`
+  for `step.retrying`,
+  `a_reply_that_breaks_off_is_discarded_everywhere_and_sent_again` for
+  its `broken` and `discarded` fields, and `tests/cli/compaction.rs`
   `crossing_the_threshold_compacts_before_the_next_request_and_reports_it`
   for `compaction.started` and `compaction.completed`, and
   `a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions`

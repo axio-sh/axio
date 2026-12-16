@@ -476,7 +476,12 @@ fn classifies_failures_without_bodies_or_the_key() {
             Reply::status(200, "application/json", "{}"),
             Failure::NotStream,
         ),
-        (Reply::stream(ERROR), Failure::Failed),
+        (
+            Reply::stream(ERROR),
+            Failure::Broken {
+                class: Class::Server,
+            },
+        ),
         (Reply::stream(INCOMPLETE), Failure::Incomplete),
         (Reply::stream(refusal.as_bytes()), Failure::Refusal),
         (Reply::stream(&TEXT[..TEXT.len() / 2]), Failure::Truncated),
@@ -725,7 +730,8 @@ fn a_reply_cut_off_mid_call_never_runs_the_call() {
     let cut = text.find(r#""delta":"th\""#).unwrap();
     let server = Server::start(vec![Reply::stream(&READ[..cut])]);
     let runtime = Runtime::start(Config::default()).unwrap();
-    let mut provider = provider(&server);
+    // Only the attempt that breaks off; a call it cut never runs.
+    let mut provider = provider(&server).retries(ONCE);
     let tools = [Tool::new(
         "read_file",
         "",

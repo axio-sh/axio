@@ -322,7 +322,12 @@ fn classifies_failures_without_bodies_or_the_key() {
             Reply::status(200, "application/json", "{}"),
             Failure::NotStream,
         ),
-        (Reply::stream(ERROR), Failure::Failed),
+        (
+            Reply::stream(ERROR),
+            Failure::Broken {
+                class: Class::Server,
+            },
+        ),
         (Reply::stream(LENGTH), Failure::Incomplete),
         (Reply::stream(&TEXT[..TEXT.len() / 2]), Failure::Truncated),
         (Reply::stream(b"data: [1]\n\n"), Failure::Protocol),

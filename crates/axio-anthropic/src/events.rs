@@ -251,8 +251,10 @@ impl State {
     }
 
     /// An error event. A rate limit or an overload before any block began
-    /// left nothing in Core, so the request can be sent again; anything
-    /// else is a failure. Only the error's type is read, never its message.
+    /// left nothing in Core, so the request can be sent again. An overload
+    /// or an internal error (`api_error`) later, which the API documents as
+    /// transient, broke the reply off. Anything else is a failure. Only the
+    /// error's type is read, never its message.
     fn fault(&self, data: &str) -> Error {
         #[derive(Deserialize)]
         struct Reported<'a> {
@@ -269,6 +271,8 @@ impl State {
         match (self.blocks, kind.as_ref().map(|kind| kind.0.as_ref())) {
             (0, Some("overloaded_error")) => Error::Busy(Busy::Overloaded),
             (0, Some("rate_limit_error")) => Error::Busy(Busy::RateLimit),
+            (_, Some("overloaded_error")) => Error::Broken(Busy::Overloaded),
+            (_, Some("api_error")) => Error::Broken(Busy::Server),
             _ => Error::Failed,
         }
     }

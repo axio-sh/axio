@@ -277,7 +277,11 @@ further.
   call, and `stop` ends a reply with or without calls, as some servers
   send it after calls. `length` is an incomplete reply and
   `content_filter` or a refusal is a refusal. An `error` chunk is a
-  failure, and `[DONE]` before a finish reason a body that ended early.
+  failure, unless it reports a rate limit or an overload before any
+  delta, an overload after one, or a server error (status 500, 502 or
+  504, or type `server_error` or `api_error`) anywhere, which broke the
+  reply off and can be sent again. `[DONE]` before a finish reason is a
+  body that ended early.
   After the finish a chunk may carry only usage, and the latest usage
   wins. Cached and reasoning tokens must be subsets of input and output.
   The API reports no cache writes, so their count is unknown.
@@ -311,7 +315,14 @@ because some platforms cannot interrupt it. A cancelled lookup's answer
 is discarded, and `shutdown` joins lookup threads within its grace
 period or hands back those still running. Connecting, including lookup
 and the handshake, has 10 seconds, the response head 30 seconds after
-that, and each silence between body frames 30 seconds. Only `tls.rs`
+that, and each silence between body frames 120 seconds. There is no
+deadline for the whole body, since a long reply is not a stalled one. The
+silence is long because a model that thinks without streaming its
+thinking sends nothing while it thinks: Anthropic's models stream
+thinking blocks with empty text unless a request asks for a summary. A
+live run lost a reply that had begun a thinking block and then sent
+nothing for 30 seconds, the earlier limit. A reply that falls silent past it is
+[sent again](#responses-provider) like one that broke off. Only `tls.rs`
 names the TLS library, so the Linux backend can change after
 measurement.
 
@@ -374,8 +385,10 @@ describes.
   that cannot be encoded, a transport failure by kind and phase, a
   redirect, an error status, a success without an event stream, a
   refusal, an incomplete reply, a failure the stream reported, a rate
-  limit or overload the stream reported before any output, a protocol
-  break, a size limit or a body that ended early. An error status is
+  limit or overload the stream reported before any output, an overload
+  or server error the stream reported once the reply may have begun
+  (`Failure::Broken`), a protocol break, a size limit or a body that
+  ended early. An error status is
   classified as authentication, rate limit, quota, context length,
   invalid request, overload, server error or other, from the status and
   the error's structured code, or its type when it has none, in the
@@ -383,7 +396,8 @@ describes.
   such as `invalid_request_error`, `not_found_error` or
   `request_too_large` in any of the three formats, is an invalid
   request. A `rate_limit_exceeded` error event before any output item is
-  a rate limit. A request too long for the model is known from the
+  a rate limit, and a `server_error` one at any point broke the reply
+  off. A request too long for the model is known from the
   status and structured fields first: the code `context_length_exceeded`,
   or a local server's type `exceed_context_size_error`, at any 4xx or
   5xx status. Only a 400 or 413 with no structured code and at most a
@@ -420,13 +434,30 @@ describes.
   Only a connection that failed before the request was written was
   certainly not sent. When the attempts or the window run out, the turn
   fails with the last failure, and `failure` adds how many attempts were
-  made. Nothing is sent again once any part of the reply has reached
-  Core, nor after an authentication, quota or other 4xx failure, a
-  request the stream reported as too long, which the hosts compact
-  before sending once more, a 5xx that blames the request, or any other 5xx, such as
-  501. A failed attempt reports no usage and Core sees
-  only the attempt that succeeded, so the session log and the usage
-  totals count the step once, and a retry never runs a tool again.
+  made. Nothing is sent again after an authentication, quota or other
+  4xx failure, a request the stream reported as too long, which the
+  hosts compact before sending once more, a 5xx that blames the
+  request, or any other 5xx, such as 501.
+- **Replies that break off.** A reply that breaks off once it may have
+  begun is sent again too, at most twice per request and within the
+  same four attempts and 120 s, with the same backoff: a body that
+  ended before the reply completed, a connection that failed or fell
+  silent past the body deadline while the reply was read, and an
+  overload or server error the stream reported, which the providers
+  document as transient. No tool has run then, since tools run only
+  once a reply is complete. Before the wait the provider calls Core's
+  `Stream::discard`, which drops every item the reply started, open or
+  completed, and reports them in one `Event::ReplyDiscarded`; ids are
+  not reused. The host is told the attempt broke off (`Retry::broken`),
+  with status 200 and as sent, since the provider may bill it. A
+  cancellation, a refusal, an incomplete reply, a protocol break, a
+  size limit, a too-long request and any other failure the stream
+  reported after output began end the turn as before, and so does a
+  third break, which keeps what that reply streamed.
+- **What a retry leaves.** A failed attempt reports no usage and Core
+  keeps only the attempt that succeeded, so the session log, the next
+  request, compaction and the usage totals count the step once, and a
+  retry never runs a tool again.
   A [compaction](#instructions-and-compaction)'s summary request is
   sent again by the same policy.
 
@@ -443,7 +474,13 @@ run each wire format against the same server with millisecond waits: a
 the format's own 500, a gateway's 502 page and an empty 504, then a
 reply; four overloads that end the turn with the count; a bad request,
 a refused key, a used-up quota, a too-long conversation, a 500 that
-blames the request, a 501 and a hint past the cap, each sent once; a failure after output began;
+blames the request, a 501 and a hint past the cap, each sent once;
+a reply that ends early, a transient error after output began and a
+body that stalls past a short idle deadline, each sent again with only
+the good reply in the turn's items; three breaks in a row, which end
+the turn with the last reply; a stop while a reply streams, never sent
+again; an error that is not transient and a broken frame after output
+began, each a failure;
 a too-long request known in each format from its message alone, from
 its code, from a local server's type and from the stream before any
 output, never from a message when a structured field says more, and
@@ -488,7 +525,9 @@ cancellation and failure handling.
   status is classified from the status and the error's `type`:
   `billing_error` is a used-up quota, 529 an overload. An
   `overloaded_error` or `rate_limit_error` event before any content
-  block is an overload or rate limit the stream reported. The API
+  block is an overload or rate limit the stream reported. An
+  `overloaded_error` event after one, or an `api_error` event at any
+  point, broke the reply off, and the reply is sent again as above. The API
   reports a too-long conversation only in its message, a 400
   `invalid_request_error` that says `prompt is too long`, so that
   message is read, as above, and nothing else in it.
@@ -2573,7 +2612,12 @@ instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
 of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
 the wait at once and the turn stops as any other. A compaction's
 summary request waits the same way, whether `/compact` or the turn
-sent it.
+sent it. When a reply broke off part-way, its assistant text ends where
+it is: the line still streaming is dropped, a notice says `The reply
+broke off, so the text above is discarded and the reply starts again.`,
+and the reply that follows streams below it. Lines already committed
+to scrollback cannot be withdrawn, so the notice marks them. The footer
+adds `discarding the partial reply` to the wait.
 
 **Stopping.** Esc while a command runs cancels that command's process
 tree and the turn goes on: the model receives the result prefixed with
@@ -2915,7 +2959,10 @@ cannot ask, so it refuses those calls.
 
 **Output.** Without `--json`, assistant text streams to stdout as it
 arrives, each fragment written in full before the next, with a line
-break between messages. Reasoning and tool output
+break between messages. When stdout is not a terminal, each reply's
+text is held until the reply completes, so a reply that
+[broke off](#responses-provider) and was sent again leaves nothing in
+the saved answer. Reasoning and tool output
 are not shown. Each call is reported on stderr in the interactive
 session's words: a command or search when it starts, such as `Running
 cargo test`, and every call when it ends, such as `Read notes.txt`,
@@ -2964,7 +3011,16 @@ goes to stderr. The policy preserves existing errors and interruptions.
 again](#responses-provider) writes one stderr line before each wait,
 such as `Rate limited by openai (status 429) · retrying in 8 s (attempt
 2 of 4)` or `openai had a server error (status 502) · retrying in 3 s
-(attempt 2 of 4)`, and with `--json` a `step.retrying` event. Ctrl+C during the
+(attempt 2 of 4)`, and with `--json` a `step.retrying` event. A reply
+that broke off part-way says so, such as `The reply from opencode-go
+ended early · discarding the partial reply · retrying in 2 s (attempt 2
+of 4)`. Without `--json` and with stdout redirected, the answer text of
+each reply is held until that reply completes, so a reply that broke
+off never reaches the saved answer and the one sent again is not a
+duplicate; what a turn that stopped had streamed is written once it
+ends. On a terminal the text streams as it arrives; when a reply breaks
+off, its line ends and the stderr line above says it is discarded.
+With `--json`, `step.retrying` names the discarded items. Ctrl+C during the
 wait ends the run at once with exit code 130. A failed request ends the
 run with exit code 1 and one stderr line, which is also the result's
 `error`. A rejected key (401 or 403) names the provider's key variable.
@@ -3015,7 +3071,7 @@ or input error or while setting up, writes only its stderr line.
 | `item.started` | `id`, `item` |
 | `item.delta` | `id`, `kind`, `delta`: text appended to the item's content |
 | `item.completed` | `id`, `item` in its final state, `stop`: null or why the turn stopped first |
-| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error` or `network`, or `context_length` when the request was refused as too long and goes once more after a compaction, as attempt 2 of 2 with no wait; `status`, the failed attempt's status, 200 when the stream reported the failure, or null when no response came; and `sent`, false only when the failed attempt's request was certainly not sent |
+| `step.retrying` | Before the provider waits to send a request again: `step`; `purpose`, as in `step.usage`: `turn` for the step's request, or `compaction` for an automatic compaction's summary request, between its `compaction.started` and `compaction.completed`; `attempt`, the attempt that comes next, from 2, and `attempts`, the most there can be; `delay_ms`, the wait; `reason`: `rate_limit`, `overloaded`, `server_error`, `network` or `ended_early`, or `context_length` when the request was refused as too long and goes once more after a compaction, as attempt 2 of 2 with no wait; `status`, the failed attempt's status, 200 when the stream reported the failure or the reply broke off, or null when no response came; `sent`, false only when the failed attempt's request was certainly not sent; `broken`, true when the failed attempt's reply broke off once it may have begun, with `reason` `network` for a connection that failed or fell silent, `ended_early` for a body that ended before the reply completed, or `overloaded` or `server_error` for an error the stream reported; and `discarded`, the ids of the items that reply started, empty when there were none. Those items are void: a consumer drops every earlier `item.started`, `item.delta` and `item.completed` event with those ids, and later items never reuse them |
 | `tool.refused` | `call_id`, `tool`, `decision` (`ask` or `deny`), `reason` |
 | `step.usage` | After a model's reply, once its items have completed and before any of its tool calls runs: `step`, `purpose` (`turn`), `usage` as in the result, for this reply alone, `cost`, and `context`, as in the result, after this reply. An automatic compaction's summary request has one too, with `purpose` `compaction` and no `context`, just before its `compaction.completed`. Not written for the script |
 | `compaction.started` | After `step.started`, when the request's context use is over the model's threshold, or after the provider refused the request as too long, and something older than the newest work could go: `step`, `automatic` (true), `trigger`: `threshold` or `overflow`, `tokens`: the context use, and `threshold`, null for a model without one |
@@ -3248,7 +3304,9 @@ sum of its runs' worst cases is more than the month has left.
 failed attempt reports no usage either, so each one Axio sent again
 counts as W unless it certainly cost nothing: its `step.retrying` says
 it was never sent, or names an error status, which providers do not
-bill. The check names how many it counted. A run that may have been
+bill. The check names how many it counted. A reply that broke off and was
+discarded counts the same way, and a tool call it had completed never
+ran, so the check leaves it out of the run's calls and commands. A run that may have been
 cut off mid-reply counts one more W, since a cut-off reply reports no
 usage: one the check stopped, one that ended
 without a `result` event, and one whose result stopped for a provider

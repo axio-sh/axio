@@ -488,6 +488,11 @@ struct Host<'t> {
     /// The assistant text of the latest request.
     text: String,
     calls: Vec<Called>,
+    /// How many of `calls` came before the latest request.
+    step_calls: usize,
+    /// The ids of a broken reply's items, which the next `step.retrying`
+    /// event names.
+    discarded: Vec<u32>,
     refusals: Vec<Refusal>,
     /// What the turn's replies used and cost, and the session's with them.
     turn: Totals,
@@ -518,6 +523,8 @@ impl Run {
                 last: None,
                 terminal: (!json && io::stdout().is_terminal()).then(Sanitizer::new),
                 safe: String::new(),
+                reply: (!json && !io::stdout().is_terminal()).then(Vec::new),
+                written: None,
             },
             store: self.store,
             session,
@@ -525,6 +532,8 @@ impl Run {
             ended: false,
             text: String::new(),
             calls: Vec::new(),
+            step_calls: 0,
+            discarded: Vec::new(),
             refusals: Vec::new(),
             turn: Totals::default(),
             spent: output.spent,
@@ -576,6 +585,11 @@ impl Run {
                         },
                     },
                 )?;
+                // The reply is complete, so its text can no longer be
+                // discarded.
+                if host.borrow_mut().out.release().is_err() {
+                    return Err(Stop::Output);
+                }
                 let spent = self.provider.spent(usage::TURN);
                 automatic.replied(request.items, spent.as_ref());
                 if let Some(spent) = spent {
@@ -612,6 +626,8 @@ impl Run {
         if let Err(error) = host.session.commit() {
             host.session_error.get_or_insert_with(|| error.to_string());
         }
+        // What the last reply streamed before the turn stopped.
+        host.out.finish_reply();
         // Commands and everything they started end before the result.
         let lingering = self.runtime.shutdown(SHUTDOWN_GRACE).is_err();
 
@@ -1039,7 +1055,18 @@ impl Host<'_> {
     fn event(&mut self, event: Event<'_>) -> io::Result<()> {
         self.record(event);
         match event {
-            Event::StepStarted { .. } => self.text.clear(),
+            Event::StepStarted { .. } => {
+                self.text.clear();
+                self.step_calls = self.calls.len();
+            }
+            // Every item the request's reply started so far is gone, so
+            // is all it added.
+            Event::ReplyDiscarded { ids } => {
+                self.text.clear();
+                self.calls.truncate(self.step_calls);
+                self.discarded.extend(ids.iter().map(|id| id.get()));
+                self.out.discard_reply();
+            }
             Event::ItemCompleted { item, .. } => match item {
                 Item::Message { text } => self.text.push_str(text),
                 Item::ToolCall { call_id, name, .. } => self.calls.push(Called {
@@ -1126,11 +1153,21 @@ impl Host<'_> {
         stdio::diagnostic(&text);
     }
 
-    /// Reports that the step's request is sent again after a wait.
+    /// Reports that the step's request is sent again after a wait. On a
+    /// terminal, the text of a reply that broke off stays above the line,
+    /// which says it is discarded.
     fn retrying(&mut self, step: u32, purpose: &str, name: &str, retry: &Retry) {
+        let discarded = std::mem::take(&mut self.discarded);
         if self.json {
             let _ = self.replied();
-            let _ = self.out.line(&json::step_retrying(step, purpose, retry));
+            let _ = self
+                .out
+                .line(&json::step_retrying(step, purpose, retry, &discarded));
+        } else if self.out.terminal.is_some() {
+            let _ = self.out.end_text();
+            if self.out.last.is_some_and(|last| last != b'\n') {
+                let _ = self.out.write(b"\n");
+            }
         }
         stdio::diagnostic(&provider::retrying(name, retry, retry.delay, true));
     }
@@ -1239,6 +1276,14 @@ struct Out<'t> {
     terminal: Option<Sanitizer>,
     /// The safe form of the latest delta, kept for the next.
     safe: String,
+    /// Answer text of the reply in progress, held while stdout is not a
+    /// terminal until the reply completes, so a reply that breaks off and
+    /// is sent again leaves nothing of itself in a saved answer. `None`
+    /// when answer text goes out as it arrives.
+    reply: Option<Vec<u8>>,
+    /// `last` as of the latest byte written out, which discarding a held
+    /// reply restores.
+    written: Option<u8>,
 }
 
 impl Out<'_> {
@@ -1275,9 +1320,56 @@ impl Out<'_> {
         written
     }
 
+    /// Writes the held reply out, once the reply is complete.
+    fn release(&mut self) -> io::Result<()> {
+        let Some(reply) = self.reply.as_mut().filter(|reply| !reply.is_empty()) else {
+            return Ok(());
+        };
+        let bytes = std::mem::take(reply);
+        match stdio::output_counted(self.token, &bytes) {
+            Ok(()) => {
+                self.written = self.last;
+                Ok(())
+            }
+            Err((error, accepted)) => {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    self.broken = true;
+                } else if let Some(reply) = &mut self.reply {
+                    reply.extend_from_slice(&bytes[accepted..]);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Drops the held text of a reply that broke off.
+    fn discard_reply(&mut self) {
+        if let Some(reply) = &mut self.reply {
+            reply.clear();
+            self.last = self.written;
+        }
+    }
+
+    /// Writes what is still held once the turn has ended: the text of a
+    /// reply the turn stopped in, as it would have streamed.
+    fn finish_reply(&mut self) {
+        if let Some(reply) = self.reply.take()
+            && !reply.is_empty()
+            && !self.broken
+            && stdio::finish(&reply, FINISH_LIMIT).is_ok()
+        {
+            self.written = reply.last().copied();
+        }
+    }
+
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.broken {
             return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if let Some(reply) = &mut self.reply {
+            reply.extend_from_slice(bytes);
+            self.last = bytes.last().copied().or(self.last);
+            return Ok(());
         }
         if !self.held.is_empty() {
             self.held.extend_from_slice(bytes);

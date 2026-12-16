@@ -195,6 +195,24 @@ impl Transcript {
         }
     }
 
+    /// Abandons assistant text that is no longer part of the answer, such
+    /// as a reply that broke off: what is not committed yet is dropped and
+    /// the block ends. Lines already committed to scrollback stay. Returns
+    /// false, changing nothing, for any other block or one committed in
+    /// full.
+    pub fn abandon(&mut self, id: BlockId) -> bool {
+        match self.get(id) {
+            Some(block) if block.kind == Kind::Text => {
+                block.body.clear();
+                block.sanitizer = Sanitizer::new();
+                block.markdown = Markdown::new();
+                block.outcome.get_or_insert(Outcome::Done);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether every block has been committed.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
@@ -378,5 +396,20 @@ mod tests {
         transcript.pop_front();
         assert!(transcript.is_empty());
         assert!(transcript.text() > third);
+    }
+
+    #[test]
+    fn abandoned_text_drops_what_is_not_committed_and_ends() {
+        let mut transcript = Transcript::new();
+        let text = transcript.text();
+        let tool = transcript.output("Ran it");
+        assert!(transcript.append(text, "Partial\nline"));
+        assert!(transcript.abandon(text));
+        assert_eq!(bodies(&transcript)[0].2, "");
+        assert!(!transcript.append(text, "late"), "abandoned text has ended");
+        assert!(transcript.abandon(text), "abandoning again changes nothing");
+        assert!(!transcript.abandon(tool), "only assistant text");
+        transcript.pop_front();
+        assert!(!transcript.abandon(text), "committed in full");
     }
 }

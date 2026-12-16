@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::server::{Reply, Server};
 use super::{
-    ANSWER, EDIT, READ, TEXT, Workspace, ask_responses, events, messages_command, request_parts,
-    result, start, text,
+    ANSWER, DEV_KEY, EDIT, GO_ENDPOINT, KEY, READ, TEXT, Workspace, ask_command, ask_responses,
+    events, messages_command, request_parts, result, start, text,
 };
 
 pub(super) fn limited(retry_after: &str) -> Reply {
@@ -70,7 +70,7 @@ fn a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once() {
         events[2],
         json!({"type": "step.retrying", "step": 1, "purpose": "turn", "attempt": 2,
                "attempts": 4, "delay_ms": 0, "reason": "rate_limit", "status": 429,
-               "sent": true})
+               "sent": true, "broken": false, "discarded": []})
     );
     let result = result(&events);
     assert_eq!(result["outcome"], "completed");
@@ -305,4 +305,157 @@ fn ctrl_c_during_a_wait_ends_the_run_at_once() {
     server.request();
     server.closed();
     assert!(server.finish().is_empty(), "nothing is sent after Ctrl+C");
+}
+
+const CHAT_TEXT: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/text.sse");
+const CHAT_ERROR: &[u8] = include_bytes!("../../crates/axio-openai/tests/fixtures/chat/error.sse");
+const MESSAGES_TEXT: &[u8] = include_bytes!("../../crates/axio-anthropic/tests/fixtures/text.sse");
+const MESSAGES_ERROR: &[u8] =
+    include_bytes!("../../crates/axio-anthropic/tests/fixtures/error.sse");
+
+/// The good reply's whole text in both fixtures.
+const GOOD: &str = "Hello, world. 雪🌱";
+
+/// The two services whose replies broke off in live runs.
+#[derive(Clone, Copy, Debug)]
+enum Service {
+    Go,
+    Anthropic,
+}
+
+impl Service {
+    /// A reply that streams some text and ends before it completes, and
+    /// that text.
+    fn cut(self) -> (Reply, &'static str) {
+        let (stream, end, partial) = match self {
+            Service::Go => (CHAT_ERROR, "data: {\"error\"", "Hel"),
+            Service::Anthropic => (MESSAGES_ERROR, "event: error", "Partial"),
+        };
+        let stream = std::str::from_utf8(stream).unwrap();
+        let cut = &stream[..stream.find(end).unwrap()];
+        (Reply::stream(cut.as_bytes()), partial)
+    }
+
+    fn text(self) -> Reply {
+        Reply::stream(match self {
+            Service::Go => CHAT_TEXT,
+            Service::Anthropic => MESSAGES_TEXT,
+        })
+    }
+
+    fn ask(self, workspace: &Workspace, server: &Server, args: &[&str]) -> std::process::Output {
+        let mut command = match self {
+            Service::Go => {
+                let mut args = args.to_vec();
+                args.extend(["--model", "opencode-go:deepseek-v4.1-flash"]);
+                let mut command = ask_command(workspace, None, &args);
+                command
+                    .env(
+                        GO_ENDPOINT,
+                        server
+                            .url()
+                            .replace("/v1/responses", "/v1/chat/completions"),
+                    )
+                    .env(DEV_KEY, KEY);
+                command
+            }
+            Service::Anthropic => {
+                let mut args = args.to_vec();
+                args.extend(["--model", "anthropic:fixture-model"]);
+                messages_command(workspace, server, &args)
+            }
+        };
+        start(command.arg("Say hello"))
+            .wait_with_output()
+            .expect("wait for axio")
+    }
+}
+
+#[test]
+fn a_reply_that_breaks_off_is_discarded_everywhere_and_sent_again() {
+    for service in [Service::Go, Service::Anthropic] {
+        let workspace = Workspace::new();
+        let (cut, partial) = service.cut();
+        let server = Server::start(vec![cut, service.text()]);
+        let output = service.ask(&workspace, &server, &["--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{service:?} {}",
+            text(&output.stderr)
+        );
+        let events = events(&output);
+        // The abandoned reply's items, as their events announced them.
+        let retrying = events
+            .iter()
+            .position(|event| event["type"] == "step.retrying")
+            .expect("a retry");
+        let abandoned: Vec<&Value> = events[..retrying]
+            .iter()
+            .filter(|event| event["type"] == "item.started")
+            .map(|event| &event["id"])
+            .collect();
+        assert!(!abandoned.is_empty(), "{service:?}");
+        let event = &events[retrying];
+        assert_eq!(event["step"], 1, "{service:?}");
+        assert_eq!(event["broken"], true, "{service:?} {event}");
+        assert_eq!(event["status"], 200, "{service:?} {event}");
+        assert_eq!(event["sent"], true, "{service:?} {event}");
+        let discarded: Vec<&Value> = event["discarded"].as_array().unwrap().iter().collect();
+        assert_eq!(discarded, abandoned, "{service:?} {event}");
+        // Later items never reuse a discarded id.
+        assert!(
+            events[retrying..]
+                .iter()
+                .filter(|event| event["type"] == "item.started")
+                .all(|event| !abandoned.contains(&&event["id"])),
+            "{service:?}"
+        );
+        let result = result(&events);
+        assert_eq!(result["outcome"], "completed", "{service:?}");
+        assert_eq!(result["text"], GOOD, "{service:?}");
+
+        // The session log has only the good reply.
+        let records = records(&workspace, &events);
+        let items: Vec<&Value> = records
+            .iter()
+            .filter(|record| record["kind"] == "item")
+            .map(|record| &record["body"])
+            .collect();
+        assert_eq!(items.len(), 1, "{service:?} {items:?}");
+        assert_eq!(items[0]["text"], GOOD, "{service:?}");
+        assert!(
+            !records
+                .iter()
+                .any(|record| record.to_string().contains(partial) && !GOOD.contains(partial)),
+            "{service:?}"
+        );
+        server.request();
+        server.closed();
+        server.request();
+        server.closed();
+        assert!(server.finish().is_empty(), "{service:?}");
+    }
+}
+
+#[test]
+fn text_mode_prints_only_the_reply_that_completed() {
+    for service in [Service::Go, Service::Anthropic] {
+        let workspace = Workspace::new();
+        let (cut, _) = service.cut();
+        let server = Server::start(vec![cut, service.text()]);
+        let output = service.ask(&workspace, &server, &[]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{service:?} {stderr}");
+        assert_eq!(text(&output.stdout), GOOD, "{service:?}");
+        assert!(
+            stderr.contains("discarding the partial reply"),
+            "{service:?} {stderr}"
+        );
+        server.request();
+        server.closed();
+        server.request();
+        server.closed();
+        assert!(server.finish().is_empty(), "{service:?}");
+    }
 }

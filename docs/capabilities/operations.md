@@ -895,6 +895,7 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   `test_a_retried_attempt_that_may_have_been_billed_counts_at_its_worst_case`,
   `test_a_retried_attempt_counts_toward_the_allowance`,
   `test_a_retried_summary_request_counts_with_its_compaction`,
+  `test_a_reply_that_broke_off_counts_its_attempt_and_none_of_its_calls`,
   `test_axio_does_the_task_with_each_provider_at_its_estimated_cost`,
   `test_a_request_dropped_after_it_was_sent_counts_at_its_worst_case`,
   `test_a_summary_request_dropped_after_it_was_sent_counts_at_its_worst_case`,

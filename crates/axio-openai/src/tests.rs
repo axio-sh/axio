@@ -406,10 +406,17 @@ fn a_rate_limit_before_any_item_is_busy() {
             (Err(Error::Busy(Busy::RateLimit)), String::new())
         );
     }
-    // Another code is a failure, and so is any once an item has begun.
+    // A server error breaks the reply off wherever it comes. Another code
+    // is a failure, and so is a rate limit once an item has begun.
     let mut server = error.clone();
     server["code"] = json!("server_error");
-    assert_eq!(play([wire(&[server]).as_slice()]).0, Err(Error::Failed));
+    assert_eq!(
+        play([wire(&[server]).as_slice()]).0,
+        Err(Error::Broken(Busy::Server))
+    );
+    let mut other = error.clone();
+    other["code"] = json!("invalid_prompt");
+    assert_eq!(play([wire(&[other]).as_slice()]).0, Err(Error::Failed));
     let mut begun = events();
     begun.truncate(4);
     begun.push(error);

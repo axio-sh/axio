@@ -6,7 +6,8 @@
 //! Core items as the body arrives. Core's stop token cancels the request in
 //! every phase. A rate limit, an overload, a server error or a lost
 //! connection before any of the reply arrived sends the request again, as
-//! [`retry`] plans. The
+//! [`retry`] plans, and so does a reply that breaks off part-way, once
+//! what it streamed is discarded. The
 //! key travels only in the authorization header of this provider's own
 //! requests, and nothing it reports holds a key or a response body. Plain
 //! HTTP reaches only loopback: the transport checks the address it
@@ -123,6 +124,10 @@ pub enum Failure {
     /// The stream reported a rate limit or an overload, in this class,
     /// before any of the reply arrived.
     Busy { class: Class },
+    /// The stream reported an overload or a server error, in this class,
+    /// which the provider documents as transient, once the reply may have
+    /// begun.
+    Broken { class: Class },
     /// The stream reported, before any of the reply arrived, that the
     /// request is too long for the model.
     ContextLength,
@@ -197,6 +202,12 @@ impl fmt::Display for Failure {
                 class: Class::RateLimit,
             } => f.write_str("the stream reported a rate limit"),
             Failure::Busy { .. } => f.write_str("the stream reported an overload"),
+            Failure::Broken {
+                class: Class::Overloaded,
+            } => f.write_str("the stream reported an overload part-way through the reply"),
+            Failure::Broken { .. } => {
+                f.write_str("the stream reported a server error part-way through the reply")
+            }
             Failure::ContextLength => f.write_str("the request is too long for the model"),
             Failure::Protocol => f.write_str("the reply broke the stream protocol"),
             Failure::Limit => f.write_str("the reply passed a size limit"),
@@ -652,6 +663,9 @@ fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
         Wire::Busy(busy) => Failure::Busy {
             class: busy_class(busy),
         },
+        Wire::Broken(busy) => Failure::Broken {
+            class: busy_class(busy),
+        },
         Wire::ContextLength => Failure::ContextLength,
         Wire::Limit => Failure::Limit,
         Wire::EarlyEof => Failure::Truncated,
@@ -664,6 +678,7 @@ fn busy_class(busy: Busy) -> Class {
     match busy {
         Busy::RateLimit => Class::RateLimit,
         Busy::Overloaded => Class::Overloaded,
+        Busy::Server => Class::Server,
     }
 }
 

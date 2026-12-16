@@ -482,9 +482,9 @@ impl State {
 
     /// An error event or a failed response. A rate limit before any item
     /// began left nothing in Core, so the request can be sent again, and
-    /// an overflow of the context then can be sent once compacted;
-    /// anything else is a failure. Only the error's code is read, never
-    /// its message.
+    /// an overflow of the context then can be sent once compacted. A
+    /// server error at any point broke the reply off. Anything else is a
+    /// failure. Only the error's code is read, never its message.
     fn fault(&self, data: &str) -> Error {
         #[derive(Deserialize)]
         struct Reported<'a> {
@@ -512,6 +512,7 @@ impl State {
         ) {
             (true, Some("rate_limit_exceeded")) => Error::Busy(Busy::RateLimit),
             (true, Some("context_length_exceeded")) => Error::ContextLength,
+            (_, Some("server_error")) => Error::Broken(Busy::Server),
             _ => Error::Failed,
         }
     }

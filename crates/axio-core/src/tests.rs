@@ -302,6 +302,10 @@ pub(crate) fn describe(event: Event<'_>) -> String {
         Event::ItemCompleted { id, item, stop } => {
             format!("{} completed {item:?} {stop:?}", id.get())
         }
+        Event::ReplyDiscarded { ids } => {
+            let ids: Vec<u32> = ids.iter().map(|id| id.get()).collect();
+            format!("discarded {ids:?}")
+        }
         Event::TurnEnded { outcome } => format!("turn ended {outcome:?}"),
     }
 }

@@ -156,6 +156,18 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- A reply that breaks off part-way, because it ended early, the
+  connection failed or stalled, or the stream reported an overload or
+  server error, is discarded and its step sent again, at most twice,
+  instead of ending the turn. The session, the next request and
+  compaction never see the partial reply. The terminal marks its text
+  as discarded, and `axio ask` with stdout redirected writes only the
+  reply that completed. With `--json`, `step.retrying` has `broken`
+  and the `discarded` item ids, and `ended_early` is a new reason. A
+  silent body now waits 120 s rather than 30 s, since Anthropic models
+  send nothing while they think
+  ([#110](https://github.com/umbral-au/axio/pull/110)).
+
 - OpenCode Go models keep their reasoning across the steps of a task.
   Requests that offer tools send each earlier reply's reasoning back as
   `reasoning_content`, as the DeepSeek and Kimi models require, including

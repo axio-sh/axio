@@ -108,6 +108,9 @@ const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
 /// Refresh changing hints and check for resize or resume during work.
+/// Below the text of a reply that broke off and is sent again.
+const DISCARDED: &str =
+    "The reply broke off, so the text above is discarded and the reply starts again.";
 const TICK: Duration = Duration::from_millis(250);
 /// How long the exit warning shows; Ctrl+C again within it exits.
 const WARNING: Duration = Duration::from_secs(2);
@@ -350,6 +353,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         running: Arc::default(),
         turn: None,
         text: None,
+        reply: Vec::new(),
         rows: HashMap::new(),
         details: VecDeque::new(),
         compacting: None,
@@ -689,6 +693,9 @@ struct Session {
     turn: Option<axio_core::Cancel>,
     /// The assistant text being streamed.
     text: Option<BlockId>,
+    /// The text blocks of the reply in progress, which a reply that
+    /// breaks off abandons.
+    reply: Vec<BlockId>,
     /// The rows of running calls, by the worker's key.
     rows: HashMap<u64, LiveRow>,
     /// Finished activity rows and their details, oldest first.
@@ -2530,8 +2537,28 @@ impl Session {
             Update::Meter(status) => self.status = status,
             Update::Retrying(retrying) => self.retrying = Some(retrying),
             Update::Text(delta) => {
-                let id = *self.text.get_or_insert_with(|| self.transcript.text());
+                let id = match self.text {
+                    Some(id) => id,
+                    None => {
+                        let id = self.transcript.text();
+                        self.reply.push(id);
+                        *self.text.insert(id)
+                    }
+                };
                 self.transcript.append(id, &delta);
+            }
+            Update::Step => self.reply.clear(),
+            Update::Discarded => {
+                self.text = None;
+                // Lines already in scrollback stay, so a notice says they
+                // are not part of the answer; the rest is dropped.
+                let shown = !self.reply.is_empty();
+                for id in self.reply.drain(..) {
+                    self.transcript.abandon(id);
+                }
+                if shown {
+                    self.transcript.notice(Notice::Info, DISCARDED);
+                }
             }
             Update::TextEnd => {
                 if let Some(id) = self.text.take() {

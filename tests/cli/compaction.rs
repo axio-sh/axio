@@ -560,7 +560,7 @@ fn a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions() {
         events[at + 1],
         json!({"type": "step.retrying", "step": 2, "purpose": "compaction", "attempt": 2,
                "attempts": 4, "delay_ms": 0, "reason": "rate_limit", "status": 429,
-               "sent": true})
+               "sent": true, "broken": false, "discarded": []})
     );
     assert_eq!(events[at + 2]["type"], "step.usage");
     assert_eq!(events[at + 2]["purpose"], "compaction");

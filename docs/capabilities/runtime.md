@@ -167,7 +167,11 @@ I/O thread carries it out. See the
   `src/tests.rs` `provider_failure_preserves_only_the_flushed_prefix`;
   `tests/cli.rs` `ask_streams_one_message_across_a_pause`;
   `crates/axio-openai/src/tests.rs`
-  `streams_before_completion_and_stops_reading_at_the_terminal_event` ·
+  `streams_before_completion_and_stops_reading_at_the_terminal_event`.
+  A reply that breaks off and is sent again (RUN-033) is the one case
+  where written text is superseded: a terminal keeps it, marked as
+  discarded, and redirected `axio ask` output holds each reply until it
+  completes so it never repeats ·
   **Docs.** [Data flow](../architecture.md#data-flow)
 
 ## RUN-004 · Incremental tool-argument parsing
@@ -857,8 +861,9 @@ I/O thread carries it out. See the
   `a_call_without_a_result_may_have_partly_run_and_is_settled_once`,
   `tests/cli/resume.rs`
   `continuing_after_a_kill_never_runs_the_interrupted_command_again`).
-  A provider sends a request again only within its step and before any
-  of the reply reached Core (RUN-033), so no tool call is run again
+  A provider sends a request again only within its step (RUN-033).
+  Calls run only once their reply completes, so a reply discarded after
+  it broke off had none running, and no tool call is run again
   (`tests/cli/retry.rs`
   `a_request_sent_again_after_tool_calls_runs_no_tool_again`). There
   are no tool reruns, not even a replay-safe read. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
@@ -903,9 +908,11 @@ I/O thread carries it out. See the
   connections are common and usually pass.
 - **Behaviour.** Transient failures before any output are retried with
   capped exponential backoff and jitter, honouring server retry hints up
-  to the cap. Quota, plan, authentication and invalid-request errors are
-  not retried. Each wait is visible and the retry window is finite in
-  every mode.
+  to the cap. A reply that breaks off after output began, by ending
+  early, stalling or a transient error in the stream, is discarded and
+  its step sent again, at most twice. Quota, plan, authentication and
+  invalid-request errors are not retried. Each wait is visible and the
+  retry window is finite in every mode.
 - **Scope.** Model requests. Tool calls are never retried (RUN-030).
 - **Depends on.** RUN-005
 - **Acceptance.**
@@ -919,14 +926,23 @@ I/O thread carries it out. See the
   4. When the window is exhausted, the turn ends with the last error
      class.
   5. The retry planner is pure and tested with a controllable clock.
+  6. A reply that breaks off is sent again, and no host, session log,
+     later request or compaction keeps its partial text or calls.
 - **Verification.** Unit test; scripted provider fixture
 - **Stage.** 03 · **Status.** Implemented. One policy in the runtime's
   provider layer sends a request again for every provider: status 408,
   a 429 that is not a used-up quota, 503 and 529, a server or gateway
   error with status 500, 502 or 504, a rate limit or overload the
   stream reports before any output, and a connection that fails or
-  times out before the response head. Nothing is sent again once any
-  part of the reply has reached Core, nor after an authentication,
+  times out before the response head. Once part of the reply has
+  reached Core, a step is sent again, at most twice, only if its body
+  ends early, fails or stalls past the idle deadline, or its stream
+  reports an overload or server error. Core then discards the partial
+  reply: hosts get `ReplyDiscarded` with its item ids, the session log
+  drops its items, and no later request or compaction sees them. A
+  rate limit the stream reports after output began, a refusal, a
+  protocol break, a size or context limit and a cancellation end the
+  turn. Nothing is sent again after an authentication,
   quota, context-length or other 4xx failure, a 5xx whose error code or
   type blames the request, such as `invalid_request_error`, or another
   5xx such as 501. A
@@ -937,7 +953,13 @@ I/O thread carries it out. See the
   `axio ask` writes each wait to stderr and, with `--json`, as a
   `step.retrying` event; the interactive session counts it down in the
   footer. A compaction's summary request is sent again the same way,
-  and its event's `purpose` is `compaction`. Ctrl+C, and Esc in the interactive session, ends a wait at
+  and its event's `purpose` is `compaction`. A step sent again after its
+  reply broke off has `broken` true and lists the abandoned item ids in
+  `discarded`; the stderr line says the partial reply is discarded, and
+  with stdout redirected `axio ask` holds each reply's text until it
+  completes, so the saved answer has no partial or repeated text. The
+  interactive session drops the abandoned reply's unfinished line and
+  says the reply starts again. Ctrl+C, and Esc in the interactive session, ends a wait at
   once with the usual interrupted outcome. When the attempts or the
   window run out, the turn fails with the last failure's class and the
   number of attempts. Evidence: in
@@ -956,21 +978,31 @@ I/O thread carries it out. See the
   `a_dropped_connection_is_sent_again_and_may_have_been_sent`,
   `a_stream_that_reports_a_limit_before_any_output_is_sent_again`,
   `rejections_quotas_and_keys_are_never_sent_again`,
-  `a_failure_after_the_reply_began_is_never_sent_again`,
   `the_last_attempt_ends_the_turn_with_its_failure_and_the_count` and
-  `stopping_the_turn_during_a_wait_ends_it_at_once` (1, 3 and 4); in
+  `stopping_the_turn_during_a_wait_ends_it_at_once` (1, 3 and 4),
+  and `a_reply_that_breaks_off_is_discarded_and_sent_again`,
+  `a_transient_error_reported_after_output_began_is_sent_again`,
+  `a_body_that_stalls_past_the_idle_deadline_is_sent_again`,
+  `three_breaks_in_a_row_end_the_turn_with_the_last_reply`,
+  `stopping_the_turn_while_a_reply_streams_is_not_sent_again` and
+  `a_failure_after_output_that_is_not_transient_is_never_sent_again`
+  (6); in `crates/axio-core/src/tests/steps.rs`,
+  `a_discarded_reply_leaves_nothing_and_its_ids_are_not_reused`; in
   `tests/cli/retry.rs`,
   `a_rate_limited_request_is_sent_again_and_the_turn_is_recorded_once`,
   `server_and_gateway_errors_are_sent_again`,
   `when_the_attempts_run_out_the_failure_says_how_many`,
-  `a_rejected_request_is_not_sent_again` and, on Unix,
+  `a_rejected_request_is_not_sent_again`,
+  `a_reply_that_breaks_off_is_discarded_everywhere_and_sent_again`,
+  `text_mode_prints_only_the_reply_that_completed` and, on Unix,
   `ctrl_c_during_a_wait_ends_the_run_at_once`; in
   `tests/cli/compaction.rs`,
   `a_limited_summary_request_is_sent_again_and_its_wait_is_the_compactions`;
   in `tests/cli/interactive.rs`,
   `a_retry_wait_counts_down_and_escape_stops_the_turn` and
   `a_retry_wait_in_an_automatic_compaction_counts_down_and_escape_stops_the_turn`
-  (3) ·
+  (3) and `a_reply_that_breaks_off_is_marked_discarded_and_its_open_line_dropped`
+  (6) ·
   **Docs.** [Responses provider](../architecture.md#responses-provider),
   [Headless tasks](../architecture.md#headless-tasks)
 
@@ -993,7 +1025,7 @@ I/O thread carries it out. See the
 - **Verification.** Scripted provider fixture; hosted benchmark
 - **Stage.** 03 · **Status.** Partially implemented: statement 1 holds
   for the standalone transport. Its connect, response and idle
-  deadlines, 10, 30 and 30 s by default, end a stalled request with a
+  deadlines, 10, 30 and 120 s by default, end a stalled request with a
   timeout in the network class: `crates/axio-runtime/src/tests.rs`
   `each_deadline_ends_the_request_as_a_network_failure` · **Docs.** [Ownership and cancellation](../target-architecture.md#ownership-and-cancellation)
 
