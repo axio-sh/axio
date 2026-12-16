@@ -58,10 +58,35 @@ pub(crate) fn details(
         .into_iter()
         .collect();
     lines.push(format!("Session: {}", summary(session)));
+    if let Some((priced, subtotal)) = session.partial_cost() {
+        lines.push(format!(
+            "Priced subtotal: {} ({} of {} replies)",
+            cost(Some(subtotal)),
+            grouped(priced),
+            grouped(session.replies)
+        ));
+    }
     lines.push(match context {
         Some(context) => format!("Context: {}", context.amount()),
         None => "Context: not measured".into(),
     });
+    if let Some(used) = context
+        && let Some(window) = used.window.filter(|&n| n > 0)
+    {
+        let filled = (u128::from(used.tokens.min(window)) * 10 / u128::from(window)) as usize;
+        let prefix = if used.estimated { "~" } else { "" };
+        let label = if used.tokens > window {
+            "over limit"
+        } else {
+            "remaining"
+        };
+        lines.push(format!(
+            "[{}{}] {prefix}{} tokens {label}",
+            "#".repeat(filled),
+            "-".repeat(10 - filled),
+            grouped(window.abs_diff(used.tokens))
+        ));
+    }
     lines.join("\n")
 }
 
@@ -242,6 +267,20 @@ mod tests {
     }
 
     #[test]
+    fn usage_handles_full_and_exceeded_windows() {
+        let show = |tokens, window| {
+            details(
+                None,
+                &Totals::default(),
+                Some(&context(tokens, Some(window), false)),
+            )
+        };
+        assert!(show(100, 100).ends_with("[##########] 0 tokens remaining"));
+        assert!(show(150, 100).ends_with("[##########] 50 tokens over limit"));
+        assert!(!show(150, 0).contains('['));
+    }
+
+    #[test]
     fn details_say_honestly_what_is_unknown() {
         let priced = reply((830, 49), Some(420), None, Some(1_616_000_000));
         let unpriced = reply((12, 6), None, None, None);
@@ -251,6 +290,7 @@ mod tests {
             details(Some(&unpriced), &session, Some(&context(18, None, false))),
             "Turn: 12 tokens in · 6 out · cost unknown · 1 reply\n\
              Session: 842 tokens in (420 cached) · 55 out · cost unknown · 2 replies\n\
+             Priced subtotal: ~$0.0016 (1 of 2 replies)\n\
              Context: 18 tokens (window unknown)"
         );
         assert_eq!(
@@ -261,7 +301,8 @@ mod tests {
             ),
             "Turn: 830 tokens in (420 cached) · 49 out · ~$0.0016 · 1 reply\n\
              Session: 830 tokens in (420 cached) · 49 out · ~$0.0016 · 1 reply\n\
-             Context: ~529 of 2,000 tokens (26%, estimated)"
+             Context: ~529 of 2,000 tokens (26%, estimated)\n\
+             [##--------] ~1,471 tokens remaining"
         );
         // A turn that failed before any reply, and a compaction, which is
         // no turn of its own.

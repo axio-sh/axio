@@ -64,7 +64,26 @@ fn one_unknown_cost_makes_the_total_unknown() {
     assert_eq!(merged.cost(), Some(10));
     merged.merge(&silent);
     assert_eq!(merged.replies, 3);
+    assert_eq!(merged.partial_cost(), Some((2, 10)));
+    assert_eq!(silent.partial_cost(), None);
+    assert_eq!(known.partial_cost(), None);
+    known.add(&spent(None, Some(u64::MAX)));
+    merged.merge(&known);
+    assert_eq!(merged.partial_cost(), None);
     assert_eq!(merged.cost(), None);
+}
+
+#[test]
+fn a_saturated_count_cannot_hide_an_unpriced_reply() {
+    let mut totals = Totals::default();
+    totals.add(&spent(None, Some(0)));
+    for _ in 0..64 {
+        let same = totals;
+        totals.merge(&same);
+    }
+    totals.add(&spent(None, None));
+    assert_eq!(totals.cost(), None);
+    assert_eq!(totals.partial_cost(), None);
 }
 
 #[test]

@@ -1413,7 +1413,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   workspace, model, reasoning and resume command when available.
   `/permissions` lists active rules separately. Permission modes and
   connected servers remain open. `/usage` reports the latest available
-  breakdown. See `tests/cli/interactive.rs`
+  breakdown, including remaining context or overage for known windows
+  and a priced subtotal for mixed sessions. See `tests/cli/interactive.rs`
   (`daily_status_usage_and_exit_are_local_and_leave_the_session_resumable`,
   `the_turn_line_shows_context_use_against_the_window`).
   · **Docs.** [Diagnostics](../target-architecture.md#diagnostics)
