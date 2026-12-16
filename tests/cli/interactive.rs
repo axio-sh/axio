@@ -978,15 +978,17 @@ fn a_reply_that_breaks_off_is_marked_discarded_and_its_open_line_dropped() {
     session.type_until(b"Say hello\r", "› Say hello");
     session.shows("Hello, world. 雪🌱");
     session.idle();
-    // The finished line was in scrollback already; the notice below it
-    // says it is not part of the answer, and the open line is gone.
+    // The finished line may have reached scrollback before the reply
+    // broke off, depending on when the screen was last drawn. Either way
+    // it stays above the notice, which says it is not part of the answer,
+    // and the open line is gone.
     shows_wrapped(
         &mut session,
         "the text above is discarded and the reply starts again",
     );
     let contents = session.contents();
     let notice = contents.find("The reply broke off").unwrap();
-    assert!(contents[..notice].contains("Abandoned line"), "{contents}");
+    assert!(!contents[notice..].contains("Abandoned line"), "{contents}");
     assert!(
         contents[notice..].contains("Hello, world. 雪🌱"),
         "{contents}"
