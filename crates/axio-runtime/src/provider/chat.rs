@@ -324,7 +324,7 @@ impl Chat {
                 .map_err(|_| Outcome::Failed(Failure::Request))?;
         }
 
-        let (bridge, mut response) = open(runtime, http.body(body.clone()), stream)?;
+        let (bridge, mut response) = open(runtime, http.body(body.clone()), stream, false)?;
         let mut decoder = Decoder::new();
         loop {
             let chunk = bridge.chunk(&mut response, stream)?;

@@ -155,7 +155,20 @@ impl Store {
 
     /// Saves `key` for `provider`, replacing any saved key.
     pub fn set(&self, provider: &str, key: &str) -> Result<(), Error> {
-        let provider = known(provider)?;
+        self.write_value(known(provider)?, key)
+    }
+
+    // Rotating token sets can exceed the native credential size limit.
+    // Only the random key that protects the whole record lives here.
+    pub(crate) fn plan_key(&self) -> Result<Option<String>, Error> {
+        self.read_value("chatgpt-storage")
+    }
+
+    pub(crate) fn save_plan_key(&self, key: &str) -> Result<(), Error> {
+        self.write_value("chatgpt-storage", key)
+    }
+
+    fn write_value(&self, provider: &str, key: &str) -> Result<(), Error> {
         if key.is_empty() || key.len() > KEY_LIMIT || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(Error::InvalidKey);
         }

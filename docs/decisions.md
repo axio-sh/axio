@@ -63,6 +63,11 @@ without a further request for each crate:
 There is no DNS crate. Name lookup uses the platform resolver through
 the existing `libc` and `windows-sys` bindings.
 
+For ChatGPT sign-in, `ring` supplies secure randomness, signature
+verification and authenticated encryption. `base64` encodes and decodes
+OAuth and identity data. These additions are specific to [plan
+access](architecture.md#chatgpt-plan-access).
+
 **Budget.** The headless agent with one provider stays at or under
 3 MiB stripped, measured with a size-optimised shipping profile: opt-level
 `z` or `s`, fat LTO and one codegen unit. Routine CI keeps its current

@@ -28,6 +28,7 @@ use crate::{Bytes, Cancel, Error, Kind, Phase, Request, Response, Runtime};
 
 pub mod anthropic;
 pub mod chat;
+pub mod chatgpt;
 pub mod retry;
 
 pub use retry::{Policy, Reason, Retry};
@@ -116,6 +117,8 @@ pub enum Failure {
     Status { status: u16, class: Class },
     /// A success status without an event stream.
     NotStream,
+    /// A plan reply that could not carry events. Only local labels are used.
+    PlanResponse { status: u16, kind: &'static str },
     /// A local label for a failed check in the ChatGPT event stream.
     PlanProtocol { check: &'static str },
     /// The model refused to answer.
@@ -200,6 +203,12 @@ impl fmt::Display for Failure {
                 write!(f, "the server answered with status {status} ({class:?})")
             }
             Failure::NotStream => f.write_str("the server did not answer with an event stream"),
+            Failure::PlanResponse { status, kind } => {
+                write!(
+                    f,
+                    "ChatGPT returned {kind} without a usable event stream (HTTP {status})"
+                )
+            }
             Failure::PlanProtocol { check } => {
                 write!(f, "the ChatGPT reply failed validation ({check})")
             }
@@ -251,7 +260,7 @@ pub struct Responses {
     endpoint: String,
     /// Whether every connection must reach a loopback address.
     loopback: bool,
-    key: Key,
+    credential: Credential,
     model: String,
     cache_key: Option<String>,
     reasoning: bool,
@@ -266,6 +275,12 @@ pub struct Responses {
     attempts: u32,
 }
 
+#[derive(Debug)]
+enum Credential {
+    Api(Key),
+    Plan(Box<chatgpt::Session>),
+}
+
 enum Outcome {
     Stopped(Stop),
     Failed(Failure),
@@ -277,11 +292,37 @@ impl Responses {
     /// A provider for `model` at the official endpoint. The caller approves
     /// the model.
     pub fn new(model: impl Into<String>, key: Key) -> Responses {
+        Self::with_credential(model.into(), Credential::Api(key))
+    }
+
+    pub fn chatgpt(session: chatgpt::Session) -> Self {
+        let provider = Self::with_credential(
+            session.model().to_owned(),
+            Credential::Plan(Box::new(session)),
+        );
+        #[cfg(test)]
+        if let Credential::Plan(plan) = &provider.credential
+            && let Some(endpoint) = plan.fixture_url()
+        {
+            return Self {
+                endpoint,
+                loopback: true,
+                ..provider
+            };
+        }
+        provider
+    }
+
+    pub fn uses_plan(&self) -> bool {
+        matches!(self.credential, Credential::Plan(_))
+    }
+
+    fn with_credential(model: String, credential: Credential) -> Self {
         Responses {
             endpoint: ENDPOINT.into(),
             loopback: false,
-            key,
-            model: model.into(),
+            credential,
+            model,
             cache_key: None,
             reasoning: false,
             effort: None,
@@ -296,6 +337,9 @@ impl Responses {
 
     /// Sends requests to a compatible server instead.
     pub fn endpoint(mut self, url: &str) -> Result<Responses, Failure> {
+        if self.uses_plan() {
+            return Err(Failure::Endpoint);
+        }
         (self.endpoint, self.loopback) = checked_endpoint(url)?;
         Ok(self)
     }
@@ -384,9 +428,10 @@ impl Responses {
         }
         let outcome = self.body(request).map(Bytes::from).map_err(Outcome::Failed);
         let (policy, mut made) = (self.retry, 0);
+        let mut refreshed = false;
         let outcome = outcome.and_then(|body| {
             retry::retried(&policy, &mut made, stream, notice, |stream| {
-                self.exchange(runtime, &body, stream)
+                self.exchange(runtime, &body, stream, &mut refreshed)
             })
         });
         self.attempts = made;
@@ -398,16 +443,50 @@ impl Responses {
         runtime: &Runtime,
         body: &Bytes,
         stream: &mut Stream<'_>,
+        refreshed: &mut bool,
     ) -> Result<(), Outcome> {
-        let http = post(&self.endpoint, self.loopback)?
-            .header("authorization", &format!("Bearer {}", self.key.0))
-            .map_err(|_| Outcome::Failed(Failure::Key))?
-            .body(body.clone());
-
-        let (bridge, mut response) = open(runtime, http, stream)?;
-        let mut decoder = Decoder::new();
+        let mut rejected = None;
+        let (bridge, mut response) = loop {
+            let token = match &self.credential {
+                Credential::Api(key) => key.0.clone(),
+                Credential::Plan(plan) => {
+                    let bridge = Bridge {
+                        token: stream.stop_token(),
+                        cancel: Cancel::new(),
+                    };
+                    let wake = bridge.arm()?;
+                    let result = plan.access(runtime, &bridge.cancel, rejected.as_deref());
+                    drop(wake);
+                    result.map_err(|message| settled(stream, Failure::ChatGpt(message)))?
+                }
+            };
+            let http = post(&self.endpoint, self.loopback)?
+                .header("authorization", &format!("Bearer {token}"))
+                .map_err(|_| Outcome::Failed(Failure::Key))?
+                .body(body.clone());
+            match open(runtime, http, stream, self.uses_plan()) {
+                Err(Outcome::Refused(Failure::Status { status: 401, .. }, _))
+                    if self.uses_plan() && !*refreshed =>
+                {
+                    *refreshed = true;
+                    rejected = Some(token);
+                }
+                other => break other?,
+            }
+        };
+        let (mut first, mut decoder) = if self.uses_plan() {
+            (
+                plan_prefix(&bridge, &mut response, stream)?,
+                Decoder::chatgpt(),
+            )
+        } else {
+            (None, Decoder::new())
+        };
         loop {
-            let chunk = bridge.chunk(&mut response, stream)?;
+            let chunk = match first.take() {
+                Some(chunk) => chunk,
+                None => bridge.chunk(&mut response, stream)?,
+            };
             match decoder.push(&chunk, stream) {
                 Ok(None) => {}
                 // Returning drops the response, which closes the connection
@@ -439,7 +518,12 @@ impl Responses {
             effort: self.effort.map(effort),
             instructions: Some(request.instructions).filter(|text| !text.trim().is_empty()),
         };
-        encode(&options, &tools, &input).map_err(|_| Failure::Request)
+        let encoder = if self.uses_plan() {
+            axio_openai::encode_chatgpt
+        } else {
+            encode
+        };
+        encoder(&options, &tools, &input).map_err(|_| Failure::Request)
     }
 }
 
@@ -530,11 +614,12 @@ fn push<'a>(input: &mut Vec<Input<'a>>, item: &'a Item, replay: &mut Replay<'a>)
 }
 
 /// Sends a request whose reply streams and waits for the response head.
-/// It returns the response only when the head shows an event stream.
+/// Plan replies also pass through `plan_prefix` before decoding.
 fn open(
     runtime: &Runtime,
     http: Request,
     stream: &Stream<'_>,
+    plan: bool,
 ) -> Result<(Bridge, Response), Outcome> {
     let bridge = Bridge {
         token: stream.stop_token(),
@@ -553,7 +638,10 @@ fn open(
         let hint = response
             .header("retry-after")
             .and_then(|value| retry::retry_after(value, SystemTime::now()));
-        let error = error_fields(&mut response, &bridge);
+        let error = error_fields(&mut response, &bridge, &[]);
+        if plan && let Some(failure) = plan_rejection(&error) {
+            return Err(bridge.fail(stream, failure));
+        }
         let class = classify(status, &error);
         return Err(
             match bridge.fail(stream, Failure::Status { status, class }) {
@@ -566,10 +654,78 @@ fn open(
         kind.get(..17)
             .is_some_and(|kind| kind.eq_ignore_ascii_case("text/event-stream"))
     });
-    if status != 200 || !streamed {
+    if !plan && (status != 200 || !streamed) {
         return Err(bridge.fail(stream, Failure::NotStream));
     }
     Ok((bridge, response))
+}
+
+/// The ChatGPT route is fixed. When a successful response has a generic
+/// media type, check for SSE framing before feeding the *same* bytes to
+/// the normal decoder. Never replay a request to negotiate another type.
+fn plan_prefix(
+    bridge: &Bridge,
+    response: &mut Response,
+    stream: &Stream<'_>,
+) -> Result<Option<Bytes>, Outcome> {
+    let status = response.status();
+    let reject = |kind| bridge.fail(stream, Failure::PlanResponse { status, kind });
+    match status {
+        200..=202 => {}
+        204 | 205 => return Err(reject("an empty response")),
+        206 => return Err(reject("a partial response")),
+        _ => return Err(reject("an unexpected status")),
+    }
+    let media = response
+        .header("content-type")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let kind = match media.to_ascii_lowercase().as_str() {
+        "text/event-stream" => return Ok(None),
+        "application/json" | "application/problem+json" => "JSON",
+        "application/octet-stream" => "binary data",
+        "text/plain" => "plain text",
+        "" => "an unlabelled response",
+        "text/html" => return Err(reject("HTML")),
+        _ => return Err(reject("an unknown media type")),
+    };
+    // Inspect only the first field, even if the BOM, field name or
+    // leading blank lines cross chunk boundaries.
+    let mut prefix = Vec::new();
+    const FIELDS: [&[u8]; 5] = [b"event:", b"data:", b":", b"id:", b"retry:"];
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    while prefix.len() < 64 {
+        let Some(chunk) = bridge.read(response, stream)? else {
+            return Err(reject(if prefix.is_empty() {
+                "an empty response"
+            } else {
+                kind
+            }));
+        };
+        prefix.extend_from_slice(&chunk);
+        let start = &prefix[..prefix.len().min(64)];
+        if BOM.starts_with(start) {
+            continue;
+        }
+        let start = start.strip_prefix(BOM).unwrap_or(start).trim_ascii_start();
+        if FIELDS.iter().any(|field| start.starts_with(field)) {
+            return Ok(Some(Bytes::from(prefix)));
+        }
+        if start.starts_with(b"{") {
+            let error = error_fields(response, bridge, &prefix);
+            if let Some(failure) = plan_rejection(&error) {
+                return Err(bridge.fail(stream, failure));
+            }
+            return Err(reject("JSON"));
+        }
+        if !FIELDS.iter().any(|field| field.starts_with(start)) {
+            break;
+        }
+    }
+    Err(reject(kind))
 }
 
 /// Checks an endpoint as [`Responses::endpoint`] and
@@ -639,15 +795,16 @@ impl Bridge {
     /// The next chunk of the body. The body ending first is a failure,
     /// since every caller is still waiting for its reply's terminal event.
     fn chunk(&self, response: &mut Response, stream: &Stream<'_>) -> Result<Bytes, Outcome> {
+        self.read(response, stream)?
+            .ok_or_else(|| self.fail(stream, Failure::Truncated))
+    }
+
+    fn read(&self, response: &mut Response, stream: &Stream<'_>) -> Result<Option<Bytes>, Outcome> {
         // The sink may have replaced this wake while it wrote.
         let wake = self.arm()?;
         let chunk = response.chunk();
         drop(wake);
-        match chunk {
-            Ok(Some(chunk)) => Ok(chunk),
-            Ok(None) => Err(self.fail(stream, Failure::Truncated)),
-            Err(error) => Err(self.transport(stream, error)),
-        }
+        chunk.map_err(|error| self.transport(stream, error))
     }
 
     fn transport(&self, stream: &Stream<'_>, error: Error) -> Outcome {
@@ -665,6 +822,18 @@ impl Bridge {
 const PLAN_LIMIT: Failure = Failure::ChatGpt(
     "ChatGPT usage limit reached. Manage usage at https://chatgpt.com/settings/usage",
 );
+
+/// Only explicit codes can override the normal HTTP handling. Never
+/// include arbitrary error messages or parameter names in diagnostics.
+fn plan_rejection(error: &Fields) -> Option<Failure> {
+    match error.code.as_deref()? {
+        "subscription_sharing_usage_limit_exceeded" => Some(PLAN_LIMIT),
+        "subscription_sharing_unsupported_capability" => Some(Failure::ChatGpt(
+            "This request uses a model or feature unsupported by the ChatGPT plan. Try another ChatGPT model with /model.",
+        )),
+        _ => None,
+    }
+}
 
 fn decoded(stream: &Stream<'_>, error: Wire) -> Outcome {
     let failure = match error {
@@ -724,7 +893,7 @@ struct Fields {
 /// The fields of an error body, from at most [`ERROR_LIMIT`] bytes of it.
 /// The error is under `error`, as every format Axio speaks puts it, or at
 /// the top level, as some compatible servers do. The body is dropped here.
-fn error_fields(response: &mut Response, bridge: &Bridge) -> Fields {
+fn error_fields(response: &mut Response, bridge: &Bridge, prefix: &[u8]) -> Fields {
     #[derive(serde::Deserialize)]
     struct Body {
         error: Option<Detail>,
@@ -740,7 +909,7 @@ fn error_fields(response: &mut Response, bridge: &Bridge) -> Fields {
         message: Option<serde_json::Value>,
     }
 
-    let mut body = Vec::new();
+    let mut body = prefix[..prefix.len().min(ERROR_LIMIT)].to_vec();
     while body.len() < ERROR_LIMIT {
         let Ok(wake) = bridge.arm() else {
             return Fields::default();

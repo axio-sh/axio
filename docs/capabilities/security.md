@@ -627,8 +627,9 @@ in the target architecture. The user-facing behaviour is in
 ## SEC-021 · Encrypted secrets vault
 
 - **Need.** Credentials at rest must be protected.
-- **Behaviour.** Not planned. Axio stores credentials in the operating
-  system keychain, with a private file as fallback.
+- **Behaviour.** No separate vault is planned. Axio uses native
+  credential stores and private files as described in
+  [PRV-044](providers.md#prv-044--secure-credential-storage).
 - **Scope.** —
 - **Depends on.** —
 - **Acceptance.**

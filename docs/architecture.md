@@ -1342,9 +1342,74 @@ requests the value when selected. Removing a key only deletes it locally.
 
 ### ChatGPT plan access
 
+The runtime starts only on an explicit request. It persists an opaque
+host UUID, binds a temporary listener on 127.0.0.1 and opens the system
+browser for Axio's OAuth registration. The attempt has fresh state,
+nonce and an S256 PKCE challenge. The callback must match the listener,
+path, state and any previously issued client ID. The return page uses
+a local script to remove the query from the current history entry and
+directs the user to the terminal for the result. The authorization code
+is exchanged with OpenAI using that issued ID and the same redirect URI.
+Axio verifies the RS256 ID token against the issuer's public keys and
+checks issuer, audience, time, nonce and subject. Plan permission comes
+from the granted scopes. Axio requests the account's visible model list
+before activating a registration. Listings and the picker use this
+local snapshot. An interrupted login leaves the current account alone.
+
+The [account store](../crates/axio-runtime/src/provider/chatgpt/storage.rs)
+holds the host, numbered registrations and active account in
+`credentials/chatgpt.bin`. AES-256-GCM protects each replacement with a
+fresh random nonce. Linux and Windows keep the separate random key in
+the same store as API keys. On macOS, the first ChatGPT sign-in in a
+data folder defaults to a private key file. The first sign-in notice
+explains who can read it. Choosing Keychain before signing in saves an
+empty account record with that choice. Existing records determine their
+own storage, even after sign-out or when adding a new account.
+
+On macOS, `auth storage chatgpt` reads only the snapshot header and
+reports the default if no record exists. Changing the setting requires
+terminal confirmation and holds the refresh lock. File mode creates
+`credentials/chatgpt.key` (0600 in a 0700 directory). The format marker
+is authenticated with the snapshot. Axio rejects linked, missing or
+exposed key files. A failed unlock never changes storage. Switching to
+Keychain replaces the encrypted snapshot before removing the file key.
+Programs running as the user and backups with both files can recover
+the accounts in file mode.
+
+When using Keychain, the picker and providers share the unlocked key in
+memory for the current process and data directory. Failed unlocks can
+be retried. Every request still reads the encrypted account record under
+the lock, so another process can rotate tokens or sign out. Changing
+Keychain access alone does not clear a running process's copy. Exit
+Axio to release it.
+
+An exclusive file lock covers refresh and atomic replacement. Account
+changes invalidate pending browser attempts. The registration and host
+survive logout, while tokens and the model list are cleared. Logout
+attempts revocation only at an endpoint on the OpenAI issuer's origin.
+
+`chatgpt:ID` requires the active account's model list. Running providers
+stay bound to that registration. Each request checks expiry and renews
+within a minute of expiry. A 401 permits one refresh and resend, reusing
+a newer credential if another process already rotated it. A lost grant
+requires sign-in. Neither a custom endpoint nor a development override
+can receive these credentials. A conflicting custom endpoint named
+`chatgpt` must be renamed.
+
 The [Responses encoder](../crates/axio-openai/src/request.rs) groups
 tools under `axio` for plan requests, replays that namespace on calls
-and omits the API output cap.
+and omits the API output cap. Plan usage has its own provider name
+and no API cost estimate. A plan limit stops the turn and points to
+usage settings. API key requests retain their own routing and limits.
+
+For the fixed ChatGPT endpoint only, HTTP 200 through 202 can carry an
+event stream. If the media type is missing or generic, Axio checks the
+first 64 bytes for an event-stream field. It feeds the original bytes
+into the bounded decoder and requires a completed response. It never
+resends a prompt to negotiate the response format. A JSON object
+can explain an error but cannot supply an answer or run a tool. An
+unexpected reply reports the status and a local description of its
+format. Raw headers and body text stay out of the diagnostic.
 
 After `response.created`, the plan decoder allows extra notifications
 while it waits for [completed inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).

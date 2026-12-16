@@ -37,6 +37,16 @@ impl Reply {
         }
     }
 
+    pub(super) fn stream_head(mut self, status: u16, content_type: Option<&str>) -> Reply {
+        self.status = status;
+        self.headers.clear();
+        self.chunk = 2;
+        if let Some(value) = content_type {
+            self = self.header("content-type", value);
+        }
+        self
+    }
+
     pub(super) fn status(status: u16, content_type: &str, body: &str) -> Reply {
         Reply {
             status,
