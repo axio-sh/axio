@@ -223,7 +223,7 @@ commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 Tab also fills a unique layout, saved profile, theme, composer, activity
 or appearance shortcut prefix at the end of the draft. Enter applies it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/tasks`, `/queue` and
+`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/jobs`, `/tasks`, `/queue` and
 `/stop` run immediately. Other commands, including `/exit`, wait in
 the editor for you to submit again.
 The command and file menus keep the divider, prompt and workspace row
@@ -279,6 +279,15 @@ Before a colon the provider name must match exactly. For example,
 `openai:ft:example` selects the OpenAI id `ft:example`.
 
 ## Showing work
+
+**Background commands.** Use `/jobs` even during a turn. ↑ and ↓
+select a command. The panel shows elapsed time or exit status and up
+to five recent output lines as space permits. Press `x` and then
+`y` when prompted to stop the selected command and its children.
+Press `n` to cancel or Esc to close the panel. The model can still
+poll for the output and exit status. Finished commands leave the panel
+when the model collects their final result. Switching sessions closes
+the previous session's commands.
 
 **Tasks.** When the model supplies a plan, the live area shows the
 completed count and the current task. If none is active, it shows the

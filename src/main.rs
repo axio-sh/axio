@@ -74,7 +74,8 @@ summarises older work, and a turn near a known model's context limit
 does so first. /reasoning [LEVEL] shows or changes reasoning and
 /permissions lists the approval rules. /status shows the workspace and
 resume command, /usage shows totals, and /exit closes the session.
-/tasks shows the plan. /queue lists drafts. /stop stops and recovers them.
+/jobs manages background work. /tasks shows the plan. /queue lists drafts.
+/stop stops the turn and restores pending drafts.
 /copy requests a clipboard copy of the reply. /palette searches commands.
 /composer and /activity change the display. /config shows settings.
 /appearance previews /layout and /theme. /keybindings picks its shortcut.

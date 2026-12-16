@@ -135,3 +135,81 @@ fn escape_ends_a_poll_wait_but_not_the_command() {
     assert_eq!(status, "done", "{stopped}");
     assert!(stopped.starts_with("bg-1 was stopped after "), "{stopped}");
 }
+
+#[test]
+fn jobs_previews_output_without_consuming_it_and_stops_only_the_selected_handle() {
+    let workspace = Workspace::new();
+    workspace.put("work/first.sh", "echo first-ready\nread line\n");
+    workspace.put("work/second.sh", "echo second-ready\nread line\n");
+    let replies = script(
+        &workspace,
+        "jobs.json",
+        json!([
+            [call("one","shell",json!({"command":"sh first.sh","background":true}))],
+            [call("two","shell",json!({"command":"sh second.sh","background":true}))],
+            [{"text":"Both started."}],
+            [call("check","process",json!({"action":"poll","handle":"bg-1"}))],
+            [call("ended","process",json!({"action":"poll","handle":"bg-2"}))],
+            [{"text":"Both checked."}]
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&replies));
+    session.type_until(b"Start\r", "Run sh first.sh in the background");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Run sh second.sh in the background");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Both started.");
+    session.idle();
+    session.type_until(b"/jobs\r", "Background commands");
+    session.shows("first-ready");
+    session.type_until(b"\x1b[B", "second-ready");
+    session.type_until(b"xy", "Stop bg-2?");
+    session.shows("y stop");
+    session.type_until(b"y", "bg-2 was stopped");
+    session.type_until(b"q", "Ask Axio");
+    session.type_until(b"Check\r", "Both checked.");
+    session.idle();
+    session.type_until(b"/new\r", "Started a new session.");
+    session.type_until(b"/jobs\r", "No background commands.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    let first = result(&records, "check").1;
+    assert!(
+        first.contains("is running") && first.contains("first-ready"),
+        "{first}"
+    );
+    let second = result(&records, "ended").1;
+    assert!(
+        second.contains("was stopped") && second.contains("second-ready"),
+        "{second}"
+    );
+}
+
+#[test]
+fn jobs_can_interrupt_a_busy_poll_without_stopping_the_turn() {
+    let workspace = Workspace::new();
+    workspace.put("work/wait.sh", "read line\n");
+    let replies = script(
+        &workspace,
+        "wait.json",
+        json!([
+            [call("start","shell",json!({"command":"sh wait.sh","background":true}))],
+            [call("wait","process",json!({"action":"poll","handle":"bg-1","wait":60}))],
+            [{"text":"Turn continued."}]
+        ]),
+    );
+    let mut session = Session::start(&workspace, Some(&replies));
+    session.type_until(b"Wait\r", "Run sh wait.sh in the background");
+    std::thread::sleep(AFTER_GUARD);
+    session.type_until(b"y", "Polling bg-1");
+    session.type_until(b"/jobs\r", "Background commands");
+    session.type_until(b"x", "y stop");
+    session.type_until(b"y", "Turn continued.");
+    session.shows("No background commands.");
+    session.send(b"q\x04");
+    assert!(session.exit().success());
+    let records = session_log(&workspace);
+    assert!(result(&records, "wait").1.contains("was stopped"));
+    assert_eq!(records.iter().filter(|r| r["kind"] == "prompt").count(), 1);
+}
