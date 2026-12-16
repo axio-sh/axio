@@ -84,6 +84,7 @@ mod history;
 mod layout;
 mod mentions;
 pub(crate) mod models;
+mod palette;
 mod permissions;
 pub(crate) mod sessions;
 mod status;
@@ -259,6 +260,7 @@ impl Pending {
 
 /// The picker open over the editor.
 enum Picker {
+    Palette(palette::Palette),
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
     /// Ctrl+O: the picked activity row, newest first.
@@ -1418,6 +1420,10 @@ impl Session {
             return;
         }
         match spec.name {
+            Name::Palette => {
+                self.picker = Some(Picker::Palette(palette::Palette::default()));
+                self.control.open_picker();
+            }
             Name::Activity => match rest {
                 "grouped" | "each" => {
                     self.grouped = rest == "grouped";
@@ -2319,26 +2325,29 @@ impl Session {
     /// in the transcript.
     fn pick_details(&mut self, row: usize, code: KeyCode) {
         let count = self.details.len();
-        match code {
-            KeyCode::Up => self.picker = Some(Picker::Details(row.saturating_sub(1))),
-            KeyCode::Down => {
-                self.picker = Some(Picker::Details((row + 1).min(count.saturating_sub(1))));
+        if let Some(next) = palette::navigate(row, count, code) {
+            self.picker = Some(Picker::Details(next));
+        } else if code == KeyCode::Enter {
+            self.picker = None;
+            self.control.close();
+            if let Some((title, details)) = self.details.get(count - 1 - row) {
+                let id = self.transcript.output(&format!("Details: {title}"));
+                self.transcript.append(id, details);
+                self.transcript.finish(id, Outcome::Done);
             }
-            KeyCode::Enter => {
-                self.picker = None;
-                self.control.close();
-                if let Some((title, details)) = self.details.get(count - 1 - row) {
-                    let id = self.transcript.output(&format!("Details: {title}"));
-                    self.transcript.append(id, details);
-                    self.transcript.finish(id, Outcome::Done);
-                }
-            }
-            _ => {}
         }
     }
 
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
+            Some(Picker::Palette(palette)) => {
+                if let Some(command) = palette.key(key) {
+                    self.picker = None;
+                    self.control.close();
+                    self.control.editor_mut().set_text(&command);
+                }
+                return;
+            }
             Some(Picker::Branch(row)) => *row,
             Some(Picker::Search(search)) => {
                 match (key.code, key.mods) {
@@ -2420,18 +2429,13 @@ impl Session {
             None => return,
         };
         let count = self.prompts.len();
-        match key.code {
-            KeyCode::Up => self.picker = Some(Picker::Branch(row.saturating_sub(1))),
-            KeyCode::Down => {
-                self.picker = Some(Picker::Branch((row + 1).min(count.saturating_sub(1))));
-            }
-            KeyCode::Enter => {
-                self.picker = None;
-                self.control.close();
-                let index = count - 1 - row;
-                self.pending_change = self.send(Job::Branch(index)).then_some("Opening branch…");
-            }
-            _ => {}
+        if let Some(next) = palette::navigate(row, count, key.code) {
+            self.picker = Some(Picker::Branch(next));
+        } else if key.code == KeyCode::Enter {
+            self.picker = None;
+            self.control.close();
+            let index = count - 1 - row;
+            self.pending_change = self.send(Job::Branch(index)).then_some("Opening branch…");
         }
     }
 

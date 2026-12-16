@@ -687,15 +687,10 @@ impl Picker {
                 } else {
                     (&mut self.at, count)
                 };
-                *index = match code {
-                    KeyCode::Up => index.saturating_sub(1),
-                    KeyCode::Down => (*index + 1).min(len - 1),
-                    KeyCode::Home => 0,
-                    KeyCode::End => len - 1,
-                    KeyCode::PageUp => index.saturating_sub(5),
-                    KeyCode::PageDown => (*index + 5).min(len - 1),
-                    _ => return Action::Stay,
+                let Some(next) = super::palette::navigate(*index, len, code) else {
+                    return Action::Stay;
                 };
+                *index = next;
                 if self.models {
                     self.remembered.insert(g.name.clone(), g.indices[g.picked]);
                 }

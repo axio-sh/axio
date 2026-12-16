@@ -79,6 +79,10 @@ impl Session {
         let mut focus_cursor = None;
         if let Some(change) = self.pending_change {
             above.push(vec![(format!("{change} · wait to send"), DIM)]);
+        } else if let Some(Picker::Palette(palette)) = &self.picker {
+            let row = above.len();
+            let column = palette.render(above, space, cols);
+            focus_cursor = Some(Cursor { row, column });
         } else if let Some(Picker::Models(picker)) = &self.picker {
             let (lines, cursor) = picker.render(space, cols);
             focus_cursor = cursor.map(|(row, column)| Cursor {

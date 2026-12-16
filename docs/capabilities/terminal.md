@@ -728,7 +728,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 05 · **Status.** Partially implemented: one registry of the
   built-in commands drives the menu that `/` opens, which filters as you
   type, completes with Tab and runs with Enter, and `/help`, and decides
-  what a sent draft is. Statement 2 holds: an unknown command stays in
+  what a sent draft is. `/palette` searches names and descriptions and
+  inserts a command for review. Model, session, activity and branch
+  pickers share Home, End and five-row page navigation. See
+  `palette_finds_actions_by_description_and_only_inserts_them` and
+  `picker_navigation_is_bounded_even_for_an_empty_list`. Statement 2 holds: an unknown command stays in
   the editor, is never sent and names the closest known one
   (`src/interactive/commands/tests.rs`
   `an_unknown_command_names_the_closest_known_one`;

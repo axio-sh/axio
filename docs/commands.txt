@@ -17,3 +17,4 @@
 /composer [STYLE]   Choose bare, rules, box or band for this session
 /copy [N]           Copy the last reply or fenced block N
 /activity [MODE]    Group reads and searches or show each call
+/palette            Find a command by name or description
