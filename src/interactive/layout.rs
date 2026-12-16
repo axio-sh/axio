@@ -25,10 +25,9 @@ impl Session {
         let reviewing = self.approval.is_some();
         let focused = reviewing || self.picker.is_some();
         let show_editor = !focused || !self.control.editor().is_empty();
-        let status = (status && half >= above.len() + 2).then(|| self.status_row(cols));
-        let editor_rows = half
-            .saturating_sub(above.len() + usize::from(status.is_some()))
-            .max(1);
+        let layout = size.footer(above.len(), status);
+        let status = layout.show_status.then(|| self.status_row(cols));
+        let editor_rows = layout.editor_rows;
         let view = self.control.editor_mut().view(cols, editor_rows);
         let mut footer: Vec<Vec<Span>> = above
             .iter()

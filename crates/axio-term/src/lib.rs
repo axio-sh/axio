@@ -20,6 +20,7 @@
 //!
 //! The package depends on no other Axio package.
 
+mod appearance;
 mod control;
 mod editor;
 mod inline;
@@ -31,6 +32,7 @@ mod terminal;
 mod text;
 mod transcript;
 
+pub use appearance::{Appearance, FooterLayout, Theme};
 pub use control::{Command, Control, Work};
 pub use editor::{Draft, Editor, View};
 pub use inline::{Cursor, Drawn, Inline, Size};
