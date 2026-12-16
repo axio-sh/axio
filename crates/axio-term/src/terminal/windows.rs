@@ -147,7 +147,7 @@ fn restore() -> io::Result<()> {
     } else {
         RESTORE
     };
-    let written = write_all(bytes);
+    let written = super::leave_view().and(write_all(bytes));
     // SAFETY: valid handles and the values saved on entry.
     let modes = unsafe {
         check(SetConsoleMode(input(), INPUT_MODE.load(Ordering::Relaxed)))
@@ -161,7 +161,7 @@ fn restore() -> io::Result<()> {
     written.and(modes)
 }
 
-fn write_all(mut bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_all(mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         let mut written = 0;
         // SAFETY: the pointer and length describe `bytes`.

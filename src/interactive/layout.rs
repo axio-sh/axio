@@ -15,6 +15,10 @@ const MENU_HINT: &str = "↑ ↓ choose · Tab completes · Enter runs · Esc hi
 impl Session {
     /// Lays out the footer, then draws.
     pub(super) fn draw(&mut self) -> io::Result<()> {
+        if matches!(self.picker, Some(Picker::Workspace(_))) {
+            return self.workspace_rows();
+        }
+        self.terminal.close_view()?;
         self.count_seconds();
         let size = self.inline.size();
         let cols = usize::from(size.cols);
@@ -76,6 +80,42 @@ impl Session {
     fn panel_rows(&mut self, above: &mut Rows, half: usize, cols: usize) -> Option<Cursor> {
         if let Some((title, start)) = &self.searching {
             above.push(vec![(wording::running_for(title, start.elapsed()), DIM)]);
+        }
+        if self.picker.is_none()
+            && self.approval.is_none()
+            && half >= 7
+            && self.queued.is_empty()
+            && self.pending_change.is_none()
+        {
+            let summary = match self.design.layout {
+                "workspace" => Some(format!(
+                    "{} prompts · {} calls",
+                    self.prompts.len(),
+                    self.details.len()
+                )),
+                "inspector" => Some(
+                    self.details
+                        .back()
+                        .map(|(title, _)| title.clone())
+                        .unwrap_or_else(|| "No recent calls".into()),
+                ),
+                "review" => Some("Recent file edits".into()),
+                "command-centre" => Some(format!(
+                    "{} active · {} recent calls",
+                    self.rows.len(),
+                    self.details.len()
+                )),
+                _ => None,
+            };
+            if let Some(text) = summary {
+                above.push(vec![
+                    (
+                        format!("F3 {}  ", self.design.layout),
+                        self.design.appearance().accent(),
+                    ),
+                    (text, DIM),
+                ]);
+            }
         }
         for text in &self.queued {
             let first = text.lines().next().unwrap_or("");

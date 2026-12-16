@@ -156,3 +156,17 @@ Changes last for this session. `/appearance save studio` saves or
 replaces the named design in `appearance.json` in the user configuration
 directory and selects it at the next launch. Use `/layout studio` to
 recall it. If another session saved first, restart before saving.
+
+### Inspect a session
+
+Press F3 between turns or enter `/inspect`. Tab cycles through the
+workspace, inspector, review and command centre. Choose the initial view
+with `/layout workspace`, `/layout inspector`, `/layout review` or
+`/layout command-centre`. The conversation stays in normal scrollback.
+
+Use Left and Right to select an item, Up and Down to scroll, and
+Page Up, Page Down, Home or End to move farther. At 72 columns or wider,
+a list appears on the right. Use `[` and `]` to change the split.
+F3, Esc or q closes the view and returns to the draft. The viewer shows
+up to 100 recent prompts, the latest bounded answer and the session's
+recent call details. It cannot approve actions or run tools.

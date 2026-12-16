@@ -16,6 +16,17 @@
 
 use std::io;
 use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static VIEW: AtomicBool = AtomicBool::new(false);
+
+fn leave_view() -> io::Result<()> {
+    if VIEW.load(Ordering::Acquire) {
+        sys::write_all(b"\x18\x1b[0m\x1b[?7h\x1b[?1049l\x1b[?25h")?;
+        VIEW.store(false, Ordering::Release);
+    }
+    Ok(())
+}
 
 use crate::inline::Size;
 use crate::input::Reply;
@@ -103,6 +114,39 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn in_view(&self) -> bool {
+        VIEW.load(Ordering::Acquire)
+    }
+
+    /// Show bounded rows on the alternate screen. Only the renderer owns escapes.
+    pub fn show_view(&mut self, rows: &[String], size: Size) -> io::Result<()> {
+        let mut frame = String::new();
+        if !VIEW.swap(true, Ordering::AcqRel) {
+            frame.push_str("\x1b[?1049h");
+        }
+        frame.push_str("\x1b[?25l\x1b[?7l\x1b[H\x1b[2J");
+        for (i, row) in rows.iter().take(usize::from(size.rows)).enumerate() {
+            if i != 0 {
+                frame.push_str("\r\n");
+            }
+            let clean = crate::sanitize(row).replace(['\n', '\t'], " ");
+            let (visible, _) = crate::split_at_width(&clean, usize::from(size.cols));
+            if i == 0 {
+                frame.push_str("\x1b[1;7m");
+            }
+            frame.push_str(visible);
+            if i == 0 {
+                frame.push_str("\x1b[0m");
+            }
+        }
+        frame.push_str("\x1b[?7h");
+        sys::write_all(frame.as_bytes())
+    }
+
+    pub fn close_view(&mut self) -> io::Result<()> {
+        leave_view()
+    }
+
     /// Enters raw mode on standard input and output, which must both be
     /// terminals, and writes the enter sequence. Keys typed before this
     /// stay in the input queue.

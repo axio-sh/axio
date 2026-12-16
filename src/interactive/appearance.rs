@@ -13,6 +13,10 @@ const LAYOUTS: &[&str] = &[
     "focus",
     "zen",
     "custom",
+    "workspace",
+    "inspector",
+    "review",
+    "command-centre",
 ];
 const THEMES: &[&str] = &["native", "lagoon", "ember", "iris", "paper", "ink", "rose"];
 const FRAMES: &[&str] = &["bare", "rules", "band", "box"];
@@ -56,6 +60,36 @@ impl Design {
             "minimal" => ["minimal", "native", "bare", "each", "off", "compact", "off"],
             "focus" => ["focus", "iris", "box", "grouped", "model", "normal", "off"],
             "zen" => ["zen", "native", "bare", "grouped", "off", "airy", "off"],
+            "workspace" => [
+                "workspace",
+                "iris",
+                "band",
+                "grouped",
+                "full",
+                "normal",
+                "off",
+            ],
+            "inspector" => [
+                "inspector",
+                "lagoon",
+                "rules",
+                "each",
+                "full",
+                "compact",
+                "off",
+            ],
+            "review" => [
+                "review", "paper", "rules", "grouped", "full", "normal", "off",
+            ],
+            "command-centre" => [
+                "command-centre",
+                "rose",
+                "box",
+                "each",
+                "full",
+                "normal",
+                "off",
+            ],
             "custom" => ["custom", "rose", "box", "each", "model", "normal", "off"],
             _ => return None,
         };

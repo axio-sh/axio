@@ -10,6 +10,7 @@ mod tests;
 /// A command the session runs itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Name {
+    Inspect,
     Keybindings,
     Theme,
     Layout,
@@ -51,7 +52,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 24] = [
+pub(super) const COMMANDS: [Spec; 25] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -221,6 +222,13 @@ pub(super) const COMMANDS: [Spec; 24] = [
         args: "[KEY]",
         summary: "Set appearance shortcut",
         busy: Some("Wait for the turn to end before changing appearance."),
+    },
+    Spec {
+        name: Name::Inspect,
+        word: "/inspect",
+        args: "",
+        summary: "Inspect the session in a full-screen view",
+        busy: Some("Wait for the turn to end before opening the full-screen view."),
     },
 ];
 

@@ -862,3 +862,58 @@ fn a_stale_appearance_editor_cannot_replace_another_sessions_profile() {
         assert!(session.exit().success());
     }
 }
+
+#[test]
+fn workspace_opens_a_separate_view_and_returns_to_a_live_draft() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/layout workspace\r", "Layout set to workspace");
+    session.type_until(b"Hello\r", "Hello from the script.");
+    session.idle();
+    session.type_until(b"draft\x1bOR", "F3 or Esc");
+    assert_eq!(session.model.mode(1049), Some(true));
+    session.shows("Hello from the script.");
+    session.send(b"\x1b");
+    session.shows("› draft");
+    assert_eq!(session.model.mode(1049), Some(false));
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/inspect\r", "F3 or Esc");
+    session.send(b"\x1b");
+    session.shows("Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Hello"]);
+}
+
+#[test]
+fn every_inspection_tab_returns_to_the_original_screen() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/inspect\r", "AXIO / workspace");
+    for mode in ["inspector", "review", "command-centre", "workspace"] {
+        session.type_until(b"\t", &format!("AXIO / {mode}"));
+    }
+    session.send(b"q");
+    session.shows("Ask Axio");
+    assert_eq!(session.model.mode(1049), Some(false));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn review_inspects_the_applied_patch_without_changing_files() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&super::edit_script(&workspace)));
+    session.type_until(b"/layout review\r", "Layout set to review");
+    session.type_until(b"Edit\r", super::PROPOSAL);
+    std::thread::sleep(super::AFTER_GUARD);
+    session.type_until(b"y", "Done.");
+    session.idle();
+    session.type_until(b"/inspect\r", "AXIO / review");
+    session.shows("+ a final");
+    session.send(b"q");
+    session.shows("Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(workspace.get("work/notes.txt"), "a final\n");
+}
