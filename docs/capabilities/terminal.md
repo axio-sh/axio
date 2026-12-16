@@ -36,10 +36,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Partially implemented |
 | TUI-026 | Run your own shell command from the prompt |  | 13 | Planned |
 | TUI-027 | Attach images to prompts |  | 08 | Planned |
-| TUI-028 | Copy replies and code | ✓ | 07 | Planned |
+| TUI-028 | Copy replies and code | ✓ | 07 | Partially implemented |
 | TUI-029 | Markdown in replies | ✓ | 05 | Partially implemented |
 | TUI-030 | Width-adaptive table layouts |  | 13 | Deferred |
-| TUI-031 | Code highlighting in the terminal palette | ✓ | 05 | Planned |
+| TUI-031 | Code highlighting in the terminal palette | ✓ | 05 | Partially implemented |
 | TUI-032 | Diagrams in the terminal |  | 13 | Deferred |
 | TUI-033 | Mathematical notation |  | 13 | Deferred |
 | TUI-034 | Diffs for file changes | ✓ | 05 | Partially implemented |
@@ -853,7 +853,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. Choosing a code block copies only that block.
 - **Verification.** Unit test; replay of the OSC 52 sequence; manual
   check.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
+- **Stage.** 07 · **Status.** Partially implemented. The explicit `/copy` command requests OSC 52 for the latest finished
+  step or one complete numbered code block up to 48 KiB. See
+  `copy_uses_only_finished_replies_from_this_session` and the byte
+  tests in `src/interactive/copy.rs`. Terminal acceptance, table
+  selection and native clipboard access remain unverified or absent. · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
 
 ## TUI-029 · Markdown in replies
 
@@ -928,7 +932,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
      echo beyond budget.
   3. With `NO_COLOR`, code is shown without colour.
 - **Verification.** Unit test; replay; hosted benchmark.
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Streaming](../interaction.md#showing-work)
+- **Stage.** 05 · **Status.** Partially implemented. Fenced code uses bounded line-local styles for common language tags
+  and diff signs. See `highlighted_code_is_lossless_for_copy_including_unicode`
+  and the Markdown replay. Multiline tokens and hosted latency remain open. · **Docs.** [Streaming](../interaction.md#showing-work)
 
 ## TUI-032 · Diagrams in the terminal
 

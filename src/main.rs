@@ -76,6 +76,7 @@ does so first. /reasoning [LEVEL] shows or changes reasoning and
 resume command, /usage shows totals, and /exit closes the session.
 /queue counts queued prompts. /queue edit returns them to the editor.
 /composer changes the editor frame for this session.
+/copy requests the last reply or fenced block N on the terminal clipboard.
 /stop stops the turn and recovers queued prompts.
 /config lists effective settings. Ctrl+G opens providers with a draft.
 

@@ -15,6 +15,7 @@
 //! it whole. The text has already been made terminal-safe, and a link
 //! always shows its target, never only its label.
 
+mod highlight;
 use crate::style::{Style, theme};
 use crate::text::{Pool, Row, Span, width, wrap};
 
@@ -104,6 +105,7 @@ pub(crate) struct Markdown {
 
 #[derive(Clone, Copy, Debug)]
 struct Fence {
+    language: highlight::Language,
     marker: u8,
     len: usize,
     indent: usize,
@@ -131,7 +133,7 @@ impl Markdown {
             } else {
                 let spaces = line.len() - line.trim_start_matches(' ').len();
                 let code = &line[spaces.min(fence.indent)..];
-                out.push(Item::Code(piece(code, theme::CODE)));
+                out.push(Item::Code(fence.language.line(code)));
             }
             return;
         }
@@ -414,6 +416,7 @@ fn opens(line: &str) -> Option<Fence> {
         return None;
     }
     Some(Fence {
+        language: highlight::Language::parse(&body[len..]),
         marker,
         len,
         indent,
@@ -947,4 +950,28 @@ fn fit(columns: &[Column], room: usize) -> Vec<usize> {
         left -= more;
     }
     widths
+}
+
+/// Select the contents of a complete fenced block by its one-based ordinal.
+pub fn code_block(source: &str, number: usize) -> Option<&str> {
+    let mut open = None;
+    let mut count = 0;
+    let mut start = 0;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        if let Some(fence) = open {
+            if closes(fence, line) {
+                if count == number {
+                    return Some(&source[start..offset]);
+                }
+                open = None;
+            }
+        } else if let Some(fence) = opens(line) {
+            count += 1;
+            open = Some(fence);
+            start = offset + line.len();
+        }
+        offset += line.len();
+    }
+    None
 }
