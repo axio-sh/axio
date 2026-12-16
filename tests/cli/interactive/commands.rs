@@ -740,6 +740,10 @@ fn stopping_the_first_follow_up_restores_only_the_unsent_tail() {
     session.type_until(b"One\rTwo\rThree\rdraft", "Following.");
     session.type_until(b"\x03", "Stopped.");
     session.shows("2 queued prompts restored");
+    session.until("remaining prompts and draft to repaint", |s| {
+        s.rsplit_once("› Two")
+            .is_some_and(|(_, tail)| tail.contains("Three") && tail.contains("draft"))
+    });
     let screen = session.visible();
     let tail = &screen[screen.rfind("› Two").unwrap()..];
     assert!(tail.find("Three").unwrap() < tail.find("draft").unwrap());
@@ -785,6 +789,11 @@ fn stopping_returns_the_queue_and_partial_draft_in_order() {
     session.type_until(b"Wait\r", "Working.");
     session.type_until(b"first\rsecond\rpartial\x03", "Stopped.");
     session.shows("2 queued prompts restored");
+    // The notice can arrive in an earlier PTY read than the editor repaint.
+    session.until("queued prompts and draft to repaint", |s| {
+        s.rsplit_once("› first")
+            .is_some_and(|(_, tail)| tail.contains("second") && tail.contains("partial"))
+    });
     let screen = session.visible();
     let first = screen.find("› first").unwrap();
     let second = screen.find("second").unwrap();
