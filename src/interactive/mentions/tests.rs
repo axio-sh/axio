@@ -114,17 +114,25 @@ fn an_unselected_prefix_is_not_an_attachment() {
 
 #[test]
 fn the_rows_name_the_matches_and_how_to_choose() {
-    let lines = rows(0, &["notes/a.txt", "notes/b.txt"], 4, false, false, false);
+    let lines = rows(
+        0,
+        &["notes/a.txt", "notes/b.txt"],
+        4,
+        80,
+        false,
+        false,
+        false,
+    );
     let text: Vec<String> = lines
         .iter()
         .map(|line| line.iter().map(|(text, _)| text.as_str()).collect())
         .collect();
     assert!(text.iter().any(|line| line.contains("notes/a.txt")));
     assert!(text.last().unwrap().contains("Enter inserts"));
-    let exact = rows(0, &["notes/a.txt"], 4, false, true, false);
+    let exact = rows(0, &["notes/a.txt"], 4, 80, false, true, false);
     let hint = &exact.last().unwrap()[0].0;
     assert!(hint.contains("Enter sends"));
-    let waiting = rows(0, &[], 4, true, false, false);
+    let waiting = rows(0, &[], 4, 80, true, false, false);
     assert!(waiting[0][0].0.contains("Indexing"));
 }
 

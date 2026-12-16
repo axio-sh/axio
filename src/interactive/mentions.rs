@@ -118,6 +118,7 @@ pub(super) fn rows(
     picked: usize,
     hits: &[&str],
     space: usize,
+    cols: usize,
     indexing: bool,
     exact: bool,
     partial: bool,
@@ -143,11 +144,16 @@ pub(super) fn rows(
             lines.push(vec![(format!("  {path}"), style)]);
         }
     }
-    let mut hint = if exact {
-        SEND_HINT.to_owned()
-    } else {
-        INSERT_HINT.to_owned()
-    };
+    if space < 2 {
+        return lines;
+    }
+    let mut hint = match (exact, cols < 54) {
+        (true, true) => "Enter sends · Esc hides",
+        (false, true) => "Enter inserts · Esc hides",
+        (true, false) => SEND_HINT,
+        (false, false) => INSERT_HINT,
+    }
+    .to_owned();
     if partial {
         hint.push_str(" · index stopped early");
     }

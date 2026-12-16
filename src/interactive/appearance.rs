@@ -288,8 +288,11 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub fn rows(&self, design: Design, space: usize) -> Vec<Vec<(String, Style)>> {
-        let mut rows = vec![vec![("Appearance".into(), BOLD)]];
+    pub fn rows(&self, design: Design, space: usize, cols: usize) -> Vec<Vec<(String, Style)>> {
+        let mut rows = Vec::new();
+        if space >= 3 {
+            rows.push(vec![("Appearance".into(), BOLD)]);
+        }
         let room = space.saturating_sub(2).max(1);
         let first = self.row.saturating_sub(room - 1);
         for (i, (field, value)) in FIELDS
@@ -304,9 +307,21 @@ impl Preview {
             } else {
                 (" ", Style::PLAIN)
             };
-            rows.push(vec![(format!("{mark} {:<10} {value}", field.0), style)]);
+            let line = if cols < 27 {
+                format!("{mark} {} {value}", field.0)
+            } else {
+                format!("{mark} {:<10} {value}", field.0)
+            };
+            rows.push(vec![(line, style)]);
         }
-        rows.push(vec![("← → change · Enter apply · Esc revert".into(), DIM)]);
+        if space >= 2 {
+            let hint = if cols < 37 {
+                "←→ · Enter apply · Esc undo"
+            } else {
+                "← → change · Enter apply · Esc revert"
+            };
+            rows.push(vec![(hint.into(), DIM)]);
+        }
         rows
     }
 
@@ -440,6 +455,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_always_fits_the_selected_field() {
+        for layout in LAYOUTS {
+            let initial = Design::preset(layout).unwrap();
+            for (row, value) in initial.values().iter().enumerate() {
+                for room in 1..=12 {
+                    let rows = Preview { initial, row }.rows(initial, room, 24);
+                    assert!(rows.len() <= room);
+                    let selected = rows.iter().find(|line| line[0].0.starts_with('▸')).unwrap();
+                    assert!(selected[0].0.ends_with(value));
+                    assert!(axio_term::width(&selected[0].0) <= 24);
+                }
+            }
+        }
+    }
+
     #[test]
     fn profiles_from_before_motion_default_to_still() {
         let design = Design::preset("inline").unwrap();
