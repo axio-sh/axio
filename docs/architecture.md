@@ -1334,7 +1334,9 @@ Credential Manager. Linux uses `credentials/keys.json` in that directory,
 a plaintext file (0600 in a 0700 directory) replaced under a lock.
 System store errors propagate. Session listings and exports stop when
 they cannot load the values needed for redaction. A rebuilt executable
-may prompt for Keychain access. Removing a key only deletes it locally.
+may prompt for Keychain access. On macOS, the model picker and
+`auth list` check API key presence using item attributes. The provider
+requests the value when selected. Removing a key only deletes it locally.
 
 `opencode-go:ID` selects Chat Completions at
 `https://opencode.ai/inference/go/openai/v1/chat/completions`.

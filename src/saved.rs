@@ -34,3 +34,10 @@ pub(crate) fn get(provider: &str) -> Result<Option<String>, String> {
     };
     Store::new(&data).get(provider).map_err(|e| e.to_string())
 }
+
+pub(crate) fn contains(provider: &str) -> bool {
+    Places::from_env()
+        .ok()
+        .and_then(|places| places.data)
+        .is_some_and(|data| Store::new(&data).contains(provider).unwrap_or(false))
+}

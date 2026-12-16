@@ -1,5 +1,6 @@
 //! Keys as generic passwords in the macOS keychain.
 
+use security_framework::item::{ItemClass, ItemSearchOptions};
 use security_framework::passwords;
 
 use super::Error;
@@ -16,6 +17,22 @@ fn failed(error: security_framework::base::Error) -> Error {
     Error::Native {
         store: STORE,
         code: error.code().into(),
+    }
+}
+
+/// Browsing models needs only the presence of a matching item. Asking
+/// for its password here can prompt even for providers the user skips.
+pub(super) fn contains(scope: &str, provider: &str) -> Result<bool, Error> {
+    match ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .account(&account(scope, provider))
+        .load_attributes(true)
+        .search()
+    {
+        Ok(items) => Ok(!items.is_empty()),
+        Err(error) if error.code() == NOT_FOUND => Ok(false),
+        Err(error) => Err(failed(error)),
     }
 }
 

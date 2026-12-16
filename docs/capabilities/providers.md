@@ -1128,7 +1128,7 @@ router is set out in
   3. Two processes saving credentials for different providers at once
      both persist.
 - **Verification.** Unit test; manual check
-- **Stage.** 07 · **Status.** Partially implemented. `crates/axio-runtime/src/credentials.rs` tests file permissions, locking and native names. Native round trips and separate writer processes need platform checks. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 07 · **Status.** Partially implemented. `crates/axio-runtime/src/credentials.rs` tests file permissions, locking and native names. On macOS, API key listings request only item attributes. See the presence and empty key tests in `tests/cli/auth.rs`. Native round trips and separate writer processes need platform checks. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
 
 ## PRV-045 · Credential source precedence
 

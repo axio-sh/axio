@@ -480,3 +480,22 @@ fn non_ascii_keys_are_usage_errors() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!text(&output.stderr).contains("clé"));
 }
+
+#[test]
+fn an_empty_saved_key_does_not_make_a_provider_ready() {
+    let workspace = Workspace::new();
+    workspace.put("data/credentials/keys.json", r#"{"openai":""}"#);
+    assert!(listed(&workspace, "openai").contains("not set"));
+    let out = checked(
+        super::axio_in(&workspace, &["providers"])
+            .env(FIXTURE, "1")
+            .output()
+            .unwrap(),
+    );
+    assert!(out.status.success());
+    assert!(
+        text(&out.stdout)
+            .lines()
+            .any(|line| line.starts_with("openai ") && line.contains("needs key"))
+    );
+}

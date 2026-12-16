@@ -127,7 +127,23 @@ impl Store {
 
     /// The saved key for `provider`, if there is one.
     pub fn get(&self, provider: &str) -> Result<Option<String>, Error> {
+        self.read_value(known(provider)?)
+    }
+
+    /// Whether a key is saved. This does not establish that it can be
+    /// used. On macOS only the matching item's attributes are requested.
+    pub fn contains(&self, provider: &str) -> Result<bool, Error> {
         let provider = known(provider)?;
+        #[cfg(target_os = "macos")]
+        if let Backend::Keychain(scope) = &self.backend {
+            return keychain::contains(scope, provider);
+        }
+        Ok(self
+            .read_value(provider)?
+            .is_some_and(|key| !key.is_empty()))
+    }
+
+    fn read_value(&self, provider: &str) -> Result<Option<String>, Error> {
         match &self.backend {
             Backend::File(folder) => file::get(folder, provider),
             #[cfg(target_os = "macos")]

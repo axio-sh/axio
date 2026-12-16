@@ -15,6 +15,7 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- On macOS, browsing models no longer requests stored API key values.
 - Opening `@` refreshes files changed outside Axio, including renames.
 - A retry notice identifies the incomplete reply even when no text from
   it reached scrollback.

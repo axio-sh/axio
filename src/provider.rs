@@ -490,7 +490,7 @@ fn official_key(
 /// A development endpoint and a custom endpoint never use a stored key.
 pub(crate) fn has_saved_key(provider: &str) -> bool {
     key_variable(provider).is_some_and(|variable| variable != DEV_KEY_VARIABLE && !is_set(variable))
-        && crate::saved::get(provider).is_ok_and(|key| key.is_some())
+        && crate::saved::contains(provider)
 }
 
 /// The Chat Completions provider for model `id` at the user's endpoint

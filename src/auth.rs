@@ -143,11 +143,7 @@ fn list() -> u8 {
     let mut code = 0;
     for provider in &PROVIDERS {
         let variable = std::env::var_os(provider.variable).is_some_and(|value| !value.is_empty());
-        // Only whether a key is saved matters here; it is dropped at once.
-        let saved = match store.get(provider.id) {
-            Ok(key) => Some(key.is_some_and(|key| !key.is_empty())),
-            Err(_) => None,
-        };
+        let saved = store.contains(provider.id).ok();
         let state = match (variable, saved) {
             (true, Some(true)) => format!("available  {}, saved", provider.variable),
             (true, _) => format!("available  {}", provider.variable),
