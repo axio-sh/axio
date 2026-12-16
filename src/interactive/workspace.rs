@@ -57,6 +57,8 @@ pub(super) struct Workspace {
     selected: usize,
     scroll: usize,
     follow: bool,
+    expanded: bool,
+    elapsed: Option<u64>,
     filter: Option<String>,
     editing: bool,
     split: usize,
@@ -129,7 +131,13 @@ impl Workspace {
             _ => {}
         }
         match code {
+            KeyCode::Enter if self.mode == 1 => {
+                self.expanded = !self.expanded;
+                self.scroll = 0;
+                self.invalidate();
+            }
             KeyCode::Tab => {
+                self.expanded = false;
                 self.filter = None;
                 self.editing = false;
                 self.mode = (self.mode + 1) % MODES.len();
@@ -145,6 +153,8 @@ impl Workspace {
             KeyCode::Char('[') => self.split = self.split.saturating_sub(5).max(25),
             KeyCode::Char(']') => self.split = (self.split + 5).min(55),
             KeyCode::Left | KeyCode::Right => {
+                self.expanded = false;
+                self.invalidate();
                 self.selected = if code == KeyCode::Left {
                     self.selected.saturating_sub(1)
                 } else {
@@ -257,9 +267,14 @@ impl Session {
         };
         // A resumed terminal always needs a frame, even at the same size.
         let size = self.inline.size();
-        if self.terminal.in_view() && !view.needs_frame(size) {
+        let elapsed = self
+            .turn
+            .as_ref()
+            .map(|_| self.turn_started.elapsed().as_secs());
+        if self.terminal.in_view() && !view.needs_frame(size) && view.elapsed == elapsed {
             return Ok(());
         }
+        view.elapsed = elapsed;
         let live = self.turn.is_some();
         let mut side = Vec::new();
         let mut body = String::new();
@@ -299,6 +314,22 @@ impl Session {
             }
             1 | 2 => {
                 let review = view.mode == 2;
+                if !review {
+                    for row in self.rows.values() {
+                        let title = super::wording::running_for(&row.title, row.started.elapsed());
+                        if side.len() == view.selected {
+                            body = format!("{title}\n\n{}", row.preview);
+                        }
+                        side.push(title);
+                    }
+                    if let Some((title, started)) = &self.searching {
+                        let text = super::wording::running_for(title, started.elapsed());
+                        if side.len() == view.selected {
+                            body.clone_from(&text);
+                        }
+                        side.push(text);
+                    }
+                }
                 for (title, details) in self.details.iter().rev() {
                     if review
                         && !matches!(
@@ -309,7 +340,20 @@ impl Session {
                         continue;
                     }
                     if side.len() == view.selected {
-                        body = format!("{title}\n\n{details}");
+                        if review || view.expanded {
+                            body = format!("{title}\n\n{details}");
+                        } else {
+                            let preview = details
+                                .lines()
+                                .filter(|line| !line.trim().is_empty())
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            body = format!(
+                                "{title}\n\n{preview}\n\n{} lines · Enter expand",
+                                details.lines().count()
+                            );
+                        }
                     }
                     side.push(title.clone());
                 }
@@ -362,7 +406,17 @@ impl Session {
             } else {
                 "Waiting for reply"
             };
+            let stage = super::wording::running_for(stage, self.turn_started.elapsed());
             *rows.last_mut().unwrap() = format!("{stage} · Esc close · Ctrl+C stop · Tab view");
+        }
+        if view.mode == 1
+            && rows.len() > 1
+            && view.selected >= self.rows.len() + usize::from(self.searching.is_some())
+            && view.count > 0
+        {
+            let action = if view.expanded { "collapse" } else { "expand" };
+            *rows.last_mut().unwrap() =
+                format!("Enter {action} · ← → call · ↑ ↓ scroll · Esc close · Tab view");
         }
         if view.mode == 0 && rows.len() > 1 {
             if let Some(query) = &view.filter {

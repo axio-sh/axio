@@ -1090,7 +1090,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 07 · **Status.** Partially implemented: a running command
   shows its last five lines inline and folds them when it succeeds.
   Ctrl+O lists the session's latest 32 finished call rows, newest
-  first, and Enter writes the chosen row's details to the transcript:
+  first. In the F3 inspector, Enter expands or collapses a completed
+  result in place. With Ctrl+O, Enter writes the chosen row's details to the transcript:
   the call, any diff it applied and the result exactly as the model
   received it, cut at 64 KiB. Starting or switching sessions clears
   the detail list (`tests/cli/interactive/resume.rs`,
@@ -1225,7 +1226,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   3. A running command shows at most its last five lines.
 - **Verification.** Unit test; PTY script (interaction scenario 4).
 - **Stage.** 05 · **Status.** Partially implemented: a running command
-  or search counts its whole seconds in its row, such as `Running cargo
+  or search also appears in the inspector with a whole-second clock and
+  up to 8 KiB of the live output tail. See
+  `inspector_tracks_running_output_then_expands_and_folds_the_result`.
+  Inline it counts its whole seconds in its row, such as `Running cargo
   test · 12 s`, rewritten only when the count changes, and a command
   shows at most its last five lines (statement 3). A retry wait names
   its reason and counts down once a second. Statements 1 and 2 hold for

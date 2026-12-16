@@ -1215,3 +1215,41 @@ fn workspace_searches_resumed_answers_and_leaves_the_draft_alone() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn inspector_tracks_running_output_then_expands_and_folds_the_result() {
+    let workspace = Workspace::new();
+    workspace.put("work/watch.sh", "echo started\ni=0; while [ ! -f more ] && [ $i -lt 120 ]; do sleep 0.05; i=$((i+1)); done\necho middle\ni=0; while [ ! -f done ] && [ $i -lt 120 ]; do sleep 0.05; i=$((i+1)); done\necho final-output\n");
+    workspace.put(
+        "watch.json",
+        r#"{"replies":[
+        [{"tool_call":{"id":"watch","name":"shell","arguments":{"command":"sh watch.sh"}}}],
+        [{"text":"Finished watching."}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("watch.json")));
+    session.type_until(b"/layout inspector\r", "Layout set to inspector");
+    session.type_until(b"Watch\r", "Run sh watch.sh");
+    std::thread::sleep(super::AFTER_GUARD);
+    session.type_until(b"y", "started");
+    session.type_until(b"\x1bOR", "AXIO / inspector");
+    let live = session.visible();
+    assert!(
+        live.contains("started") && live.contains("Running sh watch.sh"),
+        "{live}"
+    );
+    workspace.put("work/more", "");
+    session.shows("middle");
+    session.shows("Running sh watch.sh · 1 s");
+    workspace.put("work/done", "");
+    session.shows("Finished watching.");
+    session.idle();
+    session.type_until(b"/inspect\r", "AXIO / inspector");
+    assert!(session.visible().contains("Enter expand"));
+    assert!(!session.visible().contains("final-output"));
+    session.type_until(b"\r", "final-output");
+    session.type_until(b"\r", "Enter expand");
+    assert!(!session.visible().contains("final-output"));
+    session.type_until(b"q", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
