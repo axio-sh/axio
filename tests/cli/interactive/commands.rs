@@ -47,6 +47,23 @@ fn prompts(workspace: &Workspace, id: &str) -> Vec<String> {
 }
 
 #[test]
+fn page_completion_keeps_the_choice_visible_and_tab_undoable() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.resize(46, 10);
+    session.type_until(b"/\x1b[6~\t", "› /reasoning");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/\x1b[6~\x1b[5~\t\t", "› /help");
+    session.send(b"\x1f");
+    session.until("the original slash", |s| {
+        s.lines().any(|line| line.trim() == "› /")
+    });
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
 fn slash_opens_a_menu_that_filters_completes_and_runs_the_choice() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, Some(&fixture("answer.json")));

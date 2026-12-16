@@ -292,6 +292,8 @@ fn a_menu_beside_the_draft_takes_only_its_keys() {
     for menu_key in [
         Key::plain(KeyCode::Up),
         Key::plain(KeyCode::Down),
+        Key::plain(KeyCode::PageDown),
+        Key::plain(KeyCode::PageUp),
         Key::plain(KeyCode::Tab),
         ENTER,
         ESC,

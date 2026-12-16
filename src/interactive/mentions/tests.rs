@@ -87,6 +87,29 @@ fn enter_sends_only_when_the_typed_path_is_the_highlighted_file() {
 }
 
 #[test]
+fn paging_preserves_the_file_range_and_repeated_tab_is_inert() {
+    let mut list = List::default();
+    let hits = ["n/a", "n/b", "n/c", "n/d", "n/e", "n/f", "n/g"];
+    let draft = "See @n:2-4";
+    let token = mention::token_at(draft, draft.len()).unwrap();
+    for (code, expected) in [
+        (KeyCode::PageDown, 5),
+        (KeyCode::PageDown, 6),
+        (KeyCode::PageUp, 1),
+    ] {
+        assert_eq!(list.key(code, &token, &hits, draft), Action::Stay);
+        assert_eq!(list.picked, expected);
+    }
+    let (completed, cursor) = applied(draft, list.key(KeyCode::Tab, &token, &hits, draft));
+    assert_eq!(completed, "See @n/b:2-4");
+    let token = mention::token_at(&completed, cursor).unwrap();
+    assert_eq!(
+        list.key(KeyCode::Tab, &token, &hits, &completed),
+        Action::Stay
+    );
+}
+
+#[test]
 fn escape_hides_the_list_and_tab_completes_without_sending() {
     let mut list = List::default();
     let index = index();

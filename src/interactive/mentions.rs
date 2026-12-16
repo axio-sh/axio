@@ -72,40 +72,33 @@ impl List {
         draft: &str,
     ) -> Action {
         let picked = self.picked.min(hits.len().saturating_sub(1));
+        if let Some(next) = super::palette::navigate(picked, hits.len(), code) {
+            self.picked = next;
+            return Action::Stay;
+        }
         match code {
-            KeyCode::Up => {
-                self.picked = picked.saturating_sub(1);
-                Action::Stay
-            }
-            KeyCode::Down => {
-                if !hits.is_empty() {
-                    self.picked = (picked + 1).min(hits.len() - 1);
-                }
-                Action::Stay
-            }
             KeyCode::Escape => {
                 self.hidden = true;
                 Action::Hide
             }
-            KeyCode::Tab => match hits.get(picked) {
-                Some(path) => place(token, path),
-                None => Action::Stay,
-            },
-            KeyCode::Enter => {
+            KeyCode::Tab | KeyCode::Enter => {
                 let Some(path) = hits.get(picked) else {
                     return Action::Stay;
                 };
-                if sends(token, path) {
-                    Action::Send
-                } else if *path == token.query
-                    && draft.get(token.span.clone()) == Some(place_text(token, path).as_str())
-                {
-                    // A half-typed line range stays in the draft to finish.
-                    Action::Stay
-                } else {
+                if code == KeyCode::Enter && sends(token, path) {
+                    return Action::Send;
+                }
+                let text = place_text(token, path);
+                if draft.get(token.span.clone()) == Some(&text) {
+                    return Action::Stay;
+                }
+                if code == KeyCode::Enter {
                     self.inserted = true;
                     self.hidden = true;
-                    place(token, path)
+                }
+                Action::Insert {
+                    span: token.span.clone(),
+                    text,
                 }
             }
             _ => Action::Stay,
@@ -193,13 +186,6 @@ fn complete_range(suffix: &str) -> bool {
         return false;
     };
     start >= 1 && end >= start
-}
-
-fn place(token: &Token<'_>, path: &str) -> Action {
-    Action::Insert {
-        span: token.span.clone(),
-        text: place_text(token, path),
-    }
 }
 
 /// `@path`, quoted when the path needs it, then any range already typed.
