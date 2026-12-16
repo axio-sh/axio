@@ -28,9 +28,11 @@ impl Session {
         let status = self.menu_rows(&mut above, half, cols);
         let reviewing = self.approval.is_some();
         let focused = reviewing || self.picker.is_some();
-        let show_editor = matches!(self.picker, Some(Picker::Appearance(_)))
-            || !focused
-            || !self.control.editor().is_empty();
+        let show_editor = if matches!(self.picker, Some(Picker::Appearance(_))) {
+            above.len() < half
+        } else {
+            !focused || !self.control.editor().is_empty()
+        };
         if self.design.spacing == "airy" && !focused && half >= above.len() + 5 {
             above.push(Vec::new());
         }
@@ -127,7 +129,11 @@ impl Session {
         if let Some(change) = self.pending_change {
             above.push(vec![(format!("{change} · wait to send"), DIM)]);
         } else if let Some(Picker::Appearance(preview)) = &self.picker {
-            above.extend(preview.rows(self.design, space.saturating_sub(3)));
+            above.extend(preview.rows(
+                self.design,
+                half.saturating_sub(above.len() + 3).max(1),
+                cols,
+            ));
         } else if let Some(Picker::Palette(palette)) = &self.picker {
             let row = above.len();
             let column = palette.render(above, space, cols);
@@ -358,9 +364,16 @@ impl Session {
             let room = room_for_menu.saturating_sub(1).max(1);
             let picked = self.menu.picked.min(specs.len() - 1);
             let first = picked.saturating_sub(room - 1);
+            let label = |spec: &commands::Spec| {
+                if cols < 48 {
+                    spec.word.to_owned()
+                } else {
+                    commands::usage(spec)
+                }
+            };
             let width = specs
                 .iter()
-                .map(|spec| commands::usage(spec).len())
+                .map(|spec| label(spec).len())
                 .max()
                 .unwrap_or(0);
             for (place, spec) in specs.iter().enumerate().skip(first).take(room) {
@@ -374,7 +387,7 @@ impl Session {
                         format!(
                             "{}{:width$}",
                             if place == picked { "▸ " } else { "  " },
-                            commands::usage(spec)
+                            label(spec)
                         ),
                         style,
                     ),
@@ -386,7 +399,9 @@ impl Session {
             } else {
                 "↑↓ pick · Enter run · Esc hide"
             };
-            above.push(vec![(hint.into(), DIM)]);
+            if room_for_menu >= 2 {
+                above.push(vec![(hint.into(), DIM)]);
+            }
         } else if self.mention_token().is_some() && !self.mentions.hidden {
             let draft = self.control.editor().text();
             let cursor = self.control.editor().cursor();
@@ -401,6 +416,7 @@ impl Session {
                     self.mentions.picked,
                     &hits,
                     room,
+                    cols,
                     self.indexing,
                     exact,
                     self.index.stopped().is_some(),

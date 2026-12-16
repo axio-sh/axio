@@ -1021,3 +1021,60 @@ fn termination_restores_the_primary_screen_from_an_inspector() {
     assert_eq!(session.exit().signal(), Some(libc::SIGTERM));
     assert_eq!(session.model.mode(1049), Some(false));
 }
+
+#[test]
+fn short_windows_keep_the_choice_visible_above_the_draft() {
+    let workspace = Workspace::new();
+    workspace.put("work/pearl.txt", "demo");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.resize(36, 4);
+    session.type_until(b"/he", "› /he");
+    assert!(
+        session.visible().contains("▸ /help"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"@pea", "pearl.txt");
+    assert!(session.visible().contains("› @pea"));
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/appearance\r", "Layout");
+    session.type_until(b"\x1b[B\x1b[C", "lagoon");
+    assert!(session.visible().contains("Theme"));
+    session.send(b"\x1b");
+    session.until("preview dismissed", |s| !s.contains("lagoon"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
+fn narrow_command_menu_preserves_descriptions_and_enter_actions() {
+    let workspace = Workspace::new();
+    workspace.put("work/pearl.txt", "demo");
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.resize(36, 16);
+    session.type_until(b"/", "› /");
+    assert!(
+        session.visible().contains("List the commands"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"@pea", "pearl.txt");
+    assert!(
+        session.visible().contains("Enter inserts"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"rl.txt", "› @pearl.txt");
+    assert!(
+        session.visible().contains("Enter sends"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}

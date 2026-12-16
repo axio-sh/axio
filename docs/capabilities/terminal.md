@@ -730,7 +730,10 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   built-in commands drives the menu that `/` opens, which filters as you
   type, completes with Tab and runs with Enter, and `/help`, and decides
   what a sent draft is. `/palette` searches names and descriptions and
-  inserts a command for review. Model, session, activity and branch
+  inserts a command for review. Short menus keep the selected command
+  above the draft in preference to key hints. Narrow menus omit the
+  argument column. See `short_windows_keep_the_choice_visible_above_the_draft`.
+  Model, session, activity and branch
   pickers share Home, End and five-row page navigation. See
   `palette_finds_actions_by_description_and_only_inserts_them` and
   `picker_navigation_is_bounded_even_for_an_empty_list`. Statement 2 holds: an unknown command stays in
@@ -767,7 +770,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   process, leaving out ignored paths and paths a `read_file` deny rule
   covers. Changed files, by modification time, come first. Up and down
   move, Tab completes and Enter inserts the path; Enter sends only when
-  the draft already names that path. On send, `@path` or `@path:10-40`
+  the draft already names that path. Narrow hints lead with what Enter
+  will do. See `narrow_command_menu_preserves_descriptions_and_enter_actions`.
+  On send, `@path` or `@path:10-40`
   is read through `read_file`, so an edit of a file that changed since
   is refused as stale. A prefix or a highlighted row that was not
   inserted is not read. Read-only file calls leave the index alone
@@ -1309,7 +1314,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 07 · **Status.** Partially implemented. Open `/appearance`, preview changes with arrow keys, apply with
   Enter or revert with Esc. `/appearance save NAME` writes a named
   user profile and makes it the startup default. Permission mode is
-  independent. Notification controls remain open. PTY evidence includes
+  independent. Short windows keep the selected field visible before
+  headings and key hints. See `preview_always_fits_the_selected_field`.
+  Notification controls remain open. PTY evidence includes
   `appearance_preview_rolls_back_and_explicit_save_survives_restart`,
   `corrupt_appearance_is_reported_and_never_replaced` and
   `a_stale_appearance_editor_cannot_replace_another_sessions_profile`. · **Docs.** [Configuration](../target-architecture.md#configuration)
