@@ -562,6 +562,9 @@ fn open(out: &mut Vec<u8>, writer: Writer, last: &mut Option<Group>, block: &mut
     if !block.compact && separated(*last, group) {
         writer.spans(out, &[]);
     }
+    if group == Group::Prompt && matches!(writer, Writer::Styled(_)) {
+        out.extend_from_slice(b"\x1b]133;A\x07");
+    }
     *last = Some(group);
 }
 

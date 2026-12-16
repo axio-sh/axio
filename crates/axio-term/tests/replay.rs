@@ -329,6 +329,7 @@ enum Mode {
 /// What the emulator was asked to do besides drawing.
 #[derive(Default)]
 struct Recorder {
+    prompt_marks: usize,
     events: Vec<String>,
 }
 
@@ -385,8 +386,12 @@ impl vt100::Callbacks for Recorder {
             .push(format!("csi {i1:?} {i2:?} {params:?} {c}"));
     }
 
-    fn unhandled_osc(&mut self, _: &mut vt100::Screen, _: &[&[u8]]) {
-        self.events.push("osc".into());
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if params == [b"133".as_slice(), b"A"] {
+            self.prompt_marks += 1;
+        } else {
+            self.events.push("osc".into());
+        }
     }
 }
 
@@ -532,6 +537,15 @@ fn replay(script: &Script, mode: Mode) -> Run {
     let lines = scrollback(&mut terminal.parser, &mut golden);
     screen(&terminal.parser, &mut golden);
 
+    let prompts = script
+        .steps
+        .iter()
+        .filter(|s| matches!(s, Step::Prompt(..)))
+        .count();
+    assert_eq!(
+        terminal.parser.callbacks().prompt_marks,
+        if caps.plain { 0 } else { prompts }
+    );
     let recorded = &terminal.parser.callbacks().events;
     assert!(recorded.is_empty(), "the emulator saw {recorded:?}");
     allowed(&terminal.written, caps);
@@ -598,11 +612,12 @@ fn allowed(bytes: &[u8], caps: Capabilities) {
             byte if byte < 0x20 || byte == 0x7f => panic!("control byte {byte:#x} in the output"),
             _ => continue,
         }
-        assert_eq!(
-            bytes.get(index),
-            Some(&b'['),
-            "only CSI sequences are written"
-        );
+        let mark = b"]133;A\x07";
+        if bytes[index..].starts_with(mark) {
+            index += mark.len();
+            continue;
+        }
+        assert_eq!(bytes.get(index), Some(&b'['), "unknown escape sequence");
         let start = index + 1;
         let end = start
             + bytes[start..]
