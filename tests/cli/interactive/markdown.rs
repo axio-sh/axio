@@ -140,3 +140,50 @@ fn streaming_tiny_chunks_keeps_a_live_draft_and_records_the_exact_reply() {
     let reply = records.iter().find(|r| r["kind"] == "item").unwrap();
     assert_eq!(reply["body"]["text"], format!("Arrival {body}finished."));
 }
+
+#[test]
+fn large_proposal_is_read_only_until_an_explicit_inline_answer() {
+    let workspace = Workspace::new();
+    let before: String = (1..=70).map(|n| format!("old {n}\n")).collect();
+    let after: String = (1..=70)
+        .map(|n| match n {
+            5..=65 => format!("updated {n}\n"),
+            _ => format!("old {n}\n"),
+        })
+        .collect();
+    workspace.put("work/review.txt", &before);
+    let script = json!({"replies":[
+        [{"tool_call":{"id":"r","name":"read_file","arguments":{"path":"review.txt"}}}],
+        [{"tool_call":{"id":"w","name":"write_file","arguments":{"path":"review.txt","content":after}}}],
+        [{"text":"Finished review."}]
+    ]});
+    workspace.put("diff.json", &script.to_string());
+    let mut session = Session::launch(
+        &workspace,
+        Some(&workspace.0.join("diff.json")),
+        &[],
+        &[("NO_COLOR", "1")],
+    );
+    session.type_until(b"Change\r", "Write review.txt");
+    session.shows("d full diff");
+    session.type_until(b"d", "Proposed diff");
+    assert_eq!(session.model.mode(1049), Some(true));
+    let first = session.visible();
+    assert!(
+        first.contains("4   old 4") && first.contains("5 - old 5"),
+        "{first}"
+    );
+    session.resize(40, 12);
+    session.type_until(b"ysn\r\x1b[F", "65 + updated 65");
+    assert!(session.visible().contains("66   old 66"));
+    assert_eq!(workspace.get("work/review.txt"), before);
+    session.type_until(b"\x1b[H", "5 - old 5");
+    session.type_until(b"q\r", "Review first");
+    assert_eq!(session.model.mode(1049), Some(false));
+    session.shows("d full diff");
+    assert_eq!(workspace.get("work/review.txt"), before);
+    session.type_until(b"n", "Finished review.");
+    assert_eq!(workspace.get("work/review.txt"), before);
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}

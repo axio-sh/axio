@@ -81,6 +81,7 @@ mod activity;
 mod appearance;
 mod commands;
 mod copy;
+mod diff;
 mod history;
 mod layout;
 mod mentions;
@@ -217,6 +218,8 @@ enum Backend {
 
 /// An approval, or the trust question, waiting for the user.
 struct Pending {
+    diff: Option<diff::View>,
+    full_diff: Option<String>,
     title: String,
     rows: Vec<(String, Shade)>,
     reply: Reply,
@@ -224,7 +227,7 @@ struct Pending {
     session: Option<Vec<Rule>>,
     /// The highlighted choice.
     picked: Pick,
-    /// Whether the whole diff went to the transcript, as it did not fit.
+    /// Whether the inline preview went to the transcript, as it did not fit.
     printed: bool,
 }
 
@@ -238,6 +241,10 @@ enum Pick {
 }
 
 impl Pending {
+    fn has_diff(&self) -> bool {
+        self.full_diff.is_some()
+    }
+
     /// The choices, in the order they are shown.
     fn picks(&self) -> &'static [Pick] {
         if self.session.is_some() {
@@ -930,6 +937,9 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                if self.diff_event(&event) {
+                    continue;
+                }
                 if let Some(Picker::Workspace(view)) = &mut self.picker
                     && view.search_event(&event)
                 {
@@ -1048,6 +1058,9 @@ impl Session {
                     return Ok(false);
                 };
                 match key.code {
+                    KeyCode::Char('d') if plain && pending.has_diff() => {
+                        pending.diff = Some(diff::View::default());
+                    }
                     KeyCode::Char('y' | 'Y') if plain => self.choose(Pick::Yes),
                     KeyCode::Char('s' | 'S') if plain && pending.session.is_some() => {
                         self.choose(Pick::Session);
@@ -1170,7 +1183,7 @@ impl Session {
             Shade::Note,
         ));
         let title = format!("Continue session {} in this folder?", elsewhere.id);
-        self.open(title, rows, None, Reply::Elsewhere);
+        self.open(title, rows, None, Reply::Elsewhere, None);
     }
 
     /// Opens the session waiting for an answer when it is yes. Otherwise
@@ -1317,6 +1330,7 @@ impl Session {
             rows,
             None,
             Reply::Trust,
+            None,
         );
     }
 
@@ -2854,12 +2868,13 @@ impl Session {
                 }
             }
             Update::Approval(Approval {
+                full_diff,
                 title,
                 rows,
                 session,
                 reply,
             }) => {
-                self.open(title, rows, session, Reply::Call(reply));
+                self.open(title, rows, session, Reply::Call(reply), full_diff);
             }
             Update::Compacting(title) => {
                 self.status.context = None;
@@ -3043,8 +3058,9 @@ impl Session {
         rows: Vec<(String, Shade)>,
         session: Option<Vec<Rule>>,
         reply: Reply,
+        full_diff: Option<String>,
     ) {
-        // A diff that does not fit beside the editor goes to the
+        // A preview that does not fit beside the editor goes to the
         // transcript whole, so all of it can be read before answering.
         let room = self.half().saturating_sub(5);
         let printed = rows.len() > room;
@@ -3059,6 +3075,8 @@ impl Session {
             self.picker = None;
         }
         self.approval = Some(Pending {
+            diff: None,
+            full_diff,
             title,
             rows,
             picked: match reply {

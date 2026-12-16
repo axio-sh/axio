@@ -1541,3 +1541,19 @@ fn batch_edit_refuses_overlap_misses_ambiguity_and_omissions_before_writing() {
     assert_eq!(scratch.get("a"), b"abc abc def");
     assert!(files.changes().is_empty());
 }
+
+#[test]
+fn review_keeps_the_complete_hunk_and_the_original_preview() {
+    let scratch = Scratch::new();
+    scratch.put("a.txt", numbered(1..=100));
+    let mut files = scratch.files();
+    read(&mut files, "a.txt");
+    let args = json!({"path":"a.txt","content":numbered(101..=200)}).to_string();
+    let short = files.preview(WRITE, &args).unwrap().unwrap();
+    assert!(short.diff.contains("120 more changed lines"));
+    let (same, full) = files.review_preview(WRITE, &args).unwrap().unwrap();
+    assert_eq!(same, short);
+    let full = full.unwrap();
+    assert!(full.contains("-line 100\n+line 101\n"));
+    assert!(full.ends_with("+line 200\n"));
+}

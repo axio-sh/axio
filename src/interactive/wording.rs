@@ -365,11 +365,14 @@ pub(crate) enum Shade {
 /// sign and the text, as `   1 - a draft`. The file names and hunk
 /// header become line numbers.
 pub(crate) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
+    numbered_diff(diff).collect()
+}
+
+pub(super) fn numbered_diff(diff: &str) -> impl Iterator<Item = (String, Shade)> + '_ {
     let (mut old, mut new) = (0usize, 0usize);
-    let mut rows = Vec::new();
-    for line in diff.lines() {
-        if line.starts_with("--- ") || line.starts_with("+++ ") {
-            continue;
+    diff.lines().filter_map(move |line| {
+        if old == 0 && (line.starts_with("--- ") || line.starts_with("+++ ")) {
+            return None;
         }
         if let Some(header) = line.strip_prefix("@@ ") {
             let mut numbers = header
@@ -377,7 +380,7 @@ pub(crate) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
                 .filter_map(|range| range.get(1..)?.split(',').next()?.parse::<usize>().ok());
             old = numbers.next().unwrap_or(1).max(1);
             new = numbers.next().unwrap_or(1).max(1);
-            continue;
+            return None;
         }
         let (number, sign, shade) = match line.chars().next() {
             Some('-') => {
@@ -394,13 +397,11 @@ pub(crate) fn diff_rows(diff: &str) -> Vec<(String, Shade)> {
                 (new - 1, ' ', Shade::Context)
             }
             _ => {
-                rows.push((line.to_owned(), Shade::Note));
-                continue;
+                return Some((line.to_owned(), Shade::Note));
             }
         };
-        rows.push((format!("{number:>4} {sign} {}", &line[1..]), shade));
-    }
-    rows
+        Some((format!("{number:>4} {sign} {}", &line[1..]), shade))
+    })
 }
 
 /// Rows of an applied diff shown whole; a longer one folds.

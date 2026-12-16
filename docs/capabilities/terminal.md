@@ -1007,16 +1007,20 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   statement 1 holds. An applied change over 20 rows shows its first
   hunk, at most 20 rows of it, then how many lines Ctrl+O shows
   (TUI-037). File tools make one hunk per change, so that is the first
-  20 rows. A diff that does not fit beside the
-  editor goes to the transcript whole before the approval opens. Signs
-  are text, so they remain without colour, but no test runs a diff with
-  `NO_COLOR`. Word-level highlights, the `d` review (statement 3) and
-  size and hash for binary files (statement 4) are not built; the file
+  20 rows. A tall preview goes to the transcript. Pressing `d` opens
+  the complete proposed hunk from the same snapshot in a read-only
+  alternate screen, including lines beyond the 80-change preview.
+  Signs remain under `NO_COLOR`. Returning restores the inline prompt
+  and restarts its input guard. Word-level highlights and size and
+  hash for binary files (statement 4) are not built; the file
   tools refuse binary files before any diff. Evidence:
   `tests/cli/interactive.rs`
   (`an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),
   `tests/cli/interactive/markdown.rs`
-  (`an_applied_diff_folds_after_twenty_rows_and_its_details_hold_the_rest`)
+  (`large_proposal_is_read_only_until_an_explicit_inline_answer` and
+  `an_applied_diff_folds_after_twenty_rows_and_its_details_hold_the_rest`),
+  `crates/axio-runtime/src/files/tests.rs`
+  (`review_keeps_the_complete_hunk_and_the_original_preview`)
   and `src/interactive/wording/tests.rs`
   (`diff_rows_number_each_line_and_keep_its_sign` and
   `applied_diffs_over_twenty_lines_fold_after_their_first_hunk`).
