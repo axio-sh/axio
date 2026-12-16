@@ -194,16 +194,24 @@ Examples:
 
 pub(crate) const CONFIG: &str = "Usage: axio config [--json]
        axio config get NAME [--json]
+       axio config set --user NAME VALUE [--json]
+       axio config unset --user NAME [--json]
 
 Show the settings that apply in this folder, the layer and file each
 comes from, the order of the layers and whether the project's settings
-apply. Endpoints and approval rules are counted, not shown. Reads the
-settings files only, writes nothing and opens no connection.
+apply. Endpoints and approval rules appear as counts. Works offline.
+
+Set or unset a user default for model, reasoning or turn.max_steps
+(1 to 1,000). Only --user writes user-settings.json. Other settings
+and project files stay intact. Each edit shows the effective value,
+including any override. With --json the result has the same shape as get.
 
 Examples:
   axio config                  List every setting and its origin
   axio config get model        Show the model that applies, and why
   axio config --json           One JSON object with the whole report
+  axio config set --user reasoning high
+  axio config unset --user reasoning
 
   --json       Print JSON
   -h, --help   Show this help";

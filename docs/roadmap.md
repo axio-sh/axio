@@ -15,7 +15,7 @@ commit.
 | --- | --- | --- |
 | [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, file refresh on open, strict automation | Changes while the file picker stays open and attachment compaction |
 | [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and streaming latency coverage |
-| [47](#47--from-first-launch-to-a-second-day) | Guided setup, offline key sources, settings inspection, active-branch history, prompt recovery and stop controls | Settings writes, repository history and steering |
+| [47](#47--from-first-launch-to-a-second-day) | Guided setup, user defaults, active-branch history, prompt recovery and stop controls | Project settings writes, repository history and steering |
 | [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Measure streaming input and process wakeups, investigate slow starts |
 | [49–50](#4950--distribution-and-extension) | Unsigned archives and synthetic side-by-side recovery | Clean installations, upgrades, rollback, signing and extended workflows |
 
@@ -515,9 +515,10 @@ refusal with a real terminal fixture as well as rendering snapshots.
 ### 47 · From first launch to a second day
 
 The first slice covers dismissible setup, draft recovery, effective
-settings and recall on the active branch. `/queue edit` and `/stop` recover
-queued prompts. Workspace-wide history, settings writes, metadata
-verification and mid-turn steering remain open.
+settings and recall on the active branch. The CLI can save or remove
+user defaults for model, reasoning and turn length. `/queue edit` and
+`/stop` recover queued prompts. Workspace-wide history, project settings
+writes, metadata verification and mid-turn steering remain open.
 
 Guide a new user through provider selection, hidden key entry, model,
 session or saved default, review of a first task and later continuation.

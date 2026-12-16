@@ -43,7 +43,7 @@ mod save;
 mod tests;
 mod trust;
 
-pub use save::save_model;
+pub use save::{save_model, save_user};
 pub use trust::{Recorded, TRUST_FILE, Trust};
 
 /// The user's settings, in the configuration folder.

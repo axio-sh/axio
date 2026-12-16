@@ -2238,6 +2238,15 @@ removing layers from the top reveals each one below. Objects merge key
 by key, and rule lists combine, each rule keeping the layer and file it
 came from.
 
+**Editing defaults.** `axio config set --user NAME VALUE` and
+`axio config unset --user NAME` edit `model`, `reasoning` and
+`turn.max_steps`. The command checks the provider name and any custom
+endpoint's model list offline. It shares the model picker's lock and
+[private file replacement](../crates/axio-runtime/src/settings/save.rs).
+It preserves unrelated keys, refuses ambiguous step limits and reloads
+the layers to show the effective value. A running session keeps its
+current settings. These edits leave project files and trust decisions alone.
+
 **Schema.** Only settings for features that exist:
 
 | Setting | Value | Project | Also set by |

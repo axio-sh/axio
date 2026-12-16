@@ -49,8 +49,7 @@ Commands:
   providers         Show whether each provider is ready, and its models
   models            List the models Axio knows, with prices and windows
   doctor            Check folders, settings, the default model and keys
-  config            Show the settings that apply here and where each
-                    comes from
+  config            Inspect settings or change a user default
   sessions          List sessions; sessions export writes one as Markdown
   help              Show a command's help, as axio COMMAND --help does
   -h, --help        Show this help

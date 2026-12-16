@@ -197,3 +197,175 @@ fn config_refuses_unknown_settings_and_arguments_without_echoing_them() {
     // Nothing is written: no trust record appears.
     assert!(!workspace.0.join("data/trusted-folders.json").exists());
 }
+
+#[test]
+fn explicit_user_writes_keep_other_settings_and_report_the_effective_value() {
+    let workspace = workspace();
+    let original = json(USER);
+    let mut expected = original.clone();
+    for (name, value) in [
+        ("model", "lab:m"),
+        ("reasoning", "medium"),
+        ("turn.max_steps", "12"),
+    ] {
+        let (ok, out, error) = run(
+            &workspace,
+            &["config", "set", "--user", name, value, "--json"],
+        );
+        assert!(ok, "{error}");
+        let found = json(&out);
+        assert_eq!(found["layer"], "user");
+        assert_eq!(found["key"], name);
+        if name == "turn.max_steps" {
+            assert_eq!(found["value"], 12);
+            expected["turn"] = serde_json::json!({"max_steps":12});
+        } else {
+            assert_eq!(found["value"], value);
+            expected[name] = value.into();
+        }
+        assert_eq!(json(&workspace.get("data/user-settings.json")), expected);
+    }
+    assert!(!workspace.data().join("trusted-folders.json").exists());
+    decide(&workspace, true);
+    let (ok, out, error) = run(&workspace, &["config", "set", "--user", "reasoning", "low"]);
+    assert!(ok && out.contains("high (project"), "{out} {error}");
+    assert_eq!(
+        json(&workspace.get("data/user-settings.json"))["reasoning"],
+        "low"
+    );
+    for name in ["turn.max_steps", "model", "reasoning"] {
+        let (ok, out, error) = run(&workspace, &["config", "unset", "--user", name, "--json"]);
+        assert!(ok, "{error}");
+        assert_eq!(json(&out)["key"], name);
+    }
+    let mut kept = original;
+    kept.as_object_mut().unwrap().remove("model");
+    assert_eq!(json(&workspace.get("data/user-settings.json")), kept);
+    assert_eq!(workspace.get("work/.axio/project-settings.json"), PROJECT);
+}
+
+#[test]
+fn invalid_user_writes_never_echo_input_or_overwrite_a_damaged_section() {
+    let workspace = workspace();
+    for (key, value) in [
+        ("model", "mistyped:private-value"),
+        ("model", "openai:"),
+        ("reasoning", "private-value"),
+        ("permissions.allow", "private-value"),
+        ("turn.max_steps", "0"),
+        ("turn.max_steps", "1.5"),
+        ("endpoints", "private-value"),
+    ] {
+        let (ok, out, err) = run(&workspace, &["config", "set", "--user", key, value]);
+        assert!(
+            !ok && out.is_empty() && !err.contains("private-value"),
+            "{key}: {err}"
+        );
+        assert_eq!(workspace.get("data/user-settings.json"), USER);
+    }
+    for bad in [
+        r#"{"turn":"private-value"}"#,
+        r#"{"turn.max_steps":3,"turn":{"max_steps":4}}"#,
+        "not json",
+    ] {
+        workspace.put("data/user-settings.json", bad);
+        let (ok, out, err) = run(
+            &workspace,
+            &["config", "set", "--user", "turn.max_steps", "3"],
+        );
+        assert!(!ok && out.is_empty() && !err.contains("private-value"));
+        assert_eq!(workspace.get("data/user-settings.json"), bad);
+    }
+}
+
+#[test]
+fn step_writes_respect_an_existing_dotted_key_and_other_turn_settings() {
+    for (before, after) in [
+        (r#"{"turn.max_steps":3}"#, r#"{"turn.max_steps":12}"#),
+        (
+            r#"{"turn":{"other":true}}"#,
+            r#"{"turn":{"max_steps":12,"other":true}}"#,
+        ),
+    ] {
+        let workspace = workspace();
+        workspace.put("data/user-settings.json", before);
+        let (ok, out, error) = run(
+            &workspace,
+            &["config", "set", "--user", "turn.max_steps", "12"],
+        );
+        assert!(ok && out.contains("12 (user"), "{out} {error}");
+        assert_eq!(json(&workspace.get("data/user-settings.json")), json(after));
+        let (ok, out, error) = run(&workspace, &["config", "unset", "--user", "turn.max_steps"]);
+        assert!(ok && out.contains("200 (default)"), "{out} {error}");
+        let file = json(&workspace.get("data/user-settings.json"));
+        assert_eq!(file.get("turn.max_steps"), None);
+        assert_eq!(file.get("turn"), json(before).get("turn"));
+    }
+}
+
+#[test]
+fn a_user_model_must_be_listed_by_a_configured_endpoint() {
+    let workspace = workspace();
+    let (ok, out, error) = run(
+        &workspace,
+        &["config", "set", "--user", "model", "lab:private-value"],
+    );
+    assert!(!ok && out.is_empty(), "unlisted model accepted");
+    assert!(
+        error.contains("listed") && !error.contains("private-value"),
+        "{error}"
+    );
+    assert_eq!(workspace.get("data/user-settings.json"), USER);
+}
+
+#[test]
+fn a_write_explains_which_scope_changed_even_when_another_value_applies() {
+    let workspace = workspace();
+    let output = axio_in(&workspace, &["config", "set", "--user", "model", "lab:m"])
+        .env("AXIO_MODEL", "environment-model")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let out = text(&output.stdout);
+    assert!(out.contains("Saved model in user settings."), "{out}");
+    assert!(
+        out.contains("model: environment-model (environment)"),
+        "{out}"
+    );
+    assert_eq!(
+        json(&workspace.get("data/user-settings.json"))["model"],
+        "lab:m"
+    );
+}
+
+#[test]
+fn concurrent_user_edits_preserve_all_keys_and_leave_no_temporary_files() {
+    let workspace = workspace();
+    let edits = [
+        ("model", "openai:new"),
+        ("reasoning", "high"),
+        ("turn.max_steps", "4"),
+    ];
+    let children = edits.map(|(key, value)| {
+        super::start(&mut axio_in(
+            &workspace,
+            &["config", "set", "--user", key, value],
+        ))
+    });
+    let results = children.map(|child| child.wait_with_output().unwrap());
+    for output in results {
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+    let mut expected = json(USER);
+    expected["model"] = "openai:new".into();
+    expected["reasoning"] = "high".into();
+    expected["turn"] = serde_json::json!({"max_steps": 4});
+    assert_eq!(json(&workspace.get("data/user-settings.json")), expected);
+    assert!(std::fs::read_dir(workspace.data()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")
+    }));
+}

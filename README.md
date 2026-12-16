@@ -111,7 +111,9 @@ shows sources and `axio auth remove PROVIDER` removes the local copy.
 A configured environment key takes precedence. Saving a key makes no
 request. Check setup offline with `axio doctor`. Inspect effective settings
 with `axio config` or trace a single value with `axio config get model --json`.
-Use `/config` inside a session to include its overrides.
+Use `/config` inside a session to include its overrides. To save a
+default for future sessions, use `axio config set --user reasoning high`.
+Remove that default with `axio config unset --user reasoning`.
 
 Keys are scoped to the data directory. Axio uses macOS Keychain,
 Windows Credential Manager or a private plaintext file on Linux.
@@ -314,6 +316,13 @@ session's environment and redacts credentials. Neither command opens a
 connection.
 
 ## Settings and project trust
+
+`axio config set --user NAME VALUE` and `axio config unset --user NAME`
+change just `model`, `reasoning` or `turn.max_steps` in your user file.
+They keep other settings and print the value that applies here, so you
+can see if a project or environment override still wins. Add `--json`
+for the same output as `config get NAME --json`. These commands work
+offline and leave project files and trust decisions alone.
 
 Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
 (`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. If you

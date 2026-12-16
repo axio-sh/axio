@@ -8,6 +8,8 @@ adds its entry under Unreleased.
 
 ### Added
 
+- Save or remove user defaults for the model, reasoning level and step
+  limit with `axio config set --user` and `axio config unset --user`.
 - Check queued prompts with `/queue`, bring them back with `/queue edit`
   or stop the turn and recover them with `/stop`.
 

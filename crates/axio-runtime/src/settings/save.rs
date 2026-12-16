@@ -1,5 +1,4 @@
-//! Saving the default model in the user's settings file, the one setting
-//! Axio writes there itself.
+//! Saving individual defaults in the user's settings file.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -7,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{FILE_LIMIT, USER_FILE, valid_model};
+use super::{FILE_LIMIT, MAX_STEPS_KEY, MODEL, REASONING, USER_FILE, steps, valid_model};
+use crate::reasoning::{self, Level};
 use crate::session::storage::{self, Access};
 
 const LOCK_FILE: &str = "user-settings.lock";
@@ -20,26 +20,82 @@ const LOCK_FILE: &str = "user-settings.lock";
 /// left unchanged. Keys come back in sorted order and the file's own
 /// layout is not kept.
 pub fn save_model(config: &Path, model: &str) -> io::Result<PathBuf> {
-    if !valid_model(model) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a model id is 1 to 256 visible ASCII characters",
-        ));
-    }
+    save_user(config, MODEL, Some(model))
+}
+
+/// Sets or removes one supported user default under the same lock as
+/// [`save_model`]. The caller resolves provider names before saving a model.
+pub fn save_user(config: &Path, key: &str, value: Option<&str>) -> io::Result<PathBuf> {
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
+    let value = match (key, value) {
+        (MODEL | REASONING | MAX_STEPS_KEY, None) => None,
+        (MODEL, Some(model)) if valid_model(model) => Some(Value::from(model)),
+        (MODEL, _) => {
+            return Err(invalid(
+                "a model id is 1 to 256 visible ASCII characters".into(),
+            ));
+        }
+        (REASONING, Some(level)) if Level::parse(level).is_some() => Some(Value::from(level)),
+        (REASONING, _) => {
+            return Err(invalid(format!(
+                "choose a reasoning level of {}",
+                reasoning::listed(&Level::ALL)
+            )));
+        }
+        (MAX_STEPS_KEY, Some(count)) => Some(Value::from(steps(count).map_err(invalid)?)),
+        _ => return Err(invalid("choose model, reasoning or turn.max_steps".into())),
+    };
     storage::directory(config, true)?;
     let path = config.join(USER_FILE);
     let lock = storage::open(&config.join(LOCK_FILE), Access::Lock)?;
     lock.lock()?;
     sweep(config);
     let mut settings = read(&path)?;
-    settings.insert("model".into(), model.into());
+    // The reader accepts both spellings. Preserve the existing one, and
+    // never leave a second value that could override the requested change.
+    let nested = key == MAX_STEPS_KEY && !settings.contains_key(MAX_STEPS_KEY);
+    if key == MAX_STEPS_KEY
+        && settings.contains_key(MAX_STEPS_KEY)
+        && settings
+            .get("turn")
+            .and_then(|turn| turn.get("max_steps"))
+            .is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "turn.max_steps appears twice. Keep one spelling before editing",
+        ));
+    }
+    let (object, leaf) = if nested {
+        let turn = settings
+            .entry("turn")
+            .or_insert_with(|| Value::Object(Default::default()));
+        (
+            turn.as_object_mut().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "turn must be an object. The file was left unchanged",
+                )
+            })?,
+            "max_steps",
+        )
+    } else {
+        (&mut settings, key)
+    };
+    if let Some(value) = value {
+        object.insert(leaf.into(), value);
+    } else if object.remove(leaf).is_none() {
+        return Ok(path);
+    } else if nested && object.is_empty() {
+        settings.remove("turn");
+    }
     let mut text =
         serde_json::to_string_pretty(&Value::Object(settings)).map_err(io::Error::other)?;
     text.push('\n');
     if text.len() as u64 > FILE_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "saving the model would exceed 256 KiB, so the file was left unchanged",
+            "saving this setting would exceed 256 KiB, so the file was left unchanged",
         ));
     }
     let temporary = config.join(format!("{USER_FILE}.{}.tmp", storage::new_id()));

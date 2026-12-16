@@ -1,7 +1,7 @@
 //! `axio config`: the settings that apply in this folder, the layer and
 //! file each comes from, the order of the layers and whether the
-//! project's files apply. It reads what a run would load, writes nothing,
-//! reads no key and opens no connection. Endpoints and approval rules are
+//! project's files apply. Only explicit user edits write a setting.
+//! It reads no key and opens no connection. Endpoints and approval rules are
 //! shown only as counts, since an endpoint names where requests and keys
 //! go and a rule's pattern can name private paths.
 
@@ -201,6 +201,23 @@ fn closest(name: &str) -> Option<&'static str> {
         .map(|(_, key)| key)
 }
 
+/// Check the same provider and endpoint restrictions as a turn, offline.
+fn model_allowed(model: &str, settings: &Settings) -> bool {
+    match crate::provider::route(model, settings, "model") {
+        Ok(crate::provider::Route::Endpoint { name, id }) => matches!(
+            settings.endpoint(name),
+            Some(Ok(endpoint)) if endpoint.models.iter().any(|model| model == id)
+        ),
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+enum Action<'a> {
+    Inspect,
+    Write(Option<&'a str>),
+}
+
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
     const UNSUPPORTED: &str = "Unsupported arguments for axio config. Run axio config --help for \
                                its options.";
@@ -210,13 +227,23 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         match arg.to_str() {
             Some("-h" | "--help") => return crate::print_help(crate::help::CONFIG),
             Some("--json") => json = true,
-            Some(word) if !word.starts_with('-') => words.push(word.to_owned()),
+            Some(word) if word == "--user" || !word.starts_with('-') => words.push(word.to_owned()),
             _ => return report(2, &crate::launcher::hint(UNSUPPORTED)),
         }
     }
-    let key = match words.as_slice() {
-        [] => None,
-        [get, name] if get == "get" => match supported().find(|(key, _)| key == name) {
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    let (name, action) = match words.as_slice() {
+        [] => (None, Action::Inspect),
+        ["get", key] => (Some(*key), Action::Inspect),
+        ["set", "--user", key, value] if *value != "--user" => {
+            (Some(*key), Action::Write(Some(value)))
+        }
+        ["unset", "--user", key] => (Some(*key), Action::Write(None)),
+        _ => return report(2, &crate::launcher::hint(UNSUPPORTED)),
+    };
+    let key = match name {
+        None => None,
+        Some(name) => match supported().find(|(key, _)| *key == name) {
             found @ Some(_) => found,
             None => {
                 let hint = closest(name)
@@ -231,17 +258,45 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
                 );
             }
         },
-        _ => return report(2, &crate::launcher::hint(UNSUPPORTED)),
     };
     let places = match Places::from_env() {
         Ok(places) => places,
         Err(error) => return report(1, &format!("{error}.")),
     };
-    let loaded = match crate::models::load(&places) {
+    let mut loaded = match crate::models::load(&places) {
         Ok(loaded) => loaded,
         Err(message) => return report(1, &message),
     };
     let mut out = Vec::new();
+    if let (Some((name, _)), Action::Write(value)) = (key, action) {
+        let Some(config) = places.config.as_deref() else {
+            return report(1, "There is no user configuration folder.");
+        };
+        if let ("model", Some(model)) = (name, value)
+            && !model_allowed(model, &applied(&loaded))
+        {
+            return report(
+                2,
+                "Choose a built-in provider or a model listed by a configured endpoint. Use NAME:ID.",
+            );
+        }
+        if let Err(error) = axio_runtime::settings::save_user(config, name, value) {
+            let code = if error.kind() == io::ErrorKind::InvalidInput {
+                2
+            } else {
+                1
+            };
+            return report(code, &format!("Could not update user settings: {error}."));
+        }
+        loaded = match crate::models::load(&places) {
+            Ok(loaded) => loaded,
+            Err(message) => return report(1, &format!("User settings updated. {message}")),
+        };
+        if !json {
+            let verb = if value.is_some() { "Saved" } else { "Unset" };
+            out.extend(format!("{verb} {name} in user settings.\n").into_bytes());
+        }
+    }
     match (key, json) {
         (Some((key, shape)), true) => {
             out.extend(crate::ask::json::line(&setting(
