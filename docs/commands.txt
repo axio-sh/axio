@@ -15,7 +15,7 @@
 /queue [edit]       Count queued prompts or return them to the editor
 /stop               Stop the turn and recover queued prompts
 /composer [STYLE]   Choose bare, rules, box or band for this session
-/copy [N]           Copy the last reply or fenced block N
+/copy [code|N]      Copy the last reply, choose code or copy block N
 /activity [MODE]    Group reads and searches or show each call
 /palette            Find a command by name or description
 /appearance [SAVE]  Preview or save a design

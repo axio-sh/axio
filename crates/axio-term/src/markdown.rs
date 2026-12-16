@@ -954,24 +954,26 @@ fn fit(columns: &[Column], room: usize) -> Vec<usize> {
 
 /// Select the contents of a complete fenced block by its one-based ordinal.
 pub fn code_block(source: &str, number: usize) -> Option<&str> {
+    code_blocks(source).nth(number.checked_sub(1)?)
+}
+
+/// Contents of complete fences, including empty ones so ordinals stay stable.
+pub fn code_blocks(source: &str) -> impl Iterator<Item = &str> {
     let mut open = None;
-    let mut count = 0;
     let mut start = 0;
     let mut offset = 0;
-    for line in source.split_inclusive('\n') {
+    source.split_inclusive('\n').filter_map(move |line| {
+        let at = offset;
+        offset += line.len();
         if let Some(fence) = open {
             if closes(fence, line) {
-                if count == number {
-                    return Some(&source[start..offset]);
-                }
                 open = None;
+                return Some(&source[start..at]);
             }
         } else if let Some(fence) = opens(line) {
-            count += 1;
             open = Some(fence);
-            start = offset + line.len();
+            start = offset;
         }
-        offset += line.len();
-    }
-    None
+        None
+    })
 }

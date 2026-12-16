@@ -773,6 +773,43 @@ fn composer_styles_are_local_and_preserve_sent_text() {
 }
 
 #[test]
+fn copy_picker_waits_for_enter_and_copies_only_the_selected_block() {
+    let workspace = Workspace::new();
+    let reply = "~~~rs\nfirst\n~~~\n~~~\n~~~\n~~~sh\nsecond\n~~~\n~~~\nunfinished";
+    workspace.put(
+        "blocks.json",
+        &json!({"replies":[[{"text":reply}]]}).to_string(),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("blocks.json")));
+    session.model.capture = Some(Vec::new());
+    session.type_until(b"Show\r", "unfinished");
+    session.idle();
+    session.type_until(b"/copy code\r", "Copy code · 1/2");
+    session.shows("1 · first");
+    session.type_until(b"\x1b[B", "Copy code · 2/2");
+    session.shows("3 · second");
+    session.send(b"\x1b");
+    session.until("picker to close", |s| !s.contains("Copy code ·"));
+    session.type_until(b"/copy code\r", "Copy code · 1/2");
+    assert!(
+        !session
+            .model
+            .capture
+            .as_ref()
+            .unwrap()
+            .windows(5)
+            .any(|w| w == b"\x1b]52;")
+    );
+    session.type_until(b"\x1b[B\r", "Clipboard request sent");
+    let raw = session.model.capture.take().unwrap();
+    assert_eq!(raw.windows(5).filter(|w| *w == b"\x1b]52;").count(), 1);
+    let expected = b"\x1b]52;c;c2Vjb25kCg==\x1b\\";
+    assert!(raw.windows(expected.len()).any(|w| w == expected));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn copy_uses_only_finished_replies_from_this_session() {
     let workspace = Workspace::new();
     let mut session = Session::start(&workspace, Some(&fixture("answer.json")));

@@ -543,7 +543,15 @@ with a bounded queue, and input is applied while output waits. On a slow
 terminal Axio sends only the newest live-region frame and never drops a
 committed row. Frames carry only changed cells, inside synchronized
 output (mode 2026) where supported. Under tmux Axio requests only modes
-tmux passes on. `/copy` uses the local clipboard, or OSC 52 over SSH.
+tmux passes on.
+
+**Copying code.** Use `/copy` for the latest finished reply or `/copy N`
+for its Nth fenced block. Use `/copy code` to browse first-line previews.
+Empty and unfinished blocks are skipped without renumbering. Move with
+↑/↓, Home, End or Page Up/Down. Esc cancels and Enter requests the
+selected block without fences. Axio strips terminal controls and sends
+one OSC 52 request for replies up to 48 KiB. The terminal decides
+whether to allow it, including over SSH.
 
 **Restoration.** One restore sequence, prepared before raw mode, is
 written in a single write on exit, error, panic, SIGTERM, SIGHUP and

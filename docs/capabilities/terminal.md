@@ -899,7 +899,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Verification.** Unit test; replay of the OSC 52 sequence; manual
   check.
 - **Stage.** 07 · **Status.** Partially implemented. The explicit `/copy` command requests OSC 52 for the latest finished
-  step or one complete numbered code block up to 48 KiB. See
+  step or one complete numbered code block up to 48 KiB. `/copy code`
+  previews selectable blocks and requests a copy only on Enter. See
+  `copy_picker_waits_for_enter_and_copies_only_the_selected_block`,
   `copy_uses_only_finished_replies_from_this_session` and the byte
   tests in `src/interactive/copy.rs`. Terminal acceptance, table
   selection and native clipboard access remain unverified or absent. · **Docs.** [Slow links, SSH and tmux](../interaction.md#accessibility-and-terminal-compatibility)
