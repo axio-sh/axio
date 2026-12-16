@@ -221,6 +221,16 @@ impl Terminal {
         sys::resumed()
     }
 
+    /// Lend the terminal to a foreground program. The host must stop
+    /// reading input and flush its live region before calling this.
+    pub fn with_restored<T>(&mut self, run: impl FnOnce() -> T) -> io::Result<T> {
+        sys::leave()?;
+        let result = run();
+        sys::enter()?;
+        self.negotiation = Negotiation::default();
+        Ok(result)
+    }
+
     /// Restores the terminal now, reporting any failure.
     pub fn restore(self) -> io::Result<()> {
         sys::leave()

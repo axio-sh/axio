@@ -82,6 +82,7 @@ mod appearance;
 mod commands;
 mod copy;
 mod diff;
+mod external;
 mod history;
 mod layout;
 mod mentions;
@@ -830,9 +831,11 @@ impl Session {
 
     fn serve(&mut self) -> io::Result<()> {
         let input = self.sender.clone();
+        let (resume_input, ready) = mpsc::channel();
+        let mut chord = None;
         thread::Builder::new()
             .name("axio-input".into())
-            .spawn(move || read_input(&input))?;
+            .spawn(move || read_input(&input, ready))?;
         self.warn_scope();
         self.reindex();
         if self.trust.is_some() {
@@ -869,6 +872,7 @@ impl Session {
             };
             let idle = next.is_none();
             let mut exit = false;
+            let mut reading = false;
             // Only a continuation of visible text may wait. Once input or a
             // state change arrives, drain ready messages without another wait.
             let mut frame = (self.text.is_some() && deadline.is_none())
@@ -877,6 +881,7 @@ impl Session {
                 frame = stream_deadline(frame, &message);
                 match message {
                     Message::Input(bytes) => {
+                        reading = true;
                         self.decoder.push(&bytes, &mut events);
                         self.waiting_since = self.decoder.wait_for().map(|_| Instant::now());
                     }
@@ -937,6 +942,29 @@ impl Session {
                 picker.expire();
             }
             for event in events.drain(..) {
+                if matches!(event, Event::Key(_) | Event::Paste(_)) {
+                    let prefix = chord.take();
+                    if self.picker.is_none()
+                        && self.approval.is_none()
+                        && self.pending_change.is_none()
+                        && self.control.work() == Work::Idle
+                        && reading
+                    {
+                        if event == Event::Key(axio_term::Key::ctrl('x')) {
+                            chord = Some(now);
+                            continue;
+                        }
+                        if event == Event::Key(axio_term::Key::ctrl('e'))
+                            && prefix
+                                .is_some_and(|at| now.duration_since(at) < Duration::from_secs(2))
+                        {
+                            self.external_editor()?;
+                            self.refresh_menu();
+                            // A trailing Enter must never submit the freshly loaded draft.
+                            break;
+                        }
+                    }
+                }
                 // Never send wheel reports to the editor or an approval, even
                 // when a report arrives in the same read as a view closing.
                 if matches!(event, Event::WheelUp | Event::WheelDown) {
@@ -1043,6 +1071,9 @@ impl Session {
                 if exit || self.closing {
                     return Ok(());
                 }
+            }
+            if reading {
+                let _ = resume_input.send(());
             }
             self.refresh_menu();
             if exit {
@@ -3275,7 +3306,7 @@ fn frame_wait(now: Instant, changing: bool, deadline: Option<Instant>) -> Durati
 }
 
 /// Reads standard input until it ends, passing every byte on.
-fn read_input(sender: &Sender<Message>) {
+fn read_input(sender: &Sender<Message>, ready: Receiver<()>) {
     let mut stdin = io::stdin();
     let mut buffer = [0; 8192];
     loop {
@@ -3285,6 +3316,8 @@ fn read_input(sender: &Sender<Message>) {
                 if sender
                     .send(Message::Input(buffer[..count].to_vec()))
                     .is_err()
+                    // The foreground editor may need stdin for this batch.
+                    || ready.recv().is_err()
                 {
                     return;
                 }

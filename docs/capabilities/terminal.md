@@ -30,7 +30,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-019 | Kill ring and undo |  | 05 | Partially implemented |
 | TUI-020 | Prompt history and search | ✓ | 05 | Partially implemented |
 | TUI-021 | Bracketed paste with large-paste placeholders | ✓ | 05 | Partially implemented |
-| TUI-022 | Compose in an external editor |  | 07 | Planned |
+| TUI-022 | Compose in an external editor |  | 07 | Implemented |
 | TUI-023 | User-configurable key bindings |  | 07 | Planned |
 | TUI-024 | Command list | ✓ | 05 | Partially implemented |
 | TUI-025 | File mentions with a fuzzy picker | ✓ | 08 | Partially implemented |
@@ -700,8 +700,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Quitting the editor without saving leaves the draft unchanged.
   3. Terminal modes are restored before the editor starts and re-entered
      afterwards.
-- **Verification.** PTY script with a scripted editor.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
+- **Verification.** PTY tests in `tests/cli/interactive/commands.rs`:
+  `external_editor_owns_input_and_returns_an_unsent_undoable_draft`,
+  `external_editor_failure_or_no_save_preserves_draft_and_cursor`
+  and `external_editor_sees_expanded_pastes_and_rejects_invalid_text`.
+- **Stage.** 07 · **Status.** Implemented for idle interactive drafts.
+  Scripted PTY coverage runs on Unix. Native Windows editor interaction
+  still needs a manual check. · **Docs.** [The prompt editor](../interaction.md#the-prompt-editor)
 
 ## TUI-023 · User-configurable key bindings
 
