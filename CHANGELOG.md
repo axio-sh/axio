@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Opt into a one-second activity pulse in `/appearance`. Idle inspection skips unchanged frames. ([#124](https://github.com/umbral-au/axio/pull/124))
 - Open full-screen session, activity and patch views with F3 or `/inspect`. ([#123](https://github.com/umbral-au/axio/pull/123))
 - Preview and save terminal designs with `/appearance`. Choose a layout, theme and shortcut. ([#122](https://github.com/umbral-au/axio/pull/122))
 - Search commands by description with `/palette`. Enter inserts a choice for review. ([#121](https://github.com/umbral-au/axio/pull/121))

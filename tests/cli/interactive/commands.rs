@@ -917,3 +917,106 @@ fn review_inspects_the_applied_patch_without_changing_files() {
     assert!(session.exit().success());
     assert_eq!(workspace.get("work/notes.txt"), "a final\n");
 }
+
+#[test]
+fn a_saved_motion_choice_and_shortcut_keep_multiline_drafts() {
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/keybindings f2\r", "Appearance shortcut: f2");
+    session.type_until(b"\x1b[200~one\ntwo\x1b[201~", "two");
+    session.type_until(b"\x1bOQ", "Appearance");
+    session.type_until(b"\x1b[F", "Motion");
+    session.type_until(b"\x1b[C", "pulse");
+    session.type_until(b"\r", "Appearance applied");
+    session.shows("› one");
+    session.shows("two");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/appearance save quiet\r", "Saved appearance quiet");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let profile = serde_json::from_str::<Value>(&workspace.get("data/appearance.json")).unwrap();
+    assert_eq!(profile["quiet"]["Motion"], "pulse");
+}
+
+#[test]
+fn each_layout_restores_a_draft_across_full_screen_and_resize() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &[],
+        &[("NO_COLOR", "1")],
+    );
+    for layout in [
+        "minimal",
+        "inline",
+        "conversation",
+        "focus",
+        "workspace",
+        "inspector",
+        "review",
+        "command-centre",
+        "zen",
+        "custom",
+        "classic",
+    ] {
+        session.type_until(
+            format!("/layout {layout}\r").as_bytes(),
+            &format!("Layout set to {layout}"),
+        );
+        session.type_until("draft 界".as_bytes(), "draft 界");
+        session.type_until(b"\x1bOR", "F3 or Esc");
+        session.resize(38, 12);
+        session.send(b"\t");
+        session.shows("Tab view");
+        session.resize(80, 24);
+        session.send(b"q");
+        session.shows("draft 界");
+        session.type_until(b"\x03", "Ask Axio");
+    }
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
+fn terminal_demo_exercises_the_real_review_and_response() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "work/retry.rs",
+        "while retries <= limit {\n    retry();\n}\n",
+    );
+    workspace.put("work/notes.txt", "Allow three retries.\n");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/terminal-demo.json");
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/layout conversation\r", "Layout set to conversation");
+    session.type_until(b"Fix the retry limit\r", "Edit retry.rs");
+    std::thread::sleep(super::AFTER_GUARD);
+    session.type_until(b"y", "The loop now stops");
+    session.idle();
+    session.shows("2 reads");
+    session.shows("while retries < limit");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(
+        workspace.get("work/retry.rs"),
+        "while retries < limit {\n    retry();\n}\n"
+    );
+}
+
+#[test]
+fn termination_restores_the_primary_screen_from_an_inspector() {
+    use std::os::unix::process::ExitStatusExt;
+    let workspace = Workspace::new();
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.type_until(b"/inspect\r", "F3 or Esc");
+    assert_eq!(session.model.mode(1049), Some(true));
+    // SAFETY: the unreaped child is our isolated PTY session.
+    assert_eq!(
+        unsafe { libc::kill(session.child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    assert_eq!(session.exit().signal(), Some(libc::SIGTERM));
+    assert_eq!(session.model.mode(1049), Some(false));
+}

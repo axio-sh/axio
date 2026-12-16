@@ -170,3 +170,17 @@ a list appears on the right. Use `[` and `]` to change the split.
 F3, Esc or q closes the view and returns to the draft. The viewer shows
 up to 100 recent prompts, the latest bounded answer and the session's
 recent call details. It cannot approve actions or run tools.
+
+Motion is off by default. In `/appearance` choose Motion and then pulse
+to add a once-per-second mark beside the elapsed time. The wait reason
+stays visible in words. Choose still to remove the mark.
+
+### Try an offline session from source
+
+Build with `cargo build --locked` and run `python3 scripts/terminal_demo.py`
+from the repository root in an interactive terminal with Python 3.10
+or later. The demo opens the debug binary in a disposable workspace.
+Try `/layout conversation`, then send a prompt. The script reads two
+files and proposes a one-line change. Approve or decline, inspect the
+result with F3, then use Esc and Ctrl+D to exit. The script uses no
+provider and removes the demo settings and workspace when it exits.
