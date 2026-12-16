@@ -26,6 +26,7 @@ pub(super) enum Name {
     Config,
     Queue,
     Stop,
+    Composer,
 }
 
 /// One command as the menu, `/help` and the dispatcher know it.
@@ -43,7 +44,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 16] = [
+pub(super) const COMMANDS: [Spec; 17] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -156,6 +157,13 @@ pub(super) const COMMANDS: [Spec; 16] = [
         word: "/stop",
         args: "",
         summary: "Stop the turn and recover queued prompts",
+        busy: None,
+    },
+    Spec {
+        name: Name::Composer,
+        word: "/composer",
+        args: "[STYLE]",
+        summary: "Choose bare, rules, box or band for this session",
         busy: None,
     },
 ];

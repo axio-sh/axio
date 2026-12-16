@@ -14,3 +14,4 @@
 /config             Inspect settings and their sources
 /queue [edit]       Count queued prompts or return them to the editor
 /stop               Stop the turn and recover queued prompts
+/composer [STYLE]   Choose bare, rules, box or band for this session
