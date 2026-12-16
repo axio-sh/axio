@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Open full-screen session, activity and patch views with F3 or `/inspect`. ([#123](https://github.com/umbral-au/axio/pull/123))
 - Preview and save terminal designs with `/appearance`. Choose a layout, theme and shortcut. ([#122](https://github.com/umbral-au/axio/pull/122))
 - Search commands by description with `/palette`. Enter inserts a choice for review. ([#121](https://github.com/umbral-au/axio/pull/121))
 - Fold successful reads and searches with `/activity grouped`. Ctrl+O opens individual calls. ([#120](https://github.com/umbral-au/axio/pull/120))

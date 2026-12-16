@@ -10,6 +10,13 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) fn preview(&self) -> &str {
+        if self.overflow {
+            "Reply too large for preview. Use scrollback."
+        } else {
+            &self.text
+        }
+    }
     pub(super) fn append(&mut self, delta: &str) {
         if self.overflow {
             return;

@@ -236,7 +236,7 @@ fn restore() -> io::Result<()> {
     } else {
         RESTORE
     };
-    let written = write_all(bytes);
+    let written = super::leave_view().and(write_all(bytes));
     // SAFETY: MODE was RAW, so ORIGINAL was set; tcsetattr and fcntl are
     // async-signal-safe.
     let settings = check(unsafe { libc::tcsetattr(INPUT, libc::TCSANOW, &ORIGINAL.get()) });
@@ -283,7 +283,7 @@ fn reenter() {
 
 /// Writes all of `bytes` to standard output, waiting a little if the
 /// host made it nonblocking. Async-signal-safe.
-fn write_all(mut bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_all(mut bytes: &[u8]) -> io::Result<()> {
     let mut waits = 0;
     while !bytes.is_empty() {
         // SAFETY: the pointer and length describe `bytes`.

@@ -78,7 +78,7 @@ resume command, /usage shows totals, and /exit closes the session.
 the latest reply on the clipboard. /palette searches commands.
 /composer and /activity change the display. /config shows settings.
 /appearance previews /layout and /theme. /keybindings picks its shortcut.
-Ctrl+G opens providers with a draft.
+Ctrl+G opens providers with a draft. F3 or /inspect opens session details.
 
 Run axio COMMAND --help or axio help COMMAND for options and examples.
 

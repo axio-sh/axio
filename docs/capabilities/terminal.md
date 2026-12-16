@@ -120,7 +120,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Behaviour.** An optional mode would keep the whole session in the
   alternate screen with its own scrolling.
 - **Scope.** Not included: the detail view and large-diff review, which
-  already use the alternate screen on request (TUI-037, TUI-034).
+  can open separately on request (TUI-037, TUI-034).
 - **Depends on.** TUI-001
 - **Acceptance.**
   1. The mode is opt-in and inline remains the default.
@@ -1083,9 +1083,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `activity_details_do_not_follow_the_user_into_a_new_session`).
   Statement 3 holds for those rows, not
   for compactions, resumed history or model requests. The full-screen
-  view that pages the session from disk (statement 1) is not built, so
-  statement 2 does not apply yet; Esc closes the list and keeps the
-  draft. Evidence: `tests/cli/interactive.rs`
+  viewer opens with F3 or `/inspect` between turns. It shows the
+  latest reply, prompt history and bounded activity details. Paging
+  older answers from disk remains open. PTYs verify restoration and
+  read-only review in `workspace_opens_a_separate_view_and_returns_to_a_live_draft`
+  and `review_inspects_the_applied_patch_without_changing_files`. Evidence: `tests/cli/interactive.rs`
   (`a_running_command_shows_its_latest_lines_and_time_and_its_details_open_later`),
   `crates/axio-term/src/control/tests.rs`
   (`ctrl_o_asks_for_details_unless_a_picker_or_prompt_is_open`) and

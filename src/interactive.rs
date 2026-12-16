@@ -92,6 +92,7 @@ mod status;
 mod undo;
 pub(crate) mod wording;
 mod worker;
+mod workspace;
 
 use commands::{Name, Parsed, Spec};
 use permissions::Approved;
@@ -261,6 +262,7 @@ impl Pending {
 
 /// The picker open over the editor.
 enum Picker {
+    Workspace(workspace::Workspace),
     Appearance(appearance::Preview),
     Palette(palette::Palette),
     /// `/branch`: the picked row, newest prompt first.
@@ -914,6 +916,16 @@ impl Session {
             }
             for event in events.drain(..) {
                 if let Event::Key(key) = &event
+                    && *key == axio_term::Key::plain(KeyCode::F(3))
+                    && self.control.work() == Work::Idle
+                    && self.pending_change.is_none()
+                    && self.picker.is_none()
+                    && self.approval.is_none()
+                {
+                    self.open_workspace();
+                    continue;
+                }
+                if let Event::Key(key) = &event
                     && key.mods.is_empty()
                     && self.design.shortcut(key.code)
                     && self.control.work() == Work::Idle
@@ -1044,6 +1056,7 @@ impl Session {
                 self.control.open_picker();
             }
             Command::Suspend => {
+                self.terminal.close_view()?;
                 self.inline.leave();
                 let mut out = io::stdout().lock();
                 while !self.inline.flush(&mut out)? {}
@@ -1450,6 +1463,7 @@ impl Session {
                 self.transcript
                     .presentation(self.design.appearance(), self.design.spacing == "compact");
             }
+            Name::Inspect => self.open_workspace(),
             Name::Palette => {
                 self.picker = Some(Picker::Palette(palette::Palette::default()));
                 self.control.open_picker();
@@ -2369,6 +2383,15 @@ impl Session {
 
     fn pick(&mut self, key: axio_term::Key) {
         let row = match &mut self.picker {
+            Some(Picker::Workspace(view)) => {
+                if matches!(key.code, KeyCode::F(3) | KeyCode::Char('q')) {
+                    self.control.close();
+                    self.picker = None;
+                } else {
+                    view.key(key.code, usize::from(self.inline.size().rows));
+                }
+                return;
+            }
             Some(Picker::Appearance(preview)) => {
                 if key.code == KeyCode::Enter {
                     self.control.close();
@@ -2813,6 +2836,7 @@ impl Session {
                     Ok(index) => {
                         self.status.context = None;
                         self.answer = copy::Answer::default();
+                        self.details.clear();
                         let text = sessions::restore_branch(
                             &mut self.prompts,
                             index,
@@ -3081,6 +3105,11 @@ impl Session {
     /// session, and leaves the transcript in scrollback.
     fn close(&mut self) -> io::Result<()> {
         self.closing = true;
+        if matches!(self.picker, Some(Picker::Workspace(_))) {
+            self.picker = None;
+            self.control.close();
+        }
+        let close_view = self.terminal.close_view();
         if let Some(cancel) = &self.index_cancel {
             cancel.cancel();
         }
@@ -3124,7 +3153,7 @@ impl Session {
         self.inline.leave();
         let mut out = io::stdout().lock();
         while !self.inline.flush(&mut out)? {}
-        out.flush()
+        close_view.and(out.flush())
     }
 }
 
