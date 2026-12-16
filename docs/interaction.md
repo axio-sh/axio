@@ -65,6 +65,12 @@ The inspector tab shows running calls and recent output. Left and Right
 choose a call. Enter toggles a completed result between its preview
 and its recorded detail. Reading results never repeats a call.
 
+The review tab groups applied edits from the last 32 calls by path,
+newest first. Left and Right select a file. Press `n` for the next
+older hunk and `p` to return to a newer one. Each file change contributes
+one recorded hunk. Review uses the saved preview, so large changes may
+be shortened and later edits on disk do not change what you see.
+
 **Headless and protocol modes.** Without a terminal, or when `axio ask`
 runs one prompt, Axio never enters raw mode or prompts. Answers go to
 stdout and diagnostics to stderr; `--json` writes the event stream to

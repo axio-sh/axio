@@ -152,6 +152,7 @@ pub(super) enum Update {
         failed: bool,
         body: String,
         details: String,
+        patch_path: Option<String>,
     },
     /// An attempted change can affect the picker even when a command fails.
     RefreshFiles,
@@ -983,6 +984,7 @@ impl Tools {
 
     fn finish(&self, key: u64, title: String, failed: bool, body: String, details: String) {
         self.send(Update::Finished {
+            patch_path: None,
             operation: None,
             key,
             title,
@@ -1476,6 +1478,9 @@ impl Tools {
             failed,
             body,
             details: wording::details(call, text, diff),
+            patch_path: diff
+                .filter(|s| !s.is_empty())
+                .map(|_| call.path().to_owned()),
             operation,
         });
         batch.report(index, self.shell.processes().noted(result))

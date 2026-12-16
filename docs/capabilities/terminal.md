@@ -1047,6 +1047,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `proposal_highlights_only_changed_words_without_colour`,
   `wrapped_words_follow_wide_line_numbers` and
   `changed_words_keep_shared_tokens_and_unicode_clusters_whole`.
+  F3 review groups successful, nonempty file patches from the last
+  32 activity details by path. Left and Right select files. `n` and
+  `p` move between recorded hunks, newest first, within the preview
+  and 64 KiB detail limits. See
+  `review_navigates_files_and_hunks_without_rerunning_changes` and
+  `review_stays_on_the_current_hunk_at_file_and_hunk_boundaries`.
   Size and hash for binary files (statement 4) are not built. The file
   tools refuse binary files before any diff. Evidence:
   `tests/cli/interactive.rs`
