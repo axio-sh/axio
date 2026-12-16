@@ -258,7 +258,12 @@ impl Session {
         } else if let Some(Picker::Sessions(sessions)) = &self.picker {
             // One row stays for the editor, as beside the branch picker.
             let space = half.saturating_sub(above.len() + 1);
-            above.extend(sessions.rows(space, std::time::SystemTime::now()));
+            let (rows, column) = sessions.rows(space, cols, std::time::SystemTime::now());
+            focus_cursor = Some(Cursor {
+                row: above.len() + 1,
+                column,
+            });
+            above.extend(rows);
         } else if let Some(Picker::Copy { blocks, picked }) = &self.picker {
             above.push(vec![(
                 format!("Copy code · {}/{}", picked + 1, blocks.len()),

@@ -488,8 +488,15 @@ session, the notice offers it without blocking:
     Last session “fix resize test” stopped at 14:02 · 2 changes unreviewed
     Enter on the empty draft continues it · type to start a new session
 
-`axio --continue` resumes the latest session and `/resume` lists the
-rest. On exit Axio prints one copyable line that resumes the session.
+`axio --continue` resumes the latest session. Use `/resume` to browse
+the newest 100 other sessions in this folder, or `/resume QUERY` to
+start with a filter. Type or paste up to 128 characters. Each word
+must match the session ID or the first prompt, ignoring case. Search
+uses the bounded preview of each log, including later lines of that
+prompt when available. The selected ID and match count appear below
+the list. Use ↑ and ↓ to choose, Ctrl+U to clear the filter, Enter
+to resume or Esc to leave the current session unchanged.
+On exit Axio prints one copyable line that resumes the session.
 
 **What changed since you left.** A resumed session does not reprint its
 transcript. It shows the last request, the folded answer and a summary:

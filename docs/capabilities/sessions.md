@@ -404,12 +404,15 @@ Compaction content and the model's view of history are shared with
   this folder's other sessions, newest first, with when each was last
   written, its size in turns and its first prompt on one line with
   control characters escaped, and continues the chosen one without
-  reprinting its transcript. Statements 2 and 3 hold; statement 1 holds
-  without filtering. A session in use by another Axio, in a newer format
+  reprinting its transcript. All three statements hold for this folder.
+  The picker filters by first prompt and ID as the user types or pastes,
+  including during loading. A session in use by another Axio, in a newer format
   or damaged is marked and cannot be chosen, and Esc changes nothing.
   The list is read on its own thread, from every header and at most
-  128 KiB of each of the 100 newest logs. Filtering, other folders,
-  titles and ids in the rows wait for SES-025, SES-026 and SES-051.
+  128 KiB of each of the 100 newest logs. The selected ID is visible.
+  Other folders, titles and search beyond the first prompt remain open.
+  See `resume_filters_typeahead_and_paste_by_prompt_and_id_before_switching`
+  and `closing_a_loading_picker_isolates_its_result_from_the_next_search`.
   Evidence: `crates/axio-runtime/src/session/tests/listing.rs`
   (`sessions_of_a_workspace_are_listed_newest_first`,
   `a_session_open_elsewhere_is_marked_and_listing_leaves_it_open`,

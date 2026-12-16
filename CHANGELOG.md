@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Filter `/resume` by session ID or first prompt while the list loads. ([#183](https://github.com/umbral-au/axio/pull/183))
 - Inspect background commands with `/jobs` and stop one while a turn continues. ([#181](https://github.com/umbral-au/axio/pull/181))
 - See why a tool needs approval and press `r` to decline with a reason while keeping your draft. ([#179](https://github.com/umbral-au/axio/pull/179))
 - Follow the current task above the draft and use `/tasks` to see the full plan after resuming or branching. ([#177](https://github.com/umbral-au/axio/pull/177))

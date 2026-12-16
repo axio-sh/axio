@@ -2804,7 +2804,13 @@ old branch stays in the log. No file changes.
 opens a picker of this folder's other sessions, newest first: when each
 was last written, its size in turns and its first prompt on one line,
 with tabs as spaces and other control characters as escapes such as
-`<U+001B>`. A thread lists them with `Store::sessions`, so the editor
+`<U+001B>`. The picker accepts an initial query after `/resume` and
+keeps typing while the listing loads. A token discards results for
+closed pickers. Filtering matches every word against the session ID
+and first prompt, including lines beyond the displayed preview. The
+selected ID and result count sit below the matching rows. Enter uses
+the same filtered index that determines the highlight.
+A thread lists them with `Store::sessions`, so the editor
 never waits for storage. It reads every header, as `--continue` does,
 then at most 128 KiB from the start of each of the 100 newest logs; a
 log longer than that shows its count as a lower bound, such as `4+

@@ -667,6 +667,9 @@ fn the_picker_shows_no_sessions_one_in_use_and_a_newer_format_and_esc_keeps_the_
     session.type_until(b"\r", "That session was written by a newer version of Axio");
     session.send(b"\x1b[B");
     session.type_until(b"\r", "That session is open in another Axio");
+    session.type_until(b"busy", "ID busy · 1/1");
+    assert!(!session.visible().contains("From the future"));
+    session.type_until(b"\r", "That session is open in another Axio");
     session.send(b"\x1b");
     session.until("the picker to close", |contents| {
         !contents.contains("Resume which session?")
@@ -995,4 +998,40 @@ fn denied_task_updates_never_appear_in_the_session() {
     resumed.type_until(b"/tasks\r", "No tasks in this session.");
     resumed.send(b"\x04");
     assert!(resumed.exit().success());
+}
+
+#[test]
+fn resume_filters_typeahead_and_paste_by_prompt_and_id_before_switching() {
+    let workspace = Workspace::new();
+    past_session(&workspace, "red-01", &["Review notes"], HOUR);
+    past_session(
+        &workspace,
+        "blue-02",
+        &["Review specs\nCafé release"],
+        2 * HOUR,
+    );
+    past_session(&workspace, "blue-03", &["Document changes"], 3 * HOUR);
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    // The query is in the same read as the command, before the listing returns.
+    session.type_until(b"/resume\rBLUE", "Review specs");
+    assert!(
+        !session.visible().contains("Review notes"),
+        "{}",
+        session.visible()
+    );
+    session.shows("Document changes");
+    session.type_until(b"\x1b[B", "ID blue-03");
+    session.type_until(" CAFÉ".as_bytes(), "ID blue-02");
+    assert!(!session.visible().contains("Document changes"));
+    session.type_until(b"z\r", "No matching sessions");
+    session.type_until(b"\x7f", "ID blue-02");
+    session.type_until(b"\x15\x1b[200~red\rnotes\x1b[201~", "ID red-01");
+    assert!(!session.visible().contains("Resumed session"));
+    session.type_until(b"\x1b", "Ask Axio");
+    session.type_until(b"/resume blue-03\r", "ID blue-03");
+    session.type_until(b"\r", "Resumed session blue-03");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(exit_line(&mut session), "blue-03");
+    assert_eq!(logs(&workspace).len(), 3);
 }

@@ -769,7 +769,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   `tab_completes_design_arguments_without_running_or_erasing_undo`. Short menus keep the selected command
   above the draft in preference to key hints. Narrow menus omit the
   argument column. See `short_windows_keep_the_choice_visible_above_the_draft`.
-  Model, session, activity and branch
+  The session picker filters the local listing by prompt and ID with
+  `/resume [QUERY]` (SES-013). Model, session, activity and branch
   pickers share Home, End and five-row page navigation. See
   `palette_finds_actions_by_description_and_only_inserts_them` and
   `picker_navigation_is_bounded_even_for_an_empty_list`. Statement 2 holds: an unknown command stays in

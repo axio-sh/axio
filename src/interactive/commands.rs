@@ -102,7 +102,7 @@ pub(super) const COMMANDS: [Spec; 27] = [
     Spec {
         name: Name::Resume,
         word: "/resume",
-        args: "",
+        args: "[QUERY]",
         summary: "Continue another session from this folder",
         busy: Some("Resuming waits for the turn to end. Send /resume again when it has."),
     },

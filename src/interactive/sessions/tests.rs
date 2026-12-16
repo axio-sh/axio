@@ -55,3 +55,29 @@ fn a_confirmed_branch_keeps_both_pastes_and_separates_typeahead() {
     assert_eq!(prompt, original);
     assert_eq!(prompts, ["earlier"]);
 }
+
+#[test]
+fn closing_a_loading_picker_isolates_its_result_from_the_next_search() {
+    let (old, stale) = super::Sessions::loading("old");
+    drop(old);
+    let (mut current, token) = super::Sessions::loading("current");
+    current.listed(stale, Err("obsolete".into()));
+    assert!(current.catalog.is_none());
+    current.paste(" query");
+    current.listed(token, Err("current error".into()));
+    assert_eq!(current.query, "current query");
+    assert!(matches!(current.catalog, Some(Err(message)) if message == "current error"));
+}
+
+#[test]
+fn session_query_is_bounded_and_clears_before_the_listing_arrives() {
+    use axio_term::{Key, KeyCode};
+    let (mut picker, _) = super::Sessions::loading(&"雪".repeat(130));
+    assert_eq!(picker.query.chars().count(), 128);
+    assert!(picker.key(Key::plain(KeyCode::Enter)).is_none());
+    picker.key(Key::ctrl('u'));
+    picker.paste("two\nwords");
+    assert_eq!(picker.query, "two words");
+    let (_, cursor) = picker.rows(5, 8, SystemTime::UNIX_EPOCH);
+    assert!(cursor < 8);
+}
