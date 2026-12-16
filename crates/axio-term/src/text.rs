@@ -265,7 +265,6 @@ impl Row {
     }
 
     /// The row's text.
-    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }

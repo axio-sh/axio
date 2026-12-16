@@ -376,7 +376,10 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let (sender, messages) = mpsc::channel();
     let mut session = Session {
         terminal,
-        inline: Inline::new(size, caps),
+        inline: Inline::new(size, caps).with_links(
+            (std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none())
+                .then_some(start.workspace.as_path()),
+        ),
         profiles,
         bindings,
         design,

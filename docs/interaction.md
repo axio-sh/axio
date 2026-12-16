@@ -307,7 +307,14 @@ headers use the column number.
 **Untrusted text.** Model output, tool output and file contents lose
 control characters, escape sequences and bidirectional overrides before
 display, so they cannot set the clipboard, change the title or hide a
-link. Axio adds OSC 8 links itself, and they always show their target.
+link. In committed reply prose Axio adds OSC 8 links for visible
+HTTP and HTTPS addresses and local workspace files such as
+`src/main.rs:12`. The terminal decides how to open a clicked target
+and whether to honour the line fragment. Rendering never opens a link.
+Only intact ASCII targets are eligible. Wrapped fragments, code blocks,
+tables, symlinks and executable files stay plain. SSH sessions with
+SSH_CONNECTION or SSH_TTY set skip local file links. Plain output
+contains no link sequences.
 
 **Reasoning and folding.** Responses shows elapsed time in one row
 while thinking. Ctrl+T expands or folds a dimmed preview of the latest

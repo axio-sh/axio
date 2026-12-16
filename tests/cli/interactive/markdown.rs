@@ -21,6 +21,37 @@ cargo test\n\
 Done.\n";
 
 #[test]
+fn only_visible_web_targets_and_regular_workspace_files_become_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let workspace = Workspace::new();
+    workspace.put("work/src/notes.md", "hello");
+    workspace.put("work/run.sh", "exit 0");
+    let root = workspace.work();
+    std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("src/notes.md", root.join("alias.md")).unwrap();
+    let text = "[guide](https://example.org/guide).\nSee src/notes.md:12 and run.sh alias.md ../other.md\n\x1b]8;;https://hidden.example\x07label\x1b]8;;\x07\nComplete.";
+    workspace.put(
+        "links.json",
+        &json!({"replies":[[{"text":text}]]}).to_string(),
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("links.json")));
+    session.model.capture = Some(Vec::new());
+    session.type_until(b"Explain\r", "Complete.");
+    session.idle();
+    session.shows("guide (https://example.org/guide).");
+    session.shows("src/notes.md:12 and run.sh alias.md ../other.md");
+    let bytes = session.model.capture.take().unwrap();
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("\x1b]8;;https://example.org/guide\x1b\\"));
+    assert!(raw.contains("\x1b]8;;file:///"));
+    assert!(raw.contains("/src/notes.md#L12\x1b\\"));
+    assert!(!raw.contains("hidden.example"));
+    assert_eq!(raw.matches("\x1b]8;;").count(), 4);
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn an_answer_renders_its_markdown_as_it_streams_and_the_log_keeps_the_source() {
     let workspace = Workspace::new();
     // The answer arrives in pieces that split lines and marks.
