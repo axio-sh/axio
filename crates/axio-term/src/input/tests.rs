@@ -236,6 +236,10 @@ fn a_paste_keeps_at_most_its_limit_and_still_finds_its_end() {
 #[test]
 fn replies_are_not_keys() {
     assert_eq!(
+        split(b"\x1b[I\x1b[O"),
+        [Event::Focus(true), Event::Focus(false)]
+    );
+    assert_eq!(
         split(b"\x1b[?1u\x1b[?62;22c"),
         [
             Event::Reply(Reply::Keyboard(1)),
@@ -263,7 +267,8 @@ fn unknown_and_stray_sequences_never_become_keys() {
         b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\",
         b"\x1bP1$r0m\x1b\\",   // DCS reply
         b"\x1b_Gi=1;OK\x1b\\", // APC reply
-        b"\x1b[I",             // focus
+        b"\x1b[1I",            // only bare CSI I and O report focus
+        b"\x1b[?O",
         b"\x1b[99X",
         b"\x1b[?25$p",
         b"\x1b[1;2R", // cursor report

@@ -62,7 +62,7 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 | TUI-051 | Terminal progress reports |  | 07 | Planned |
 | TUI-052 | Agent state reports to the terminal |  | 13 | Deferred |
 | TUI-053 | Resume command reports to the terminal |  | 13 | Deferred |
-| TUI-054 | Notify when a turn ends or Axio waits |  | 07 | Planned |
+| TUI-054 | Notify when a turn ends or Axio waits |  | 07 | Implemented |
 | TUI-055 | Integrations for specific terminals and multiplexers |  | 13 | Deferred |
 | TUI-056 | Theme files and picker |  | 13 | Planned |
 | TUI-057 | Colours follow the terminal palette | ✓ | 05 | Planned |
@@ -1546,7 +1546,11 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. A turn of 5 s does not ring.
   3. No bell rings while the terminal reports focus.
 - **Verification.** Unit test with a controlled clock; replay.
-- **Stage.** 07 · **Status.** Planned · **Docs.** [Notifications](../interaction.md#showing-work)
+- **Stage.** 07 · **Status.** Implemented. The host sends BEL after
+  drawing the approval or completed turn, unless focused. See
+  `long_turns_ring_once_and_focus_suppresses_pending_alerts` and
+  `an_approval_rings_once_unless_the_terminal_reports_focus`.
+  · **Docs.** [Notifications](../interaction.md#showing-work)
 
 ## TUI-055 · Integrations for specific terminals and multiplexers
 

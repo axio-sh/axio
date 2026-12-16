@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Ring the terminal bell for approvals and long turns unless focused. ([#188](https://github.com/umbral-au/axio/pull/188))
 - Show remaining context and partial session costs in `/usage`. ([#185](https://github.com/umbral-au/axio/pull/185))
 - Filter `/resume` by session ID or first prompt while the list loads. ([#183](https://github.com/umbral-au/axio/pull/183))
 - Inspect background commands with `/jobs` and stop one while a turn continues. ([#181](https://github.com/umbral-au/axio/pull/181))

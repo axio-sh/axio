@@ -96,6 +96,7 @@ fn describe(events: &[Event]) -> Vec<String> {
     events
         .iter()
         .map(|event| match event {
+            Event::Focus(focused) => format!("focus {focused}"),
             Event::WheelUp => "wheel up".into(),
             Event::WheelDown => "wheel down".into(),
             Event::Key(key) => key.to_string(),

@@ -360,8 +360,10 @@ context use, session cost and model, such as
 only when a value changes. Narrow windows drop the model, then cost,
 then context. The mode and the needs-you count always stay.
 
-**Notifications.** The bell rings when a turn over 10 seconds ends or
-Axio starts waiting for you, unless the terminal reports it has focus.
+**Notifications.** Axio sends a terminal bell when a turn longer than
+10 seconds ends or an approval opens. A focused terminal stays quiet
+when it reports focus. Without focus reports, Axio sends the bell in
+both cases. The terminal decides whether to play a sound or flash.
 Where OSC 9;4 is supported, Axio reports working, paused, error and
 idle, coalesced and off inside multiplexers unless configured. The title
 shows the session and its state; exit restores the previous title.
