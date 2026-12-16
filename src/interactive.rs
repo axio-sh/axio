@@ -101,6 +101,7 @@ const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
 const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
     anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\
+    chatgpt:ID uses your plan after axio auth login chatgpt.\n\
     opencode-go:ID uses OPENCODE_GO_API_KEY.\n\
     Or save a key with axio auth set openai, anthropic or opencode-go.\n\
     Use NAME:ID on the endpoint NAME in your user settings.\n\
@@ -1802,13 +1803,18 @@ impl Session {
             return;
         }
         let rows = provider::catalogue().map(|catalogue| {
-            models::rows(
+            let mut rows = models::rows(
                 &catalogue.models,
                 &self.settings.endpoints(),
                 &provider::key_variable,
                 &provider::is_set,
                 &|name| (browse || rest.is_empty()) && provider::has_saved_key(name),
-            )
+            );
+            // A provider-qualified model resolves without the catalogue.
+            if browse || !rest.contains(':') {
+                models::add_plan(&mut rows);
+            }
+            rows
         });
         let rows = match rows {
             Ok(rows) => rows,
@@ -1957,14 +1963,8 @@ impl Session {
             }
             None => {}
         }
-        if unknown {
-            self.transcript.notice(
-                Notice::Info,
-                &format!(
-                    "The model registry does not know {named}, so its context window and \
-                     prices are unknown."
-                ),
-            );
+        if unknown && let Some(notice) = models::registry_notice(&named) {
+            self.transcript.notice(Notice::Info, &notice);
         }
         if let Some(notice) = view.notice() {
             self.transcript.notice(Notice::Info, &notice);

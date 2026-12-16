@@ -699,3 +699,20 @@ fn stop_restores_queued_work_instead_of_submitting_it() {
     assert!(session.exit().success());
     assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
 }
+
+#[test]
+fn an_explicit_model_switch_does_not_unlock_the_plan_catalogue() {
+    let workspace = Workspace::new();
+    workspace.put("data/credentials/chatgpt.bin", "unavailable");
+    let server = Server::start(Vec::new());
+    let mut session = Session::responses(&workspace, &server, &[]);
+    session.send(b"/model openai:small-window-model\r");
+    shows_wrapped(
+        &mut session,
+        "Model: openai:small-window-model from the next request",
+    );
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(server.finish().is_empty());
+    assert!(!workspace.data().join("credentials/chatgpt.lock").exists());
+}

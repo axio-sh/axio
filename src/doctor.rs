@@ -263,6 +263,21 @@ pub(crate) fn model(settings: &Settings, catalogue: Option<&Catalogue>) -> Vec<F
     };
     let spec = route.spec();
     let (name, id) = (route.provider(), route.id());
+    if name == "chatgpt" {
+        return vec![match crate::saved::chatgpt()
+            .and_then(|store| store.session(id).map_err(str::to_owned))
+        {
+            Ok(_) => Finding::pass(
+                CHECK,
+                format!("{spec} is listed by the active ChatGPT account. Access is unchecked."),
+            ),
+            Err(problem) => Finding::failure(
+                CHECK,
+                problem,
+                format!("Run {launcher} auth login chatgpt and choose a listed model."),
+            ),
+        }];
+    }
     let mut found = Vec::new();
     let key = match settings.endpoint(name) {
         Some(Err(file)) => {

@@ -78,6 +78,12 @@ impl Session {
                 .as_deref()
                 .unwrap_or("No usage reported in this session yet."),
         );
+        if self.model_label().starts_with("chatgpt:") {
+            self.transcript.append(
+                id,
+                "\nUsing ChatGPT plan · Manage usage at https://chatgpt.com/settings/usage",
+            );
+        }
         self.transcript.finish(id, axio_term::Outcome::Done);
     }
 
@@ -101,9 +107,11 @@ impl Session {
                 n => format!("{n} turns"),
             }
         };
+        let plan = model.starts_with("chatgpt:");
         let mut row = vec![(model, Style::PLAIN.fg(axio_term::Colour::Cyan))];
         let mut used = width(&row[0].0);
         for field in [
+            plan.then(|| "Using ChatGPT plan".to_owned()),
             self.status.context(),
             self.status.cost.map(|cost| crate::usage::cost(Some(cost))),
             folder,

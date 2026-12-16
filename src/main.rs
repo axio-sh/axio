@@ -33,6 +33,7 @@ Usage: axio [SESSION] [--model ID] | axio [--help | --version]
 
 Get started:
   axio providers              See which providers are ready to use
+  axio auth login chatgpt     Use your ChatGPT plan with chatgpt:ID
   axio auth set openai        Save a key, or set OPENAI_API_KEY; also
                               anthropic and opencode-go
   axio models --ready         List the models you can use now
@@ -45,7 +46,7 @@ Get started:
 
 Commands:
   ask, -p, --print  Run one task without a terminal
-  auth              Save, list or remove provider keys
+  auth              Sign in with ChatGPT or manage provider keys
   providers         Show whether each provider is ready, and its models
   models            List the models Axio knows, with prices and windows
   doctor            Check folders, settings, the default model and keys

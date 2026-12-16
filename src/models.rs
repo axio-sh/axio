@@ -106,16 +106,21 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         mut rows,
         default,
         ..
-    } = match listing() {
+    } = match listing(options.provider.as_deref()) {
         Ok(listing) => listing,
         Err(code) => return code,
     };
     if let Some(name) = &options.provider
         && !providers(&endpoints).contains(&name.as_str())
+        && !rows.iter().any(|row| row.provider == *name && row.key_set)
     {
         return report(
             2,
-            &crate::launcher::hint("No provider has that name. Run axio providers to list them."),
+            &crate::launcher::hint(if name == "chatgpt" {
+                "Run axio auth login chatgpt to load eligible models."
+            } else {
+                "No provider has that name. Run axio providers to list them."
+            }),
         );
     }
     models::order(&mut rows, default.as_deref());
@@ -202,7 +207,7 @@ struct Listing {
 
 /// Loads the settings and catalogue, reporting a failure as its exit
 /// status.
-fn listing() -> Result<Listing, u8> {
+fn listing(provider_filter: Option<&str>) -> Result<Listing, u8> {
     let places = Places::from_env().map_err(|error| report(2, &format!("{error}.")))?;
     let loaded = load(&places).map_err(|message| report(1, &message))?;
     for notice in &loaded.notices {
@@ -211,13 +216,18 @@ fn listing() -> Result<Listing, u8> {
     let settings = loaded.settings(loaded.trusted());
     let catalogue = provider::catalogue().map_err(|message| report(1, &message))?;
     let endpoints = settings.endpoints();
+    let requested = |name: &str| provider_filter.is_none_or(|filter| name == filter);
+    let saved = |name: &str| requested(name) && provider::has_saved_key(name);
     let mut rows = models::rows(
         &catalogue.models,
         &endpoints,
         &provider::key_variable,
         &provider::is_set,
-        &provider::has_saved_key,
+        &saved,
     );
+    if requested("chatgpt") {
+        models::add_plan(&mut rows);
+    }
     let listed = rows.len();
     // A default with an unknown provider is reported, not listed as an
     // OpenAI model.
@@ -237,7 +247,7 @@ fn listing() -> Result<Listing, u8> {
             && let Some(variable) = provider::key_variable(&row.provider)
         {
             let configured = provider::is_set(variable);
-            row.saved_key = !configured && provider::has_saved_key(&row.provider);
+            row.saved_key = !configured && saved(&row.provider);
             row.key_set = configured || row.saved_key;
             row.key = Some(variable.to_owned());
             row.note = (!row.key_set).then(|| models::needs(variable, &row.provider));
@@ -260,11 +270,18 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
-    let listing = match listing() {
+    let listing = match listing(None) {
         Ok(listing) => listing,
         Err(code) => return code,
     };
-    let names = providers(&listing.endpoints);
+    let mut names = providers(&listing.endpoints);
+    if !names.contains(&"chatgpt")
+        && listing.rows[..listing.listed]
+            .iter()
+            .any(|row| row.provider == "chatgpt")
+    {
+        names.push("chatgpt");
+    }
     let width = names
         .iter()
         .map(|name| name.chars().count())
@@ -297,7 +314,9 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
             }
         };
         let availability = match (endpoint.is_some_and(|endpoint| endpoint.local), &variable) {
+            _ if name == "chatgpt" && endpoint.is_some() => "unavailable",
             (true, _) if key_set => "local",
+            _ if name == "chatgpt" && endpoint.is_none() => "authenticated",
             (_, None) => "no key",
             (_, Some(_)) if key_set => "authenticated",
             (_, Some(_)) => "needs key",
@@ -322,6 +341,7 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
             continue;
         }
         let mut facts = vec![match &variable {
+            _ if availability == "unavailable" => "unavailable (rename this endpoint)".into(),
             Some(variable) if availability == "needs key" => {
                 let fix = models::needs(variable, name);
                 format!("needs key ({})", fix.trim_start_matches("needs "))
@@ -347,6 +367,8 @@ pub(crate) fn providers_main(args: impl Iterator<Item = OsString>) -> u8 {
 fn object(row: &Row, chosen: bool) -> Value {
     let per_million = |picodollars: u64| picodollars as f64 / 1e6;
     let credentials = match (&row.key, row.key_set) {
+        (None, true) if row.provider == "chatgpt" => "set",
+        (None, false) if row.provider == "chatgpt" => "missing",
         (None, _) => "none",
         (Some(_), true) => "set",
         (Some(_), false) => "missing",

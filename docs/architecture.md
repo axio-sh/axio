@@ -1342,7 +1342,7 @@ requests the value when selected. Removing a key only deletes it locally.
 
 ### ChatGPT plan access
 
-The runtime starts only on an explicit request. It persists an opaque
+`auth login chatgpt` starts only from a terminal. It persists an opaque
 host UUID, binds a temporary listener on 127.0.0.1 and opens the system
 browser for Axio's OAuth registration. The attempt has fresh state,
 nonce and an S256 PKCE challenge. The callback must match the listener,

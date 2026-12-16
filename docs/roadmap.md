@@ -408,6 +408,11 @@ The first Stage 08 pull requests followed
 [decisions 18 and 19](decisions.md#18--live-check-budget). File mentions have since landed. Later work includes skills,
 prompt templates, images, the context view and Gemini.
 
+[ChatGPT plan sign-in](capabilities/providers.md#prv-052--sign-in-with-an-openai-subscription)
+has offline coverage for registration, refresh, edits and sign-out.
+Browser and native credential-store checks and a separately authorized
+live run remain open.
+
 | # | Pull request | Outcome | After |
 | ---: | --- | --- | --- |
 | 21 | `feat(provider): stream from Chat Completions endpoints`, merged as [#46](https://github.com/axio-sh/axio/pull/46) | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |

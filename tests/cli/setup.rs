@@ -661,3 +661,24 @@ fn search_accepts_a_literal_help_flag() {
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn a_custom_endpoint_called_chatgpt_never_reports_plan_access_or_readiness() {
+    let workspace = Workspace::new();
+    endpoints(&workspace, json!({"chatgpt": remote_endpoint()}));
+    let set = [(ENDPOINT_VARIABLE, ENDPOINT_SECRET)];
+    let ready = run(&workspace, &["models", "--ready", "--json"], &set);
+    assert!(!text(&ready.stdout).contains("chatgpt:far-1"));
+    let listing = run(&workspace, &["providers"], &set);
+    let output = text(&listing.stdout);
+    let row = output
+        .lines()
+        .find(|line| line.starts_with("chatgpt"))
+        .unwrap();
+    assert!(
+        row.contains("rename") && !row.contains("authenticated"),
+        "{row}"
+    );
+    let models = run(&workspace, &["models", "--provider", "chatgpt"], &set);
+    assert!(text(&models.stdout).contains("rename"));
+}

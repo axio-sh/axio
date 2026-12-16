@@ -1110,7 +1110,7 @@ router is set out in
   4. Without a terminal, sign-in never prompts: it prints one line naming
      the setup command and exits with status 2.
 - **Verification.** Unit test; PTY script; scripted provider fixture
-- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. In-session entry, cancellation and timeout use `tests/cli/interactive/commands.rs`. Device sign-in and revocation remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. In-session entry, cancellation and timeout use `tests/cli/interactive/commands.rs`. ChatGPT browser authorization, logout and revocation are covered under PRV-052. Device sign-in remains open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## PRV-044 · Secure credential storage
 
@@ -1142,8 +1142,14 @@ router is set out in
   working system store on macOS, restart, token rotation, switching back,
   conflicting files and refusal of damaged or exposed keys.
   `chatgpt_keychain_choice_before_first_login_keeps_unrelated_files`
-  checks that selecting Keychain early persists. On macOS, API key listings request item attributes.
-  Native prompts, round trips and separate API key writer
+  checks that selecting Keychain early persists. `src/auth/chatgpt.rs`
+  tests the first sign-in notice. In `tests/cli/auth.rs`,
+  `chatgpt_storage_requires_explicit_confirmation_and_can_be_reversed`
+  checks the default, cancellation, switching both ways and preservation
+  of a saved API key. On macOS, API key listings request item attributes.
+  `tests/cli/auth.rs` and `tests/cli/interactive/commands.rs` check that
+  filtering or explicitly selecting another provider skips the ChatGPT
+  account store. Native prompts, round trips and separate API key writer
   processes need platform checks. · **Docs.** [ChatGPT plan access](../architecture.md#chatgpt-plan-access)
 
 ## PRV-045 · Credential source precedence
@@ -1207,7 +1213,10 @@ router is set out in
 - **Stage.** 08 · **Status.** Partially implemented. `auth list` shows built-in
   key sources. The picker, `providers` and `doctor` distinguish key
   presence from verified access without contacting the provider.
-  The JSON availability value `authenticated` means a key is present.
+  The JSON availability value `authenticated` means a key is present
+  or a ChatGPT account is signed in. A custom endpoint named `chatgpt`
+  is `unavailable` until renamed. See `tests/cli/setup.rs` and
+  `src/interactive/models/tests.rs` for conflicts and plan labels.
   Separate readiness exit codes and token output remain open. See
   `providers_show_availability_model_count_and_default_without_secrets`,
   `doctor_checks_the_default_model_key_without_printing_it` and
@@ -1321,8 +1330,12 @@ router is set out in
   split frames, sequence numbers, late errors and the stricter API key
   route.
   `crates/axio-openai/src/tests.rs` checks tool namespaces and
-  separate request limits.
-  · **Docs.** [ChatGPT plan access](../architecture.md#chatgpt-plan-access)
+  separate request limits. `tests/cli/auth.rs` checks terminal-only
+  login, setup hints and isolation from API keys. A manual macOS run
+  completed two consecutive text turns with usage totals. The updated
+  browser page, storage changes with native credentials and live edits
+  still need verification outside the fixtures.
+  · **Docs.** [Sign in with ChatGPT](../../README.md#sign-in-with-chatgpt)
 
 ## PRV-053 · Sign in with an OpenAI account for API access
 

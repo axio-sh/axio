@@ -3,7 +3,9 @@
 
 use axio_runtime::credentials;
 use axio_runtime::places::Places;
-use std::path::Path;
+use axio_runtime::provider::chatgpt::Store as PlanStore;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub(crate) struct Store(credentials::Store);
 
@@ -40,4 +42,21 @@ pub(crate) fn contains(provider: &str) -> bool {
         .ok()
         .and_then(|places| places.data)
         .is_some_and(|data| Store::new(&data).contains(provider).unwrap_or(false))
+}
+
+pub(crate) fn chatgpt() -> Result<PlanStore, String> {
+    // The picker, provider and worker are created separately in one CLI
+    // process. Share their unlock only within the same data directory.
+    static PLAN: OnceLock<(PathBuf, PlanStore)> = OnceLock::new();
+    let data = Places::from_env()
+        .map_err(|e| e.to_string())?
+        .data
+        .ok_or_else(|| "Could not find the ChatGPT data folder.".to_owned())?;
+    let open = || PlanStore::new(&data, Store::new(&data).0);
+    let (folder, store) = PLAN.get_or_init(|| (data.clone(), open()));
+    Ok(if folder == &data {
+        store.clone()
+    } else {
+        open()
+    })
 }

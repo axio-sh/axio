@@ -183,10 +183,16 @@ to providers and Right to models. Type to filter across providers,
 Ctrl+U to clear, Esc to close. Window, price and reasoning details
 appear when known.
 
-Authenticated means a key is present locally. Axio has not checked it
-online. With focus on the provider, the detail line shows the variable
-or saved key source when space allows. Move to the models to see model
-details. Local and keyless endpoints have separate groups. Under
+**Authenticated** includes providers with a local key and the active
+ChatGPT account. Highlight a provider to see the key source or plan.
+Axio does not test keys online from this screen. Run
+`axio auth login chatgpt` in a terminal to sign in or refresh the model
+list. Choose a model under ChatGPT or type `/model chatgpt:ID`. A short
+name never selects a plan model. Under **Unavailable**, check the hint
+for sign-in or a conflicting endpoint name.
+
+Move to the models to see model details. Local and keyless endpoints
+have separate groups. Under
 **Needs a key**, Enter on a built-in provider opens hidden entry.
 Enter saves the key and returns to its models. Esc cancels entry.
 Custom endpoints use the variable shown. A saved key persists even
