@@ -959,7 +959,8 @@ I/O thread carries it out. See the
   with stdout redirected `axio ask` holds each reply's text until it
   completes, so the saved answer has no partial or repeated text. The
   interactive session drops the abandoned reply's unfinished line and
-  says the reply starts again. Ctrl+C, and Esc in the interactive session, ends a wait at
+  identifies the discarded reply even if none of it reached scrollback.
+  Ctrl+C, and Esc in the interactive session, ends a wait at
   once with the usual interrupted outcome. When the attempts or the
   window run out, the turn fails with the last failure's class and the
   number of attempts. Evidence: in

@@ -8,6 +8,8 @@ adds its entry under Unreleased.
 
 ### Fixed
 
+- A retry notice identifies the incomplete reply even when no text from
+  it reached scrollback.
 - Polling a background command as it exits no longer loses its last
   output.
 

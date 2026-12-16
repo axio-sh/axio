@@ -107,10 +107,10 @@ const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     For an OpenAI id containing a colon, use openai:ID.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
-/// Refresh changing hints and check for resize or resume during work.
-/// Below the text of a reply that broke off and is sent again.
+/// A redraw may have committed some, all or none of the partial text.
 const DISCARDED: &str =
-    "The reply broke off, so the text above is discarded and the reply starts again.";
+    "The reply broke off. Axio discarded the partial reply and is trying again.";
+/// Refresh changing hints and check for resize or resume during work.
 const TICK: Duration = Duration::from_millis(250);
 /// How long the exit warning shows; Ctrl+C again within it exits.
 const WARNING: Duration = Duration::from_secs(2);
@@ -2552,11 +2552,11 @@ impl Session {
                 self.text = None;
                 // Lines already in scrollback stay, so a notice says they
                 // are not part of the answer; the rest is dropped.
-                let shown = !self.reply.is_empty();
+                let had_text = !self.reply.is_empty();
                 for id in self.reply.drain(..) {
                     self.transcript.abandon(id);
                 }
-                if shown {
+                if had_text {
                     self.transcript.notice(Notice::Info, DISCARDED);
                 }
             }

@@ -2615,11 +2615,10 @@ instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
 of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
 the wait at once and the turn stops as any other. A compaction's
 summary request waits the same way, whether `/compact` or the turn
-sent it. When a reply broke off part-way, its assistant text ends where
-it is: the line still streaming is dropped, a notice says `The reply
-broke off, so the text above is discarded and the reply starts again.`,
-and the reply that follows streams below it. Lines already committed
-to scrollback cannot be withdrawn, so the notice marks them. The footer
+sent it. When a reply breaks off, Axio drops the line still streaming.
+If the reply had text, a notice says `The reply broke off. Axio discarded
+the partial reply and is trying again.` The notice applies whether or
+not any of that text reached scrollback. The footer
 adds `discarding the partial reply` to the wait.
 
 **Stopping.** Esc while a command runs cancels that command's process

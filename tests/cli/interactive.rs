@@ -984,8 +984,9 @@ fn a_reply_that_breaks_off_is_marked_discarded_and_its_open_line_dropped() {
     // and the open line is gone.
     shows_wrapped(
         &mut session,
-        "the text above is discarded and the reply starts again",
+        "The reply broke off. Axio discarded the partial reply and is trying again.",
     );
+    assert!(!session.contents().contains("the text above"));
     let contents = session.contents();
     let notice = contents.find("The reply broke off").unwrap();
     assert!(!contents[notice..].contains("Abandoned line"), "{contents}");
