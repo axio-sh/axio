@@ -407,7 +407,8 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         compacting: None,
         retrying: None,
         approval: None,
-        queued: Vec::new(),
+        queued: VecDeque::new(),
+        next_follow_up: 1,
         warned: None,
         closing: false,
         closed: None,
@@ -765,7 +766,8 @@ struct Session {
     retrying: Option<Retrying>,
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
-    queued: Vec<String>,
+    queued: VecDeque<FollowUp>,
+    next_follow_up: u64,
     /// When Ctrl+C last warned that a second press exits.
     warned: Option<Instant>,
     closing: bool,
@@ -815,6 +817,11 @@ struct Session {
     status: status::Status,
     usage_details: Option<String>,
     turn_started: Instant,
+}
+
+struct FollowUp {
+    id: u64,
+    text: String,
 }
 
 struct Detail {
@@ -1177,8 +1184,8 @@ impl Session {
             Command::Recall => {
                 let editor = self.control.editor_mut();
                 if !self.history.browsing() && editor.is_empty() && !self.queued.is_empty() {
-                    let text = self.queued.pop().unwrap_or_default();
-                    editor.set_text(&text);
+                    let next = self.queued.pop_back().unwrap();
+                    editor.set_text(&next.text);
                 } else {
                     self.history.older(&self.prompts, editor);
                 }
@@ -1563,7 +1570,14 @@ impl Session {
     fn busy(&mut self, text: String) {
         self.history.reset();
         match commands::parse(&text) {
-            Parsed::Prompt => self.queued.push(text),
+            Parsed::Prompt if text.trim().is_empty() => self.control.editor_mut().set_text(&text),
+            Parsed::Prompt => {
+                self.queued.push_back(FollowUp {
+                    id: self.next_follow_up,
+                    text,
+                });
+                self.next_follow_up += 1;
+            }
             Parsed::Unknown { word, closest } => {
                 let why = commands::unknown(word, closest);
                 self.refuse(&text, Notice::Failure, &why);
@@ -1697,23 +1711,55 @@ impl Session {
             Name::Stop => {
                 self.transcript.notice(Notice::Info, "No turn is running.");
             }
-            Name::Queue => match rest {
-                "" | "edit" if self.queued.is_empty() => {
-                    self.transcript
-                        .notice(Notice::Info, "No prompts are queued.");
-                }
-                "" => {
-                    let count = self.queued.len();
-                    let noun = if count == 1 { "prompt" } else { "prompts" };
-                    self.transcript.notice(
-                        Notice::Info,
-                        &format!("{count} queued {noun}. Use /queue edit to bring them back to the editor."),
-                    );
-                }
-                "edit" => self.restore_drafts(None),
-                _ => self.refuse(text, Notice::Failure, "Use /queue or /queue edit."),
-            },
+            Name::Queue => self.queue_command(rest, text),
             Name::Exit => self.closing = true,
+        }
+    }
+
+    fn queue_command(&mut self, rest: &str, text: &str) {
+        let count = self.queued.len();
+        let mut args = rest.split_whitespace();
+        match (args.next(), args.next(), args.next()) {
+            (None | Some("edit"), None, None) if count == 0 => {
+                self.transcript
+                    .notice(Notice::Info, "No prompts are queued.");
+            }
+            (None, None, None) => {
+                let noun = if count == 1 { "prompt" } else { "prompts" };
+                let id = self.transcript.output(&format!(
+                    "{count} queued {noun} · /queue edit N · /queue drop N"
+                ));
+                for item in &self.queued {
+                    let preview = item.text.lines().next().unwrap_or_default();
+                    self.transcript
+                        .append(id, &format!("{} · {preview}\n", item.id));
+                }
+                self.transcript.finish(id, Outcome::Done);
+            }
+            (Some("edit"), None, None) => self.restore_drafts(None),
+            (Some(action @ ("edit" | "drop")), Some(number), None) => {
+                // A turn can finish while the command is being typed.
+                let Some(at) = number
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|id| self.queued.iter().position(|item| item.id == id))
+                else {
+                    self.refuse(text, Notice::Info, "No such queued prompt. Check /queue.");
+                    return;
+                };
+                let item = self.queued.remove(at).unwrap();
+                if action == "edit" {
+                    self.control.editor_mut().set_text(&item.text);
+                } else {
+                    self.transcript
+                        .notice(Notice::Info, &format!("Removed queued prompt {}.", item.id));
+                }
+            }
+            _ => self.refuse(
+                text,
+                Notice::Failure,
+                "Use /queue, /queue edit [N] or /queue drop N.",
+            ),
         }
     }
 
@@ -1721,11 +1767,12 @@ impl Session {
     /// keeps the draft and says why not.
     fn turn(&mut self, text: String, note: Option<String>) {
         if matches!(self.backend, Backend::None) {
-            self.refuse(&text, Notice::Info, &self.setup_hint());
+            self.restore_drafts(Some(text));
+            self.transcript.notice(Notice::Info, &self.setup_hint());
             return;
         }
         if note.is_none() && text.len() > crate::MAX_PROMPT {
-            self.control.editor_mut().set_text(&text);
+            self.restore_drafts(Some(text));
             self.transcript.notice(
                 Notice::Failure,
                 "A prompt holds at most 65,536 bytes. Shorten it, then send it again.",
@@ -1736,7 +1783,8 @@ impl Session {
             match self.mention_reads(&text) {
                 Ok(reads) => reads,
                 Err(message) => {
-                    self.refuse(&text, Notice::Info, &message);
+                    self.restore_drafts(Some(text));
+                    self.transcript.notice(Notice::Info, &message);
                     return;
                 }
             }
@@ -1756,7 +1804,7 @@ impl Session {
             },
         };
         if !self.send(job) {
-            self.control.editor_mut().set_text(&text);
+            self.restore_drafts(Some(text));
             return;
         }
         if note.is_some() {
@@ -3256,7 +3304,10 @@ impl Session {
     /// Puts `prompt` and the queued drafts back ahead of the draft being
     /// typed, one per line, each with its large pastes as placeholders.
     fn restore_drafts(&mut self, prompt: Option<String>) {
-        let drafts: Vec<String> = prompt.into_iter().chain(self.queued.drain(..)).collect();
+        let drafts: Vec<String> = prompt
+            .into_iter()
+            .chain(self.queued.drain(..).map(|item| item.text))
+            .collect();
         let drafts: Vec<&str> = drafts.iter().map(String::as_str).collect();
         self.control.editor_mut().put_back(&drafts);
     }
@@ -3304,8 +3355,9 @@ impl Session {
             return;
         }
         if submit_queue(outcome, stopping, failure.as_deref()) {
-            let queued = std::mem::take(&mut self.queued);
-            self.submit(queued.join("\n\n"));
+            let next = self.queued.pop_front().unwrap();
+            self.history.reset();
+            self.turn(next.text, None);
         } else {
             let count = self.queued.len();
             let noun = if count == 1 { "prompt" } else { "prompts" };

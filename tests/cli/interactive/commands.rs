@@ -677,6 +677,82 @@ fn setup_search_arrows_follow_the_visible_rows() {
 }
 
 #[test]
+fn queued_follow_ups_start_separate_turns_and_preserve_the_live_draft() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "queue.json",
+        r#"{"replies":[
+        [{"text":"Working."},{"pause_ms":1000}],
+        [{"text":"Second reply."}],
+        [{"text":"Third reply."}]
+    ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("queue.json")));
+    session.type_until(b"Start\r", "Working.");
+    session.type_until(b"One\rTwo\runfinished", "queued  Two");
+    session.shows("Second reply.");
+    session.shows("Third reply.");
+    session.idle();
+    assert_eq!(
+        prompts(&workspace, &logs(&workspace)[0]),
+        ["Start", "One", "Two"]
+    );
+    session.shows("› unfinished");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn numbered_queue_edits_and_withdrawals_never_reach_the_provider() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "queue.json",
+        r#"{"replies":[[{"text":"Working."},{"pause_ms":20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("queue.json")));
+    session.type_until(b"Start\r", "Working.");
+    session.type_until(b"One\rTwo\rThree\r/queue\r", "3 queued prompts");
+    session.shows("2 · Two");
+    session.type_until(b"/queue drop 2\r", "Removed queued prompt 2.");
+    session.type_until(b"/queue drop 2\r", "No such queued prompt.");
+    session.type_until(b"\x15/queue edit 1\r", "› One");
+    session.shows("queued  Three");
+    session.type_until(b"\x03", "Stopped.");
+    session.shows("› Three");
+    session.shows("One");
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Start"]);
+}
+
+#[test]
+fn stopping_the_first_follow_up_restores_only_the_unsent_tail() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "queue.json",
+        r#"{"replies":[
+        [{"text":"Working."},{"pause_ms":900}],
+        [{"text":"Following."},{"pause_ms":20000}]
+    ]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("queue.json")));
+    session.type_until(b"Start\r", "Working.");
+    session.type_until(b"One\rTwo\rThree\rdraft", "Following.");
+    session.type_until(b"\x03", "Stopped.");
+    session.shows("2 queued prompts restored");
+    session.until("remaining prompts and draft to repaint", |s| {
+        s.rsplit_once("› Two")
+            .is_some_and(|(_, tail)| tail.contains("Three") && tail.contains("draft"))
+    });
+    let screen = session.visible();
+    let tail = &screen[screen.rfind("› Two").unwrap()..];
+    assert!(tail.find("Three").unwrap() < tail.find("draft").unwrap());
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Start", "One"]);
+}
+
+#[test]
 fn queued_prompts_can_be_recalled_together_and_a_turn_stopped_locally() {
     let workspace = Workspace::new();
     workspace.put(
@@ -713,6 +789,11 @@ fn stopping_returns_the_queue_and_partial_draft_in_order() {
     session.type_until(b"Wait\r", "Working.");
     session.type_until(b"first\rsecond\rpartial\x03", "Stopped.");
     session.shows("2 queued prompts restored");
+    // The notice can arrive in an earlier PTY read than the editor repaint.
+    session.until("queued prompts and draft to repaint", |s| {
+        s.rsplit_once("› first")
+            .is_some_and(|(_, tail)| tail.contains("second") && tail.contains("partial"))
+    });
     let screen = session.visible();
     let first = screen.find("› first").unwrap();
     let second = screen.find("second").unwrap();

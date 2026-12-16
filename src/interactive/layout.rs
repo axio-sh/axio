@@ -161,9 +161,13 @@ impl Session {
                 }
             }
         }
-        for text in &self.queued {
-            let first = text.lines().next().unwrap_or("");
-            above.push(vec![("queued  ".into(), DIM), (first.into(), Style::PLAIN)]);
+        for item in &self.queued {
+            let first = item.text.lines().next().unwrap_or("");
+            above.push(vec![
+                ("queued  ".into(), DIM),
+                (first.into(), Style::PLAIN),
+                (format!("  #{}", item.id), DIM),
+            ]);
         }
         let space =
             half.saturating_sub(above.len() + usize::from(!self.control.editor().is_empty()));

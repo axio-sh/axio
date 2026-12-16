@@ -510,7 +510,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   starting. Input is handled before later worker updates. Stop keeps
   queued follow-ups in the draft even when completion races with it.
   See `stop_input_precedes_a_ready_completion_and_prevents_queue_dispatch`
-  and `stopping_returns_the_queue_and_partial_draft_in_order`.
+  and `stopping_returns_the_queue_and_partial_draft_in_order`. Each
+  queued prompt starts its own turn. See
+  `stopping_the_first_follow_up_restores_only_the_unsent_tail`.
   Statement 2 holds with that 1 s window. For
   statement 1, Ctrl+C during a streamed Messages reply stops the turn,
   closes the connection and leaves a ready editor whose next prompt
