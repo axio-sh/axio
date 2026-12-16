@@ -2927,7 +2927,7 @@ impl Session {
 
     /// Half the window, which the live region keeps to.
     fn half(&self) -> usize {
-        usize::from(self.inline.size().rows / 2).max(1)
+        self.inline.size().live_rows()
     }
 
     /// Stops the turn, lets the worker stop its commands and close the

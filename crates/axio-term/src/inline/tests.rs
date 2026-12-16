@@ -1157,3 +1157,80 @@ fn prose_rewraps_at_the_measure_after_a_resize() {
     let widest = lines.iter().map(|line| width(line)).max().unwrap();
     assert!(widest <= 100 && widest > 80, "{lines:?}");
 }
+
+#[test]
+fn themed_footer_degrades_without_losing_text_or_attributes() {
+    use crate::{Appearance, Theme};
+    let size = size(64, 16);
+    let style = Appearance::new(Theme::Lagoon).composer().bold();
+    for (depth, expected) in [
+        (
+            Colours::TrueColour,
+            "\x1b[0;1;38;2;133;226;204;48;2;27;41;45m",
+        ),
+        (Colours::Indexed, "\x1b[0;1;38;5;116;48;5;235m"),
+        (Colours::Palette, "\x1b[0;1;36m"),
+        (Colours::None, "\x1b[0;1m"),
+    ] {
+        let mut inline = Inline::new(
+            size,
+            Capabilities {
+                colours: depth,
+                ..Capabilities::default()
+            },
+        );
+        let mut transcript = Transcript::default();
+        inline.set_footer(&[&[Span::new("› draft", style)]]);
+        let bytes = draw(&mut inline, &mut transcript);
+        assert_eq!(count(&bytes, expected.as_bytes()), 1, "{depth:?}");
+        assert_eq!(emulate(&bytes, size), ["› draft"]);
+        assert!(draw(&mut inline, &mut transcript).is_empty());
+    }
+}
+
+#[test]
+fn theme_changes_preserve_scrollback_and_do_not_leak_styles() {
+    use crate::{Appearance, Theme};
+    for cols in [12, 40, 80, 160] {
+        let size = size(cols, 12);
+        for depth in [
+            Colours::None,
+            Colours::Palette,
+            Colours::Indexed,
+            Colours::TrueColour,
+        ] {
+            let mut inline = Inline::new(
+                size,
+                Capabilities {
+                    colours: depth,
+                    ..Capabilities::default()
+                },
+            );
+            let mut transcript = Transcript::new();
+            transcript.prompt("first");
+            let mut tape = Vec::new();
+            for theme in [
+                Theme::Native,
+                Theme::Lagoon,
+                Theme::Ember,
+                Theme::Iris,
+                Theme::Rose,
+                Theme::Paper,
+                Theme::Ink,
+                Theme::Native,
+            ] {
+                let appearance = Appearance::new(theme);
+                inline.set_footer(&[&[
+                    Span::new("› 界", appearance.composer()),
+                    Span::new(" ok", Style::PLAIN),
+                ]]);
+                let frame = draw(&mut inline, &mut transcript);
+                assert_styles_closed(&frame);
+                tape.extend(frame);
+                let lines = emulate(&tape, size);
+                assert_eq!(lines.iter().filter(|l| l.contains("first")).count(), 1);
+                assert_eq!(lines.last().unwrap(), "› 界 ok");
+            }
+        }
+    }
+}

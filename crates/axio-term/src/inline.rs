@@ -694,7 +694,7 @@ fn layout(
 ) -> (usize, usize) {
     pool.give(rows);
     let width = usize::from(size.cols);
-    let max = (usize::from(size.rows) / 2).max(1);
+    let max = size.live_rows();
     // Lines left out before laying out, counted in the fold.
     let mut hidden = 0;
     for block in transcript.blocks() {

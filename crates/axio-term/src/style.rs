@@ -1,11 +1,9 @@
 //! Styles, the terminal capabilities that limit them, and the theme.
 //!
-//! The theme names only the terminal's eight base palette colours, so
-//! its exact colours follow the user's own scheme and every colour
-//! terminal can show them. Colour never carries meaning alone: each
-//! styled state also has a word or a mark.
-
+//! Native colours follow the terminal. Optional tints degrade to the base palette.
+use crate::Theme;
 use std::ffi::OsString;
+use std::io::Write;
 
 /// One of the terminal's base palette colours. The terminal decides how
 /// it looks.
@@ -26,17 +24,25 @@ const REVERSE: u8 = 8;
 const ITALIC: u8 = 16;
 const STRIKE: u8 = 32;
 
-/// A foreground colour and attributes. The background is always the
-/// terminal's own.
+/// A terminal style with an optional theme accent and surface.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Style {
     fg: Option<Colour>,
     attrs: u8,
+    theme: Theme,
+    surface: bool,
+    indexed: bool,
 }
 
 impl Style {
     /// The terminal's default text.
-    pub const PLAIN: Style = Style { fg: None, attrs: 0 };
+    pub const PLAIN: Style = Style {
+        fg: None,
+        attrs: 0,
+        theme: Theme::Native,
+        surface: false,
+        indexed: false,
+    };
 
     pub const fn fg(self, colour: Colour) -> Style {
         Style {
@@ -77,11 +83,27 @@ impl Style {
         }
     }
 
+    pub(crate) fn tint(self, theme: Theme, surface: bool) -> Style {
+        Self {
+            theme,
+            surface: surface && theme != Theme::Native,
+            ..self
+        }
+    }
+
     /// The style as the terminal will show it with these colours.
     pub(crate) fn limit(self, colours: Colours) -> Style {
         match colours {
-            Colours::Palette => self,
-            Colours::None => Style { fg: None, ..self },
+            Colours::TrueColour => self,
+            Colours::Indexed => Style {
+                indexed: self.theme != Theme::Native,
+                ..self
+            },
+            Colours::Palette => self.tint(Theme::Native, false),
+            Colours::None => Style {
+                attrs: self.attrs,
+                ..Style::PLAIN
+            },
         }
     }
 }
@@ -101,7 +123,20 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
             out.extend_from_slice(&[b';', code]);
         }
     }
-    if let Some(colour) = style.fg {
+    if style.theme != Theme::Native {
+        let ([r, g, b], fg, [x, y, z], bg) = style.theme.tones();
+        if style.indexed {
+            write!(out, ";38;5;{fg}").unwrap();
+            if style.surface {
+                write!(out, ";48;5;{bg}").unwrap();
+            }
+        } else {
+            write!(out, ";38;2;{r};{g};{b}").unwrap();
+            if style.surface {
+                write!(out, ";48;2;{x};{y};{z}").unwrap();
+            }
+        }
+    } else if let Some(colour) = style.fg {
         out.extend_from_slice(&[b';', b'3', b'0' + colour as u8]);
     }
     out.push(b'm');
@@ -115,6 +150,8 @@ pub enum Colours {
     None,
     /// The eight base palette colours as well.
     Palette,
+    Indexed,
+    TrueColour,
 }
 
 /// What the renderer may send to the terminal.

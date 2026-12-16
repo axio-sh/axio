@@ -1456,8 +1456,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
 - **Stage.** 05 · **Status.** Partially implemented: for the renderer,
   statements 2 and 3 hold, and statement 1 holds; the interactive
   session's diff signs are text, so they remain without colour, though
-  no test runs a diff with `NO_COLOR`. The renderer never writes more than the
-  eight base colours. Detecting unreadable colours needs the colour
+  no test runs a diff with `NO_COLOR`. Native styles use the base palette.
+  The renderer also supports themed
+  spans with RGB and indexed colours. The host still uses native styles.
+  See `themed_footer_degrades_without_losing_text_or_attributes` and
+  `theme_changes_preserve_scrollback_and_do_not_leak_styles` in the
+  inline renderer tests. Detecting unreadable colours needs the colour
   queries. Evidence: `crates/axio-term/src/style.rs`
   (`environment_selects_colours_and_plain_mode`), `crates/axio-term/src/inline/tests.rs`
   (`without_colour_only_attributes_are_written` and
