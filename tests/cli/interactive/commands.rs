@@ -703,6 +703,27 @@ fn queued_prompts_can_be_recalled_together_and_a_turn_stopped_locally() {
 }
 
 #[test]
+fn stopping_returns_the_queue_and_partial_draft_in_order() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies":[[{"text":"Working."},{"pause_ms":20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"Wait\r", "Working.");
+    session.type_until(b"first\rsecond\rpartial\x03", "Stopped.");
+    session.shows("2 queued prompts restored");
+    let screen = session.visible();
+    let first = screen.find("› first").unwrap();
+    let second = screen.find("second").unwrap();
+    let last = screen.find("partial").unwrap();
+    assert!(first < second && second < last, "{screen}");
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
+}
+
+#[test]
 fn stop_restores_queued_work_instead_of_submitting_it() {
     let workspace = Workspace::new();
     workspace.put(

@@ -231,6 +231,8 @@ impl Session {
             )]);
         } else if let Some(pending) = &self.approval {
             self.review_rows(above, pending, half, cols);
+        } else if self.stopping {
+            above.push(vec![("Stopping…".into(), DIM)]);
         } else {
             match self.control.work() {
                 Work::Idle => {}
