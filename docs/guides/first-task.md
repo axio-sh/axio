@@ -174,7 +174,10 @@ Use Left and Right to select an item, Up and Down to scroll, and
 Page Up, Page Down, Home or End to move farther. At 72 columns or wider,
 a list appears on the right. Use `[` and `]` to change the split.
 F3, Esc or q closes the view and returns to the draft. The viewer shows
-up to 100 recent prompts, the latest bounded answer and the session's
+up to 100 recent prompts with reply previews up to 48 KiB each. In
+the workspace press `/` to search prompts and replies, Enter to keep
+the filter and Left or Right to navigate. Esc clears the filter first.
+The inspector shows the session's
 recent call details. It cannot approve actions or run tools.
 
 Motion is off by default. In `/appearance` choose Motion and then pulse
