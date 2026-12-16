@@ -111,7 +111,7 @@ const FIELDS: [&str; 6] = [
     "context_windows",
 ];
 /// The tools a rule may name.
-pub const TOOLS: [&str; 8] = [
+pub const TOOLS: [&str; 9] = [
     files::READ,
     files::EDIT,
     files::WRITE,
@@ -120,6 +120,7 @@ pub const TOOLS: [&str; 8] = [
     shell::NAME,
     background::NAME,
     outputs::NAME,
+    crate::tasks::NAME,
 ];
 
 /// Where a value comes from, lowest first. A higher layer wins.
@@ -272,14 +273,16 @@ pub fn rule(decision: Decision, text: &str) -> Result<Rule, String> {
     if !TOOLS.contains(&rule.tool()) {
         return Err(
             "the tool must be read_file, edit_file, write_file, find_files, search_files, \
-             shell, process or read_output"
+             shell, process, read_output or update_tasks"
                 .into(),
         );
     }
     // Rules judge these tools' calls by name alone, so a pattern would
     // never match and a rule with one would restrict nothing.
     let tool = rule.tool();
-    if [outputs::NAME, background::NAME].contains(&tool) && rule.pattern().is_some() {
+    if [outputs::NAME, background::NAME, crate::tasks::NAME].contains(&tool)
+        && rule.pattern().is_some()
+    {
         return Err(format!("{tool} does not take a pattern, use {tool} alone"));
     }
     Ok(rule)
@@ -525,6 +528,18 @@ impl File {
                             keep(Value::String(outputs::NAME.to_owned()));
                             problem(format!(
                                 "a pattern on read_output in {name} in {place}. The rule applies to all saved output"
+                            ));
+                        }
+                        Err(_)
+                            if decision != Decision::Allow
+                                && item
+                                    .as_str()
+                                    .and_then(|s| s.split_once(':'))
+                                    .is_some_and(|(tool, _)| tool == crate::tasks::NAME) =>
+                        {
+                            keep(Value::String(crate::tasks::NAME.to_owned()));
+                            problem(format!(
+                                "a pattern on update_tasks in {name} in {place}. The rule applies to all task updates"
                             ));
                         }
                         Err(why) => problem(format!("a rule in {name} in {place}: {why}")),

@@ -35,7 +35,7 @@ the target architecture.
 | TOOL-024 | Search the web |  | 09 | Planned |
 | TOOL-025 | Fetch a URL as Markdown |  | 09 | Planned |
 | TOOL-026 | Questions to the user |  | 07 | Planned |
-| TOOL-027 | Task list |  | 13 | Planned |
+| TOOL-027 | Task list |  | 13 | Implemented |
 | TOOL-028 | Choose enabled tools |  | 13 | Planned |
 | TOOL-029 | On-demand tool discovery |  | 10 | Planned |
 | TOOL-030 | Strict schema tool calls |  | 13 | Deferred |
@@ -826,7 +826,14 @@ the target architecture.
   2. A resumed session shows the list as it was.
   3. The list never exceeds its item cap.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 13 · **Status.** Planned · **Docs.** [Showing work](../interaction.md#showing-work)
+- **Stage.** 13 · **Status.** Implemented in the terminal by
+  [#177](https://github.com/umbral-au/axio/pull/177). The model replaces
+  the list with `update_tasks`. The live count, Ctrl+T preview and
+  `/tasks` follow successful updates on the selected branch. See
+  `task_progress_updates_in_place_and_follows_the_resumed_branch`,
+  `denied_task_updates_never_appear_in_the_session` and
+  `task_lists_are_bounded_and_can_be_cleared` for the twelve-item cap.
+  **Docs.** [Showing work](../interaction.md#showing-work)
 
 ## TOOL-028 · Choose enabled tools
 

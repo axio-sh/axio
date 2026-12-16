@@ -32,6 +32,7 @@ pub(super) enum Name {
     Usage,
     Exit,
     Config,
+    Tasks,
     Queue,
     Stop,
     Composer,
@@ -52,7 +53,7 @@ pub(super) struct Spec {
 }
 
 /// Every command, in the order the menu and `/help` list them.
-pub(super) const COMMANDS: [Spec; 25] = [
+pub(super) const COMMANDS: [Spec; 26] = [
     Spec {
         name: Name::Help,
         word: "/help",
@@ -151,6 +152,13 @@ pub(super) const COMMANDS: [Spec; 25] = [
         word: "/config",
         args: "",
         summary: "Inspect settings and their sources",
+        busy: None,
+    },
+    Spec {
+        name: Name::Tasks,
+        word: "/tasks",
+        args: "",
+        summary: "Show all tasks on this session branch",
         busy: None,
     },
     Spec {

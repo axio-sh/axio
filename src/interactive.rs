@@ -2,7 +2,7 @@
 //!
 //! The transcript is inline and scrollback-first, with the prompt editor
 //! below it, drawn by `axio-term`. Each prompt runs as a turn on the
-//! worker thread with the same engine, tools, approval rules and session
+//! worker thread with the same engine, approval rules and session
 //! records as `axio ask`. Where `ask` refuses a call because no one can
 //! answer, the session asks: the approval shows the command, or the diff
 //! of the change, and is answered with keys after a 300 ms guard. Keys
@@ -374,6 +374,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
     let size = window(&terminal);
     let (sender, messages) = mpsc::channel();
     let mut session = Session {
+        tasks: Default::default(),
         terminal,
         inline: Inline::new(size, caps).with_links(
             (std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none())
@@ -727,6 +728,7 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
 }
 
 struct Session {
+    tasks: axio_runtime::tasks::Plan,
     terminal: Terminal,
     inline: Inline,
     bindings: keys::Bindings,
@@ -1371,6 +1373,7 @@ impl Session {
             }
             Backend::Ready(model) => {
                 if let Log::Continue { spent, branch, .. } = &model.log {
+                    self.tasks.clone_from(&branch.tasks);
                     self.replies.restore(branch);
                     self.usage_details = Some(crate::usage::details(None, spent, None));
                     self.status.cost = spent.cost();
@@ -1722,6 +1725,18 @@ impl Session {
             Name::Stop if self.turn.is_some() => self.stop_turn(),
             Name::Stop => {
                 self.transcript.notice(Notice::Info, "No turn is running.");
+            }
+            Name::Tasks => {
+                if let Some(title) = self.tasks.progress() {
+                    let id = self.transcript.output(&title);
+                    for line in self.tasks.lines() {
+                        self.transcript.append(id, &format!("{line}\n"));
+                    }
+                    self.transcript.finish(id, Outcome::Done);
+                } else {
+                    self.transcript
+                        .notice(Notice::Info, "No tasks in this session.");
+                }
             }
             Name::Queue => self.queue_command(rest, text),
             Name::Exit => self.closing = true,
@@ -2400,6 +2415,7 @@ impl Session {
         };
         self.status = status::Status::default();
         self.usage_details = None;
+        self.tasks = Default::default();
         self.prompts.clear();
         self.replies = workspace::Replies::default();
         self.details.clear();
@@ -2806,6 +2822,7 @@ impl Session {
         self.fold = activity::Fold::default();
         self.answer = copy::Answer::default();
         self.prompts = prompt_texts(&branch);
+        self.tasks.clone_from(&branch.tasks);
         self.replies.restore(&branch);
         self.session_id = Some(id);
         // The chosen session starts with no session rules.
@@ -2972,6 +2989,7 @@ impl Session {
         // Whatever else the worker reports, the wait is over.
         self.retrying = None;
         match update {
+            Update::Tasks(tasks) => self.tasks = tasks,
             Update::Steered => {
                 if let Some(index) = self.queued.iter().position(|item| item.steer) {
                     let item = self.queued.remove(index).unwrap();

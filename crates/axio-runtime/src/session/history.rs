@@ -29,6 +29,8 @@ pub struct Branch {
     /// interrupted, so every call is followed by its result and the
     /// conversation can be sent again.
     pub history: History,
+    /// Most recent successful task update, including before compaction.
+    pub tasks: crate::tasks::Plan,
     /// Where each prompt of the branch is in the log, oldest first.
     /// Compaction keeps every prompt, so the n-th names the n-th prompt
     /// of `history`.
@@ -204,6 +206,7 @@ fn project(chain: &[&Record]) -> Branch {
     let mut latest = chain.len();
     let mut reads = Reads::default();
     let mut tracker = Changes::default();
+    let mut plans = HashMap::new();
     for (index, record) in chain.iter().enumerate() {
         if let Body::Item(item, seen) = &record.body {
             reads.track(item, seen.as_ref());
@@ -230,11 +233,32 @@ fn project(chain: &[&Record]) -> Branch {
                     seq: record.seq,
                     parent: record.parent.unwrap_or(0),
                 });
+                plans.clear();
                 tracker.start_turn(record.seq);
                 latest = index + 1;
                 stop = None;
             }
             Body::Item(item, _) if !branch.prompts.is_empty() => {
+                match item {
+                    Item::ToolCall {
+                        call_id,
+                        name,
+                        arguments,
+                    } if name == crate::tasks::NAME => {
+                        plans.insert(call_id, arguments);
+                    }
+                    Item::ToolResult {
+                        call_id, status, ..
+                    } => {
+                        if let Some(arguments) = plans.remove(call_id)
+                            && *status == Status::Done
+                            && let Ok(plan) = crate::tasks::Plan::parse(arguments)
+                        {
+                            branch.tasks = plan;
+                        }
+                    }
+                    _ => {}
+                }
                 branch.history.push(record.seq, Entry::Item(item.clone()));
             }
             Body::Item(..) | Body::Unknown { .. } => branch.unknown += 1,

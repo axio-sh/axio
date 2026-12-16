@@ -60,6 +60,7 @@ pub mod reasoning;
 pub mod session;
 pub mod settings;
 pub mod shell;
+pub mod tasks;
 mod tls;
 pub mod usage;
 

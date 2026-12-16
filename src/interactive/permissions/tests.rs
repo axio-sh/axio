@@ -108,7 +108,7 @@ fn the_listing_names_each_rule_and_where_it_comes_from() {
             "allow shell:sh count.sh (exactly) · this session",
             "Not applied from .axio/project-settings.json",
             "  permissions.allow · only your user settings may set it",
-            "Without a matching rule, reads inside the workspace run and the rest ask.",
+            "Without a matching rule, reads inside the workspace run, as do task updates, saved output reads and polling or stopping background commands started here. Other calls ask.",
         ]
     );
     let empty = listing(&Settings::default(), &[], &[]);

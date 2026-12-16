@@ -228,6 +228,8 @@ pub enum Action<'a> {
     /// rules without a pattern match it. It runs by default, since the
     /// call that saved it was allowed and the model saw its start and end.
     SavedOutput,
+    /// Replace this session's displayed task list.
+    Tasks,
     /// Polling or stopping a background command that an earlier call of
     /// the session started. Only rules without a pattern match it. It runs
     /// by default, since the call that started the command was allowed.
@@ -322,6 +324,13 @@ impl Rules {
                 let rules: Vec<&Rule> = rules().collect();
                 command(&rules, line, syntax, inside)
             }
+            Action::Tasks => strongest(rules().filter(|rule| rule.pattern.is_none()))
+                .unwrap_or_else(|| {
+                    default(
+                        Decision::Allow,
+                        "updating this session's tasks is allowed by default",
+                    )
+                }),
             Action::SavedOutput => strongest(rules().filter(|rule| rule.pattern.is_none()))
                 .unwrap_or_else(|| {
                     default(

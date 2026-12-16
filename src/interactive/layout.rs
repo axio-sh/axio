@@ -134,6 +134,23 @@ impl Session {
             && !self.stopping
             && self.retrying.is_none()
         {
+            if half > above.len() + 3
+                && let Some(progress) = self.tasks.progress()
+            {
+                above.push(vec![(
+                    axio_term::sanitize(&progress),
+                    self.design.appearance().accent(),
+                )]);
+                if self.expanded {
+                    for line in self
+                        .tasks
+                        .lines()
+                        .take(half.saturating_sub(above.len() + 4).min(5))
+                    {
+                        above.push(vec![(axio_term::sanitize(&line), DIM)]);
+                    }
+                }
+            }
             let room = half.saturating_sub(above.len() + 3).min(7);
             if room > 0 && (self.expanded || self.fold.heading().is_some()) {
                 let key = self.bindings.label(axio_term::Key::ctrl('t'));

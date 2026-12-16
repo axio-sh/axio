@@ -1327,6 +1327,9 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   its reason and counts down once a second. Statements 1 and 2 hold for
   those. The footer times waiting for a reply, receiving a reply and
   compacting (`slow_turn_shows_elapsed_time_and_returns_to_idle`).
+  A model-supplied plan also shows the completed count and current task
+  above the draft when space permits. See TOOL-027 and
+  `task_progress_updates_in_place_and_follows_the_resumed_branch`.
   Motion starts disabled. See
   `a_saved_motion_choice_and_shortcut_keep_multiline_drafts` and
   `each_layout_restores_a_draft_across_full_screen_and_resize`. Evidence: `tests/cli/interactive.rs`

@@ -51,7 +51,9 @@ Options:
 A RULE names a tool, optionally with a pattern: edit_file,
 edit_file:src/** or \"shell:cargo test *\". The tools are read_file,
 edit_file, write_file, find_files, search_files, shell, process and
-read_output. The process and read_output rules take no pattern. A find_files or
+read_output. The process and read_output rules take no pattern. The
+terminal also accepts update_tasks without a pattern to update its
+task list, allowed by default. A find_files or
 search_files pattern matches the folder or file searched. Deny wins
 over ask, and ask over allow. By default reads and searches inside the
 working directory run, as do reads of command output the session saved
