@@ -579,7 +579,7 @@ fn rules_and_models_are_checked_the_same_way_everywhere() {
     assert_eq!(
         rule(Decision::Deny, "browser").unwrap_err(),
         "the tool must be read_file, edit_file, write_file, find_files, search_files, shell, \
-         process or read_output"
+         process, read_output or update_tasks"
     );
     assert!(rule(Decision::Ask, "shell:").is_err());
     for (id, valid) in [
@@ -1617,6 +1617,8 @@ fn saving_the_model_cannot_make_the_settings_too_large_to_read() {
 #[test]
 fn saved_regression_output_rules_do_not_accept_unused_patterns() {
     for decision in [Decision::Allow, Decision::Ask, Decision::Deny] {
+        assert!(rule(decision, "update_tasks").is_ok());
+        assert!(rule(decision, "update_tasks:*").is_err());
         assert!(rule(decision, "read_output").is_ok());
         for spec in ["read_output:*", "read_output:out-1"] {
             assert!(

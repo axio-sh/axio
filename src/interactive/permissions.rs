@@ -128,6 +128,6 @@ pub(super) fn listing(settings: &Settings, session: &[Rule], unapplied: &[String
         lines.push("No rules apply.".into());
     }
     lines.extend(unapplied.iter().cloned());
-    lines.push("Without a matching rule, reads inside the workspace run and the rest ask.".into());
+    lines.push("Without a matching rule, reads inside the workspace run, as do task updates, saved output reads and polling or stopping this session's commands. Other calls ask.".into());
     lines.join("\n")
 }

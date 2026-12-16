@@ -932,6 +932,7 @@ pub(crate) fn gate(
                 }),
             )
         }
+        axio_runtime::tasks::NAME => rules.check(name, Action::Tasks),
         outputs::NAME => rules.check(name, Action::SavedOutput),
         // Input can make a command do anything, so it needs approval.
         background::NAME if text("action") == Some("write") => rules.check(name, Action::Other),

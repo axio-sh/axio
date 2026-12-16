@@ -223,7 +223,7 @@ commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 Tab also fills a unique layout, saved profile, theme, composer, activity
 or appearance shortcut prefix at the end of the draft. Enter applies it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/queue` and
+`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/inspect`, `/tasks`, `/queue` and
 `/stop` run immediately. Other commands, including `/exit`, wait in
 the editor for you to submit again.
 The command and file menus keep the divider, prompt and workspace row
@@ -279,6 +279,14 @@ Before a colon the provider name must match exactly. For example,
 `openai:ft:example` selects the OpenAI id `ft:example`.
 
 ## Showing work
+
+**Tasks.** When the model supplies a plan, the live area shows the
+completed count and the current task. If none is active, it shows the
+next pending task or marks the list complete. Ctrl+T previews up to five
+tasks when there is room. Use `/tasks` for all twelve possible entries.
+`[x]` means done, `[>]` active and `[ ]` pending. The list follows the
+selected branch on resume and clears with `/new`. Task states describe
+the model's progress and do not verify the work independently.
 
 **Activity rows.** Each step is one plain sentence: present tense while
 it runs, past tense when done, with counts.

@@ -913,3 +913,86 @@ fn branching_before_an_old_logs_first_prompt_supplies_the_current_model() {
     );
     assert!(server.finish().is_empty());
 }
+
+#[test]
+fn task_progress_updates_in_place_and_follows_the_resumed_branch() {
+    let workspace = Workspace::new();
+    let plan = |id: &str, first: &str, second: &str| {
+        json!([{"tool_call":{
+            "id":id, "name":"update_tasks", "arguments":{"tasks":[
+                {"title":"Read notes", "status":first},
+                {"title":"Check dates", "status":second}
+            ]}
+        }}])
+    };
+    let script = json!({"replies":[
+        plan("start","active","pending"), [{"text":"Started."}],
+        plan("next","done","active"), [{"text":"Progressed."}],
+        plan("bad","active","active"), [{"text":"Rejected."}]
+    ]});
+    workspace.put("tasks.json", &script.to_string());
+    let script = workspace.0.join("tasks.json");
+    let mut session = Session::launch(&workspace, Some(&script), &[], &[]);
+    session.type_until(b"Plan\r", "Started.");
+    session.idle();
+    assert!(
+        session.visible().contains("Tasks 0/2 · Read notes"),
+        "{}",
+        session.visible()
+    );
+    session.type_until(b"\x14", "[ ] Check dates");
+    session.type_until(b"\x14", "Tasks 0/2 · Read notes");
+    session.type_until(b"Advance\r", "Progressed.");
+    session.idle();
+    assert!(session.visible().contains("Tasks 1/2 · Check dates"));
+    assert!(!session.visible().contains("Tasks 0/2"));
+    session.type_until(b"Invalid\r", "Rejected.");
+    session.idle();
+    assert!(session.visible().contains("Tasks 1/2 · Check dates"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut session = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    session.shows("Tasks 1/2 · Check dates");
+    session.type_until(b"/tasks\r", "[x] Read notes");
+    session.shows("[>] Check dates");
+    session.type_until(b"/branch\r", "Branch before which prompt?");
+    session.type_until(b"\x1b[B\r", "Branched before");
+    session.shows("Tasks 0/2 · Read notes");
+    session.type_until(b"\x15/new\r", "Started a new session.");
+    session.type_until(b"/tasks\r", "No tasks in this session.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn denied_task_updates_never_appear_in_the_session() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "tasks.json",
+        r#"{"replies":[
+        [{"tool_call":{"id":"deny","name":"update_tasks","arguments":{
+            "tasks":[{"title":"Do not display this","status":"active"}]}}}],
+        [{"text":"Finished."}]
+    ]}"#,
+    );
+    let script = workspace.0.join("tasks.json");
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"deny":["update_tasks"]}}"#,
+    );
+    let mut session = Session::launch(&workspace, Some(&script), &[], &[]);
+    session.type_until(b"Plan\r", "Finished.");
+    session.idle();
+    session.type_until(b"/tasks\r", "No tasks in this session.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(
+        session_log(&workspace)
+            .iter()
+            .any(|r| r["body"]["call_id"] == "deny" && r["body"]["reason"] == "refused")
+    );
+    let mut resumed = Session::launch(&workspace, Some(&script), &["--continue"], &[]);
+    resumed.type_until(b"/tasks\r", "No tasks in this session.");
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+}

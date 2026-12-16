@@ -1,5 +1,5 @@
 //! The session's worker thread. It runs each prompt as a turn with the
-//! same engine, tools, rules and session records as `axio ask`, and asks
+//! same engine, rules and session records as `axio ask`, adds a task list and asks
 //! the user where `ask` would refuse. Each turn continues the
 //! conversation, which compaction shortens on request. It reports what
 //! happens to the interface thread as owned [`Update`]s.
@@ -124,6 +124,7 @@ pub(super) enum UndoUpdate {
 /// What the worker tells the interface.
 pub(super) enum Update {
     Steered,
+    Tasks(axio_runtime::tasks::Plan),
     Branch(Result<usize, String>),
     Meter(super::status::Status),
     /// Assistant text arrived; it starts a text block if none is open.
@@ -349,7 +350,12 @@ impl Worker {
     pub(super) fn run(mut self, jobs: Receiver<Job>) {
         let declared = [
             Files::tools(),
-            vec![self.tools.shell.tool(), Processes::tool(), Outputs::tool()],
+            vec![
+                self.tools.shell.tool(),
+                Processes::tool(),
+                Outputs::tool(),
+                axio_runtime::tasks::tool(),
+            ],
         ]
         .concat();
         for job in jobs {
@@ -705,6 +711,7 @@ impl Worker {
         let log = self.store.read(self.session.id())?;
         self.session.branch(point.parent)?;
         self.branch = log.branch_from(point.parent);
+        self.tools.send(Update::Tasks(self.branch.tasks.clone()));
         self.context = None;
         self.tools.files.restore(&self.branch.seen);
         Ok(())
@@ -1129,7 +1136,16 @@ impl Tools {
                     continue;
                 }
             }
-            let outcome = if call.is_shell() {
+            let outcome = if call.name == axio_runtime::tasks::NAME {
+                match axio_runtime::tasks::Plan::parse(&call.arguments) {
+                    Ok(plan) => {
+                        batch.report(index, Ok("Task list updated.".into()))?;
+                        self.send(Update::Tasks(plan));
+                        Ok(())
+                    }
+                    Err(message) => batch.report(index, Err(message)),
+                }
+            } else if call.is_shell() {
                 self.command(
                     batch,
                     index,

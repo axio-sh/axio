@@ -146,6 +146,7 @@ pub(crate) fn action(call: &Call) -> String {
         shell::NAME => format!("run {}{}", call.command(), call.where_run()),
         outputs::NAME => format!("read saved output {}", call.handle()),
         background::NAME => format!("{} {}", call.process().0, call.handle()),
+        axio_runtime::tasks::NAME => "update the task list".into(),
         name => format!("use {name}"),
     }
 }
@@ -164,7 +165,7 @@ pub(crate) fn proposal(call: &Call, preview: Option<&Preview>) -> String {
         (files::SEARCH, _) => format!("Search files for {}", call.search()),
         (shell::NAME, _) => format!("Run {}{}", call.command(), call.where_run()),
         (outputs::NAME, _) => format!("Read saved output {}", call.handle()),
-        (background::NAME, _) => capitalized(&action(call)),
+        (background::NAME | axio_runtime::tasks::NAME, _) => capitalized(&action(call)),
         _ => format!("Use {}", call.name),
     }
 }

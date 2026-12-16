@@ -2715,8 +2715,14 @@ flag, the user's settings file, a trusted project's settings file or
 this session. Then it names, under each project settings file, the
 rules that do not apply and why: allow rules, which only the user's
 settings may set, and every rule while the folder is not trusted. A
-last line says that reads inside the workspace run and the rest asks
-when no rule matches.
+last line names the calls that run by default, including task updates.
+
+**Task progress.** The interactive worker also declares `update_tasks`.
+It replaces up to twelve tasks on this branch, with at most one active.
+The permission check honours whole-tool rules. No file or process
+access is involved. The session projection pairs each task call with
+its successful result before applying compaction, so a later failed
+or denied update leaves the last accepted list intact.
 
 **Waiting to retry.** While the provider waits to send a request
 again, the footer replaces elapsed time with the reason for the wait
