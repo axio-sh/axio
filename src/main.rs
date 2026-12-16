@@ -74,13 +74,10 @@ summarises older work, and a turn near a known model's context limit
 does so first. /reasoning [LEVEL] shows or changes reasoning and
 /permissions lists the approval rules. /status shows the workspace and
 resume command, /usage shows totals, and /exit closes the session.
-/queue counts queued prompts. /queue edit returns them to the editor.
-/composer changes the editor frame for this session.
-/copy requests the last reply or fenced block N on the terminal clipboard.
-/activity grouped folds reads and searches. /activity each lists them.
-/palette finds commands by name or description. Enter inserts one.
-/stop stops the turn and recovers queued prompts.
-/config lists effective settings. Ctrl+G opens providers with a draft.
+/queue counts pending work. /stop stops and recovers it. /copy requests
+the latest reply on the clipboard. /palette searches commands.
+/composer and /activity change the display. /config shows settings.
+Ctrl+G opens providers with a draft.
 
 Run axio COMMAND --help or axio help COMMAND for options and examples.
 
