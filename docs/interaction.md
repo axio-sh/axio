@@ -369,7 +369,11 @@ change, including lines omitted from the preview. Scroll with ↑/↓,
 Page Up/Down or Home/End. Esc, `q` or `d` returns to the prompt without
 answering. Only the inline prompt accepts an approval.
 
-**Planned.** Word-level highlights, explicit whitespace markers, a
+The full review highlights changed words in paired removed and added
+lines using inverse video. Long lines over 4 KiB or 128 tokens keep
+their signs and full text without word highlighting.
+
+**Planned.** Explicit whitespace markers, a
 one-line reason and size and hash for binary or oversized files.
 
 **Approval binds to the exact action.** An edit shows its diff. A

@@ -1038,8 +1038,13 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   the complete proposed hunk from the same snapshot in a read-only
   alternate screen, including lines beyond the 80-change preview.
   Signs remain under `NO_COLOR`. Returning restores the inline prompt
-  and restarts its input guard. Word-level highlights and size and
-  hash for binary files (statement 4) are not built; the file
+  and restarts its input guard. The full review pairs removed and
+  added lines by position and highlights changed words on visible
+  pairs up to 4 KiB and 128 tokens per line. See
+  `proposal_highlights_only_changed_words_without_colour`,
+  `wrapped_words_follow_wide_line_numbers` and
+  `changed_words_keep_shared_tokens_and_unicode_clusters_whole`.
+  Size and hash for binary files (statement 4) are not built. The file
   tools refuse binary files before any diff. Evidence:
   `tests/cli/interactive.rs`
   (`an_edit_waits_for_approval_with_its_diff_and_yes_applies_it`),

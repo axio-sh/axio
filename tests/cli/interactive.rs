@@ -611,6 +611,27 @@ fn the_step_limit_setting_ends_an_interactive_turn_too() {
 }
 
 #[test]
+fn proposal_highlights_only_changed_words_without_colour() {
+    let workspace = Workspace::new();
+    let script = edit_script(&workspace);
+    let mut session = Session::launch(&workspace, Some(&script), &[], &[("NO_COLOR", "1")]);
+    session.type_until(b"Finish the notes\r", "d full diff");
+    session.type_until(b"d", "Proposed diff");
+    let screen = session.screen.screen();
+    for row in [1, 2] {
+        assert!(!screen.cell(row, 7).unwrap().inverse());
+        assert!(screen.cell(row, 9).unwrap().inverse());
+        assert!(screen.cell(row, 13).unwrap().inverse());
+        assert!(!screen.cell(row, 14).unwrap().inverse());
+    }
+    session.type_until(b"q", "d full diff");
+    session.type_until(b"n", "Done.");
+    assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn an_edit_waits_for_approval_with_its_diff_and_yes_applies_it() {
     let workspace = Workspace::new();
     let script = edit_script(&workspace);
