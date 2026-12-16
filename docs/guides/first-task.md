@@ -53,15 +53,25 @@ can still affect the trial.
 
 ## Choose a model
 
+With a build from source, you can use your ChatGPT plan or credits.
+The published first alpha predates sign-in. On macOS, your first
+sign-in uses private files by default. Programs running as you can read
+the key and account file. If you prefer Keychain, run
+`axio auth storage chatgpt keychain` first.
+
+Run `axio auth login chatgpt` in a terminal and approve Axio in your
+browser. Run `axio models --provider chatgpt` and choose a listed
+`chatgpt:ID`.
+
 In a disposable project with a `notes.txt` containing the word `draft`,
 start `axio` and type `/provider`. Move with ↑ and ↓. Under **Needs a key**,
 press Enter on a built-in provider, enter your key at the hidden prompt
 and press Enter again. Use → to view models, type to filter and press
 Enter on one to use it for the session. Use ← to change providers.
-**Authenticated** means a key is present. Account access is checked
-only when you send a request. With a provider highlighted, check the
-key source below the list. Move to the model pane before using Ctrl+S
-to save a default.
+**Authenticated** means Axio found a key or a signed-in account.
+Axio checks API key access when you send a request. Highlight a
+provider to see which credentials it uses. Move to the model pane
+before using Ctrl+S to save a default.
 
 If a model or built-in key is missing, press Enter on the empty prompt
 to open setup. Already typing? Ctrl+G keeps your draft while you choose.

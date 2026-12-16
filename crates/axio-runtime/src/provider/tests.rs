@@ -19,6 +19,7 @@ use crate::files::Files;
 
 mod anthropic;
 mod chat;
+mod plan;
 mod retry;
 mod server;
 

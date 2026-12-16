@@ -48,7 +48,9 @@ fn a_saved_key_is_read_back_and_removed() {
     let scratch = Scratch::new();
     let store = Store::fixture(&scratch.data());
     assert_eq!(store.get("openai").unwrap(), None);
+    assert!(!store.contains("openai").unwrap());
     store.set("openai", OPENAI_KEY).unwrap();
+    assert!(store.contains("openai").unwrap());
     assert_eq!(store.get("openai").unwrap().as_deref(), Some(OPENAI_KEY));
     assert_eq!(store.get("anthropic").unwrap(), None);
     store.set("openai", "sk-synthetic-openai-0003").unwrap();
@@ -60,6 +62,7 @@ fn a_saved_key_is_read_back_and_removed() {
         Some("sk-synthetic-openai-0003")
     );
     assert!(store.remove("openai").unwrap());
+    assert!(!store.contains("openai").unwrap());
     assert!(!store.remove("openai").unwrap());
     assert_eq!(store.get("openai").unwrap(), None);
 }
@@ -80,6 +83,7 @@ fn only_the_built_in_providers_are_accepted_and_the_name_is_not_echoed() {
     for provider in ["sk-pasted-as-provider", "OpenAI", "", "openai/x"] {
         for error in [
             store.get(provider).unwrap_err(),
+            store.contains(provider).unwrap_err(),
             store.set(provider, OPENAI_KEY).unwrap_err(),
             store.remove(provider).unwrap_err(),
         ] {

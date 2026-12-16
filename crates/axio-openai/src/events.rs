@@ -5,7 +5,7 @@ use axio_core::{Item as Core, ItemId};
 use serde::Deserialize;
 
 use super::fields::{ITEM_LIMIT, Object, Str, Text, content, optional, outputs};
-use super::{Busy, Error, Reasoning, Reply, SEPARATOR, Stream, Usage, valid_id};
+use super::{Busy, Error, Reasoning, Reply, SEPARATOR, Stream, TOOL_NAMESPACE, Usage, valid_id};
 
 /// Streamed output of one reply, counting text, function arguments and
 /// reasoning summaries together.
@@ -28,7 +28,7 @@ struct Event<'a> {
     #[serde(borrow, default, deserialize_with = "optional")]
     part: Option<Part<'a>>,
     #[serde(borrow, default)]
-    delta: Cow<'a, str>,
+    delta: Option<Str<'a>>,
     text: Option<Text>,
     arguments: Option<Text>,
 }
@@ -39,10 +39,19 @@ struct Response<'a> {
     id: Cow<'a, str>,
     #[serde(borrow)]
     status: Cow<'a, str>,
-    #[serde(borrow, default, deserialize_with = "outputs")]
-    output: Vec<Item<'a>>,
+    #[serde(borrow, default = "no_items")]
+    output: Option<Output<'a>>,
     #[serde(default, deserialize_with = "optional")]
     usage: Option<Tokens>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Output<'a>(#[serde(borrow, deserialize_with = "outputs")] Vec<Item<'a>>);
+
+// Preserve the distinction between a missing field and an explicit null.
+fn no_items<'a>() -> Option<Output<'a>> {
+    Some(Output(Vec::new()))
 }
 
 #[derive(Deserialize)]
@@ -59,6 +68,8 @@ struct Item<'a> {
     content: Vec<Part<'a>>,
     #[serde(borrow, default)]
     call_id: Option<Str<'a>>,
+    #[serde(borrow, default)]
+    namespace: Option<Str<'a>>,
     #[serde(borrow, default)]
     name: Option<Str<'a>>,
     arguments: Option<Text>,
@@ -180,6 +191,7 @@ enum Body {
     },
     Call {
         call_id: String,
+        namespace: Option<&'static str>,
         name: String,
         arguments: Text,
         finished: bool,
@@ -196,6 +208,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(super) struct State {
+    plan: bool,
     phase: Phase,
     next: Option<u64>,
     response: String,
@@ -204,7 +217,72 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn chatgpt() -> Self {
+        Self {
+            plan: true,
+            ..Self::default()
+        }
+    }
+
+    fn protocol(&self, check: &'static str) -> Error {
+        if self.plan {
+            Error::PlanProtocol(check)
+        } else {
+            Error::Protocol
+        }
+    }
+
     pub(super) fn accept(
+        &mut self,
+        name: &str,
+        data: &str,
+        stream: &mut Stream<'_>,
+    ) -> Result<ControlFlow<Reply>, Error> {
+        let result = self.apply(name, data, stream);
+        if self.plan && matches!(result, Err(Error::Protocol)) {
+            // Only inspect the tag after a failure. Neither a server-supplied
+            // event name nor a deserialiser message is safe to print.
+            #[derive(Deserialize)]
+            struct Tag<'a> {
+                #[serde(rename = "type", borrow)]
+                kind: Cow<'a, str>,
+            }
+            const KNOWN: &[&str] = &[
+                "response.created",
+                "response.in_progress",
+                "response.output_item.added",
+                "response.output_item.done",
+                "response.content_part.added",
+                "response.content_part.done",
+                "response.output_text.delta",
+                "response.output_text.done",
+                "response.output_text.annotation.added",
+                "response.function_call_arguments.delta",
+                "response.function_call_arguments.done",
+                "response.reasoning_summary_part.added",
+                "response.reasoning_summary_part.done",
+                "response.reasoning_summary_text.delta",
+                "response.reasoning_summary_text.done",
+                "response.failed",
+                "response.incomplete",
+            ];
+            let check = match serde_json::from_str::<Tag<'_>>(data) {
+                Ok(tag) if tag.kind == "response.completed" => "response.completed fields",
+                Ok(tag) => KNOWN
+                    .iter()
+                    .copied()
+                    .find(|name| *name == tag.kind)
+                    .unwrap_or("unknown event"),
+                Err(_) if data.trim() == "[DONE]" => "missing response.completed",
+                Err(_) if self.phase != Phase::Start => "invalid event data",
+                Err(_) => return result,
+            };
+            return Err(Error::PlanProtocol(check));
+        }
+        result
+    }
+
+    fn apply(
         &mut self,
         name: &str,
         data: &str,
@@ -214,10 +292,16 @@ impl State {
 
         let Object(event): Object<Event<'_>> =
             serde_json::from_str(data).map_err(|_| Error::Protocol)?;
-        if (!name.is_empty() && name != event.kind)
-            || self.next.is_some_and(|n| n != event.sequence_number)
+        if !name.is_empty() && name != event.kind {
+            return Err(self.protocol("event name"));
+        }
+        if self.next.is_some_and(|n| n != event.sequence_number) {
+            return Err(self.protocol("event sequence"));
+        }
+        if event.response.as_ref().is_some_and(|r| r.output.is_none())
+            && !(self.plan && event.kind == "response.completed")
         {
-            return Err(Error::Protocol);
+            return Err(self.protocol("null response output"));
         }
         self.next = Some(
             event
@@ -228,20 +312,26 @@ impl State {
 
         match event.kind.as_ref() {
             "error" => return Err(self.fault(data)),
-            "response.created" if self.phase == Start => {
+            "response.created" => {
+                if self.phase != Start {
+                    return Err(self.protocol("duplicate response.created"));
+                }
                 let response = event.response.ok_or(Error::Protocol)?;
                 if !valid_id(&response.id)
                     || response.status != "in_progress"
-                    || !response.output.is_empty()
+                    || response.output.is_some_and(|items| !items.0.is_empty())
                 {
                     return Err(Error::Protocol);
                 }
                 self.response = response.id.into_owned();
                 self.phase = Created;
             }
-            "response.in_progress" if self.phase == Created && self.slots.is_empty() => {
+            "response.in_progress" => {
+                if !self.plan && (self.phase != Created || !self.slots.is_empty()) {
+                    return Err(Error::Protocol);
+                }
                 let response = self.response(event.response, "in_progress")?;
-                if !response.output.is_empty() {
+                if response.output.is_some_and(|items| !items.0.is_empty()) {
                     return Err(Error::Protocol);
                 }
                 self.phase = Ready;
@@ -297,12 +387,14 @@ impl State {
                 if *at != TextAt::Open || event.content_index != Some(0) {
                     return Err(Error::Protocol);
                 }
-                admit(&mut self.output, &event.delta)?;
-                text.append(&event.delta);
-                *meaningful |= !event.delta.trim().is_empty();
-                stream
-                    .delta(slot.core, &event.delta)
-                    .map_err(Error::Stopped)?;
+                let delta = get(&event.delta).ok_or(Error::Protocol)?;
+                if self.plan && delta.is_empty() {
+                    return Ok(Continue(()));
+                }
+                admit(&mut self.output, delta)?;
+                text.append(delta);
+                *meaningful |= !delta.trim().is_empty();
+                stream.delta(slot.core, delta).map_err(Error::Stopped)?;
             }
             "response.output_text.done" => {
                 let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
@@ -376,10 +468,11 @@ impl State {
                 if *at != SummaryAt::Open {
                     return Err(Error::Protocol);
                 }
-                admit(&mut self.output, &event.delta)?;
-                part.append(&event.delta);
-                whole.append(&event.delta);
-                stream.delta(core, &event.delta).map_err(Error::Stopped)?;
+                let delta = get(&event.delta).ok_or(Error::Protocol)?;
+                admit(&mut self.output, delta)?;
+                part.append(delta);
+                whole.append(delta);
+                stream.delta(core, delta).map_err(Error::Stopped)?;
             }
             "response.reasoning_summary_text.done" => {
                 let (_, Body::Reasoning { at, part, .. }) = reasoning(&mut self.slots, &event)?
@@ -421,11 +514,10 @@ impl State {
                 else {
                     return Err(Error::Protocol);
                 };
-                admit(&mut self.output, &event.delta)?;
-                arguments.append(&event.delta);
-                stream
-                    .delta(slot.core, &event.delta)
-                    .map_err(Error::Stopped)?;
+                let delta = get(&event.delta).ok_or(Error::Protocol)?;
+                admit(&mut self.output, delta)?;
+                arguments.append(delta);
+                stream.delta(slot.core, delta).map_err(Error::Stopped)?;
             }
             "response.function_call_arguments.done" => {
                 let slot = slot(&mut self.slots, event.output_index, &event.item_id)?;
@@ -443,21 +535,32 @@ impl State {
                 *finished = true;
             }
             "response.completed" if self.phase != Start => {
-                let response = self.response(event.response, "completed")?;
+                let response = self
+                    .response(event.response, "completed")
+                    .map_err(|_| self.protocol("response.completed identity or status"))?;
                 let answered = self
                     .slots
                     .iter()
                     .any(|slot| !matches!(slot.body, Body::Reasoning { .. }));
-                if !answered
-                    || response.output.len() != self.slots.len()
-                    || self.slots.iter().any(|slot| !slot.done)
-                {
-                    return Err(Error::Protocol);
+                if !answered || self.slots.iter().any(|slot| !slot.done) {
+                    return Err(self.protocol("response.completed unfinished items"));
                 }
-                for (slot, item) in self.slots.iter().zip(&response.output) {
-                    check(slot, item, "completed")?;
+                // Every item has already matched its final snapshot. Only
+                // the plan route can omit the entire duplicate list. Even
+                // one supplied item requires a complete, matching list.
+                let output = response.output.map_or_else(Vec::new, |items| items.0);
+                if !(self.plan && output.is_empty()) && output.len() != self.slots.len() {
+                    return Err(self.protocol("response.completed item count"));
                 }
-                let usage = response.usage.map(Tokens::checked).transpose()?;
+                for (slot, item) in self.slots.iter().zip(&output) {
+                    check(slot, item, "completed")
+                        .map_err(|_| self.protocol("response.completed snapshot"))?;
+                }
+                let usage = response
+                    .usage
+                    .map(Tokens::checked)
+                    .transpose()
+                    .map_err(|_| self.protocol("response.completed usage"))?;
                 let reasoning = std::mem::take(&mut self.slots)
                     .into_iter()
                     .filter_map(|slot| match slot.body {
@@ -475,9 +578,112 @@ impl State {
                 self.response(event.response, "incomplete")?;
                 return Err(Error::Incomplete);
             }
-            _ => return Err(Error::Protocol),
+            "response.cancelled" | "response.canceled" if self.plan => {
+                return Err(self.protocol("response cancelled"));
+            }
+            _ if self.plan && self.phase != Start => self.plan_notice(&event, data)?,
+            _ => return Err(self.protocol("unexpected event before response.created")),
         }
         Ok(Continue(()))
+    }
+
+    // The plan stream can add notifications between output and completion.
+    // They consume a sequence number, but cannot contribute to the reply.
+    // Only inspect these extra fields on the uncommon path.
+    fn plan_notice(&self, event: &Event<'_>, data: &str) -> Result<(), Error> {
+        use serde::de::IgnoredAny;
+
+        #[derive(Deserialize)]
+        struct Notice<'a> {
+            #[serde(borrow)]
+            response_id: Option<Str<'a>>,
+            annotation_index: Option<usize>,
+            annotation: Option<Object<IgnoredAny>>,
+            // Any of these fields makes this more than a notification.
+            #[serde(
+                rename = "error",
+                alias = "code",
+                alias = "status",
+                alias = "output",
+                alias = "action",
+                alias = "required_action",
+                alias = "call_id",
+                alias = "tool_calls",
+                alias = "content",
+                alias = "refusal"
+            )]
+            reserved: Option<IgnoredAny>,
+        }
+
+        if event.response.is_some() {
+            return Err(self.protocol("unknown event with a response snapshot"));
+        }
+        if event.item.is_some()
+            || event.part.is_some()
+            || event.delta.is_some()
+            || event.text.is_some()
+            || event.arguments.is_some()
+            || event.summary_index.is_some()
+        {
+            return Err(self.protocol("unknown event with output"));
+        }
+        let notice: Notice<'_> = serde_json::from_str(data).map_err(|_| Error::Protocol)?;
+        if get(&notice.response_id).is_some_and(|id| id != self.response) {
+            return Err(self.protocol("notification identity"));
+        }
+        const RESERVED: &[&str] = &[
+            "error",
+            "failed",
+            "incomplete",
+            "cancelled",
+            "canceled",
+            "queued",
+            "refusal",
+            "action",
+            "tool",
+            "call",
+            "delta",
+            "done",
+            "completed",
+        ];
+        if notice.reserved.is_some()
+            || !valid_id(&event.kind)
+            || event
+                .kind
+                .split(['.', '_'])
+                .any(|word| RESERVED.contains(&word))
+        {
+            return Err(self.protocol("unknown event with status or action"));
+        }
+
+        let annotation = event.kind == "response.output_text.annotation.added";
+        if annotation
+            && (notice.annotation_index.is_none()
+                || notice.annotation.is_none()
+                || event.content_index != Some(0))
+        {
+            return Err(self.protocol("response.output_text.annotation.added fields"));
+        }
+        if event.output_index.is_none() && event.item_id.is_empty() && event.content_index.is_none()
+        {
+            return Ok(());
+        }
+        // An annotation can arrive after the message has closed. It may
+        // refer to that text, but must never reopen the item.
+        let slot = event.output_index.and_then(|index| self.slots.get(index));
+        if event.content_index.is_some_and(|index| index != 0)
+            || !slot.is_some_and(|s| {
+                s.id == event.item_id
+                    && matches!(&s.body, Body::Message { at, .. } if *at != TextAt::Expected)
+            })
+        {
+            return Err(self.protocol(if annotation {
+                "response.output_text.annotation.added identity or order"
+            } else {
+                "notification item identity or order"
+            }));
+        }
+        Ok(())
     }
 
     /// An error event or a failed response. A rate limit before any item
@@ -510,6 +716,7 @@ impl State {
             self.slots.is_empty(),
             code.as_ref().map(|code| code.0.as_ref()),
         ) {
+            (_, Some("subscription_sharing_usage_limit_exceeded")) => Error::PlanLimit,
             (true, Some("rate_limit_exceeded")) => Error::Busy(Busy::RateLimit),
             (true, Some("context_length_exceeded")) => Error::ContextLength,
             (_, Some("server_error")) => Error::Broken(Busy::Server),
@@ -552,6 +759,13 @@ impl State {
                 let (Some(call_id), Some(name)) = (get(&item.call_id), get(&item.name)) else {
                     return Err(Error::Protocol);
                 };
+                // Some streams omit the namespace throughout. If supplied,
+                // it must match the declaration before Core sees a short name.
+                let namespace = match get(&item.namespace) {
+                    None => None,
+                    Some(TOOL_NAMESPACE) if self.plan => Some(TOOL_NAMESPACE),
+                    Some(_) => return Err(self.protocol("tool namespace")),
+                };
                 if !valid_id(call_id)
                     || !valid_id(name)
                     || item.arguments.as_ref().is_some_and(|a| a.bytes != 0)
@@ -560,6 +774,7 @@ impl State {
                 }
                 let body = Body::Call {
                     call_id: call_id.to_owned(),
+                    namespace,
                     name: name.to_owned(),
                     arguments: Text::default(),
                     finished: false,
@@ -671,6 +886,7 @@ fn check(slot: &Slot, item: &Item<'_>, status: &str) -> Result<(), Error> {
             }
             Body::Call {
                 call_id,
+                namespace,
                 name,
                 arguments,
                 ..
@@ -678,6 +894,7 @@ fn check(slot: &Slot, item: &Item<'_>, status: &str) -> Result<(), Error> {
                 item.kind == "function_call"
                     && get(&item.status) == Some(status)
                     && get(&item.call_id) == Some(call_id)
+                    && get(&item.namespace) == *namespace
                     && get(&item.name) == Some(name)
                     && item.arguments.as_ref() == Some(arguments)
             }

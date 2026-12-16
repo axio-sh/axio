@@ -27,6 +27,30 @@ fn index() -> Index {
 }
 
 #[test]
+fn refresh_only_when_the_file_list_opens_or_reopens() {
+    let mut list = List::default();
+    assert!(!list.sync(None));
+    assert!(list.sync(Some("")));
+    assert!(!list.sync(Some("n")));
+    let token = mention::token_at("@n", 2).unwrap();
+    let hits = ["notes/a.txt"];
+    assert_eq!(list.key(KeyCode::Escape, &token, &hits, "@n"), Action::Hide);
+    assert!(!list.sync(Some("n")));
+    assert!(list.hidden);
+    assert!(list.sync(Some("no")));
+    assert!(!list.hidden);
+    let token = mention::token_at("@no", 3).unwrap();
+    assert!(matches!(
+        list.key(KeyCode::Enter, &token, &hits, "@no"),
+        Action::Insert { .. }
+    ));
+    assert!(!list.sync(Some("notes/a.txt")));
+    assert!(list.hidden);
+    assert!(!list.sync(None));
+    assert!(list.sync(Some("")));
+}
+
+#[test]
 fn enter_inserts_the_highlighted_path_and_does_not_send_a_prefix() {
     let mut list = List::default();
     let draft = "@notes";

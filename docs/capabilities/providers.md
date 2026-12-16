@@ -53,13 +53,13 @@ router is set out in
 | PRV-043 | Sign-in and sign-out | ✓ | 07 | Partially implemented |
 | PRV-044 | Secure credential storage | ✓ | 07 | Partially implemented |
 | PRV-045 | Credential source precedence |  | 08 | Partially implemented |
-| PRV-046 | Safe token refresh | ✓ | 08 | Planned |
+| PRV-046 | Safe token refresh | ✓ | 08 | Partially implemented |
 | PRV-047 | Credential status |  | 08 | Partially implemented |
 | PRV-048 | Ambient cloud credentials |  | 13 | Planned |
 | PRV-049 | Sign-in through any host |  | 10 | Planned |
 | PRV-050 | Account sign-in for a hosted gateway |  | 14 | Deferred |
 | PRV-051 | Plan-aware model defaults |  | 14 | Deferred |
-| PRV-052 | Sign in with an OpenAI subscription |  | 08 | Research required |
+| PRV-052 | Sign in with an OpenAI subscription |  | 08 | Partially implemented |
 | PRV-053 | Sign in with an OpenAI account for API access |  | 08 | Research required |
 | PRV-054 | Sign in with an Anthropic subscription |  | 08 | Research required |
 | PRV-055 | Sign in with a GitHub subscription |  | 13 | Research required |
@@ -578,7 +578,8 @@ router is set out in
      and a streamed text response split at any byte boundary decodes,
      with optional usage.
   2. Unknown events, out-of-order events and malformed frames are
-     rejected without exposing the raw payload.
+     rejected without exposing the raw payload. For additional
+     notifications on ChatGPT plan streams, see PRV-052.
   3. Tool calls, reasoning summaries and encrypted reasoning replay are
      encoded and decoded.
   4. A prompt cache key is sent and the request prefix is byte-stable.
@@ -1109,26 +1110,47 @@ router is set out in
   4. Without a terminal, sign-in never prompts: it prints one line naming
      the setup command and exits with status 2.
 - **Verification.** Unit test; PTY script; scripted provider fixture
-- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. In-session entry, cancellation and timeout use `tests/cli/interactive/commands.rs`. Device sign-in and revocation remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+- **Stage.** 07 · **Status.** Partially implemented. Hidden input, source listing and local removal are covered by `tests/cli/auth.rs`. In-session entry, cancellation and timeout use `tests/cli/interactive/commands.rs`. ChatGPT browser authorization, logout and revocation are covered under PRV-052. Device sign-in remains open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## PRV-044 · Secure credential storage
 
 - **Need.** Stored credentials must be hard to read by others and safe
   from concurrent writers.
-- **Behaviour.** Credentials go to the operating system's keychain where
-  available, otherwise to a private file written atomically under a
-  lock. Its location follows the
+- **Behaviour.** API keys use the native credential store on macOS and
+  Windows and a private file on Linux. On macOS, ChatGPT accounts in a
+  data folder share one storage setting. The first sign-in defaults to
+  file storage. Users can choose Keychain before sign-in or change the
+  setting later with terminal confirmation. The data folder follows the
   [open data-location decision](../target-architecture.md#decisions).
 - **Scope.** Keys and tokens for every provider.
 - **Depends on.** —
 - **Acceptance.**
-  1. On macOS and Windows, a saved key is found in the system keychain.
-  2. The fallback file is mode 0600 in a 0700 directory and is replaced
-     through a temporary file and rename.
+  1. Existing accounts retain their storage setting. A failed unlock
+     never automatically switches storage.
+  2. On Unix, private files have mode 0600 in a 0700 directory. Account
+     snapshots are replaced through a temporary file and rename.
   3. Two processes saving credentials for different providers at once
      both persist.
 - **Verification.** Unit test; manual check
-- **Stage.** 07 · **Status.** Partially implemented. `crates/axio-runtime/src/credentials.rs` tests file permissions, locking and native names. Native round trips and separate writer processes need platform checks. · **Docs.** [Sessions and persistence](../target-architecture.md#sessions-and-persistence)
+- **Stage.** 07 · **Status.** Partially implemented. `crates/axio-runtime/src/credentials.rs` tests file permissions, locking and native names. ChatGPT grants use an encrypted snapshot and a separate key in that store.
+  `concurrent_chatgpt_sessions_rotate_expiring_credentials_once` in
+  `crates/axio-runtime/src/provider/tests/plan.rs` checks private writes
+  and refusal of damaged snapshots. In the same file,
+  `chatgpt_unlocks_once_for_the_picker_selection_and_repeated_turns`
+  simulates a single successful Keychain read and sign-out from another
+  store. The `chatgpt_file_storage_` tests cover first sign-in without a
+  working system store on macOS, restart, token rotation, switching back,
+  conflicting files and refusal of damaged or exposed keys.
+  `chatgpt_keychain_choice_before_first_login_keeps_unrelated_files`
+  checks that selecting Keychain early persists. `src/auth/chatgpt.rs`
+  tests the first sign-in notice. In `tests/cli/auth.rs`,
+  `chatgpt_storage_requires_explicit_confirmation_and_can_be_reversed`
+  checks the default, cancellation, switching both ways and preservation
+  of a saved API key. On macOS, API key listings request item attributes.
+  `tests/cli/auth.rs` and `tests/cli/interactive/commands.rs` check that
+  filtering or explicitly selecting another provider skips the ChatGPT
+  account store. Native prompts, round trips and separate API key writer
+  processes need platform checks. · **Docs.** [ChatGPT plan access](../architecture.md#chatgpt-plan-access)
 
 ## PRV-045 · Credential source precedence
 
@@ -1163,7 +1185,13 @@ router is set out in
   2. A 401 response leads to one refresh and one resend; a second 401
      fails with the authentication class.
 - **Verification.** Unit test; scripted provider fixture
-- **Stage.** 08 · **Status.** Planned · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Implemented for ChatGPT. Sessions share a
+  file lock and reread the latest grant on refresh. In
+  `crates/axio-runtime/src/provider/tests/plan.rs`,
+  `two_chatgpt_processes_share_one_refresh` verifies that two processes
+  both get the renewed credential after one refresh. The same suite
+  covers rotation on 401, a second 401, loss of scope and rejection of
+  a refresh token. · **Docs.** [Plan access](../architecture.md#chatgpt-plan-access)
 
 ## PRV-047 · Credential status
 
@@ -1185,7 +1213,10 @@ router is set out in
 - **Stage.** 08 · **Status.** Partially implemented. `auth list` shows built-in
   key sources. The picker, `providers` and `doctor` distinguish key
   presence from verified access without contacting the provider.
-  The JSON availability value `authenticated` means a key is present.
+  The JSON availability value `authenticated` means a key is present
+  or a ChatGPT account is signed in. A custom endpoint named `chatgpt`
+  is `unavailable` until renamed. See `tests/cli/setup.rs` and
+  `src/interactive/models/tests.rs` for conflicts and plan labels.
   Separate readiness exit codes and token output remain open. See
   `providers_show_availability_model_count_and_default_without_secrets`,
   `doctor_checks_the_default_model_key_without_printing_it` and
@@ -1254,7 +1285,7 @@ router is set out in
   2. The choice is shown and can be changed.
 - **Verification.** Scripted provider fixture
 - **Stage.** 14 · **Status.** Deferred: it depends on subscription
-  sign-in, which needs research first (PRV-052 to PRV-059). Revisit after
+  sign-in and a source of plan eligibility (PRV-052 to PRV-059). Revisit after
   that decision. · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
 
 ## PRV-052 · Sign in with an OpenAI subscription
@@ -1273,8 +1304,41 @@ router is set out in
   2. Sign-in completes against a scripted authorisation server.
   3. Every request carries Axio's own client identity.
 - **Verification.** Scripted provider fixture; live run once authorised
-- **Stage.** 08 · **Status.** Research required. Open question: does the
-  provider permit third-party clients? · **Docs.** [Providers and models](../target-architecture.md#providers-and-models)
+- **Stage.** 08 · **Status.** Partially implemented. OpenAI documents
+  [ChatGPT plan use for open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source).
+  Axio must register under its own name and request explicit consent.
+  Only eligible Responses requests can use the plan. Paid or remotely
+  hosted distribution requires a separate application. See the
+  [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+  and [decision 9](../decisions.md#9--subscription-sign-in).
+  `crates/axio-runtime/src/provider/tests/plan.rs` exercises a loopback
+  callback, signed synthetic identity, account-specific model list,
+  Axio user agent, renewal, logout, cancellation and a three-request
+  edit. In the same suite,
+  `chatgpt_streams_survive_different_success_headers_without_resending`
+  checks that a split stream with generic or missing headers completes
+  once. `chatgpt_reports_non_stream_success_without_exposing_headers_or_bodies`
+  checks safe diagnostics and
+  `chatgpt_callback_clears_the_query_without_claiming_success` checks
+  the return page sent to the browser.
+  `crates/axio-runtime/src/provider/tests/plan/completion.rs` covers a
+  final event without repeated output, empty text deltas, annotations,
+  repeated progress and extra metadata after text is visible. It checks
+  that incomplete items, mismatched snapshots and altered tool arguments
+  still fail. A plan limit after a pending edit leaves the file unchanged.
+  `chatgpt_rejects_foreign_or_changing_tool_namespaces_before_editing`
+  checks that only the initial read runs if the edit names a different
+  tool group or its namespace changes between snapshots.
+  `plan_notifications_still_require_an_ordered_terminal_event` checks
+  split frames, sequence numbers, late errors and the stricter API key
+  route.
+  `crates/axio-openai/src/tests.rs` checks tool namespaces and
+  separate request limits. `tests/cli/auth.rs` checks terminal-only
+  login, setup hints and isolation from API keys. A manual macOS run
+  completed two consecutive text turns with usage totals. The updated
+  browser page, storage changes with native credentials and live edits
+  still need verification outside the fixtures.
+  · **Docs.** [Sign in with ChatGPT](../../README.md#sign-in-with-chatgpt)
 
 ## PRV-053 · Sign in with an OpenAI account for API access
 

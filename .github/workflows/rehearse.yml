@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       terminal_latency:
-        description: Measure first frame and idle echo on Linux and macOS
+        description: Measure first frame, idle echo and streaming echo on Linux and macOS
         type: boolean
         default: false
 

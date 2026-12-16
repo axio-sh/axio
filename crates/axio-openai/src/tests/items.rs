@@ -224,6 +224,15 @@ fn interleaved_items_keep_their_start_order() {
 }
 
 #[test]
+fn flat_api_tools_reject_namespaced_calls() {
+    let mut entries = events(READ);
+    entries[9]["item"]["namespace"] = json!("axio");
+    entries[14]["item"]["namespace"] = json!("axio");
+    entries[15]["response"]["output"][1]["namespace"] = json!("axio");
+    assert_eq!(decoded([wire(&entries).as_slice()]).0, Err(Error::Protocol));
+}
+
+#[test]
 fn rejects_inconsistent_calls_and_reasoning() {
     // Event indexes in the read fixture: 2 reasoning added, 3 summary part
     // added, 4-5 summary deltas, 6 summary done, 7 part done, 8 reasoning

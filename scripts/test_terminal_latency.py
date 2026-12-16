@@ -16,7 +16,7 @@ UNIX = sys.platform in terminal_latency.PLATFORMS
 # each printable key in raw mode. Ctrl+D exits. Modes select faults.
 FAKE = """\
 #!{python}
-import json, os, sys, termios, tty
+import json, os, select, sys, termios, tty
 report = {report!r}
 mode = {mode!r}
 with open(report, "w") as out:
@@ -31,9 +31,23 @@ reply = b""
 while not reply.endswith(b"c"):
     reply += os.read(0, 1)
 os.write(1, b"\\x1b[?2004h\\x1b[2J\\x1b[1;1H\\x1b[2mAsk \\x1b[0mAxio")
+stream = None
 while True:
+    if stream is not None and not select.select([0], [], [], 0.02)[0]:
+        os.write(1, stream[0]["text"].encode())
+        if mode != "stalled":
+            del stream[:2]
+        continue
     key = os.read(0, 1)
-    if key == b"\\x04":
+    if key == b"\\r":
+        with open(os.environ["AXIO_DEV_SCRIPT"]) as script:
+            stream = json.load(script)["replies"][0]
+    elif key == b"\\x03":
+        stream = None
+        if mode != "unstoppable":
+            os.write(1, b"Stopped.")
+    elif key == b"\\x04":
+        assert stream is None
         os.write(1, b"\\x1b[?2004l")
         if mode == "verbose_exit":
             for _ in range(256):
@@ -140,6 +154,26 @@ class Harness(unittest.TestCase):
     def test_exit_output_is_drained(self):
         terminal_latency.measure(self.fake("verbose_exit"), launches=1, keys=1, timeout=2)
 
+    def test_streaming_echo_requires_new_output_between_probes_and_a_clean_stop(self):
+        samples = terminal_latency.measure_streaming(self.fake(), launches=2, keys=3, timeout=3)
+        self.assertEqual(len(samples), 6)
+        self.assertTrue(all(0 < elapsed < 3 for elapsed in samples))
+        seen = self.seen()
+        home = Path(seen["env"]["HOME"])
+        self.assertEqual(Path(seen["env"]["AXIO_DEV_SCRIPT"]).parent, home)
+        self.assertFalse(home.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(seen["pid"], 0)
+
+    def test_redrawing_the_same_chunk_cannot_pass_as_streaming(self):
+        with self.assertRaisesRegex(TimeoutError, "stream"):
+            terminal_latency.measure_streaming(self.fake("stalled"), launches=1, keys=1, timeout=1)
+        self.assertFalse(Path(self.seen()["env"]["HOME"]).exists())
+
+    def test_streaming_shutdown_requires_a_stop_confirmation(self):
+        with self.assertRaisesRegex(TimeoutError, "stop"):
+            terminal_latency.measure_streaming(self.fake("unstoppable"), launches=1, keys=1, timeout=1)
+
     def test_failed_shutdown_is_not_a_successful_sample(self):
         with self.assertRaisesRegex(RuntimeError, "shutdown"):
             terminal_latency.measure(self.fake("bad_exit"), launches=1, keys=1, timeout=2)
@@ -187,8 +221,12 @@ class Summary(unittest.TestCase):
                          "launch=2 spawn=1.0 setup_wait=18.0 remaining_frame=0.0 ms")
 
     def test_target_check_reports_each_miss(self):
-        result = dict(first_frame=[0.005] * 18 + [0.030] * 2, echo=[0.001] * 20)
+        result = dict(first_frame=[0.005] * 18 + [0.030] * 2, echo=[0.001] * 20,
+                      streaming_echo=[0.016] * 20)
         self.assertEqual(terminal_latency.misses(result), ["first_frame p95 30.0 ms > 20 ms"])
+        result["streaming_echo"] = [0.017] * 20
+        self.assertEqual(terminal_latency.misses(result), [
+            "first_frame p95 30.0 ms > 20 ms", "streaming_echo p95 17.0 ms > 16 ms"])
 
     def test_other_platforms_are_refused(self):
         with self.assertRaisesRegex(SystemExit, "Linux and macOS"):

@@ -336,18 +336,30 @@ fn a_cut_poll_says_so_and_the_end_names_the_saved_output() {
         scratch.path().join(platform("count.sh", "count.cmd")),
         platform(
             "i=1; while [ $i -le 500 ]; do echo line $i; i=$((i+1)); done\n",
-            "@for /L %%i in (1,1,500) do @echo line %%i\r\n",
+            "@for /L %%i in (1,1,500) do @echo line %%i\r\n@exit /b 0\r\n",
         ),
     )
     .unwrap();
-    start(&shell, &runtime, platform("sh count.sh", "count.cmd")).unwrap();
-    let results = poll_to_end(shell.processes(), "bg-1");
-    let all = results.concat();
+    let started = start(&shell, &runtime, platform("sh count.sh", "count.cmd")).unwrap();
+    // Polling as the child writes can consume every chunk before any
+    // individual poll crosses the limit. Wait for the exit without
+    // consuming output, including when start already carried the notice.
+    let deadline = Instant::now() + WATCHDOG;
+    while !started.contains("[Background") && shell.processes().notices().is_none() {
+        assert!(Instant::now() < deadline, "count did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let last = poll(shell.processes(), "bg-1", 0);
+    assert!(last.starts_with("bg-1 exited with code 0 after "), "{last}");
     assert!(
-        all.contains("cut from the middle of the new output."),
-        "{all}"
+        last.contains("cut from the middle of the new output."),
+        "{last}"
     );
-    let last = results.last().unwrap();
+    assert!(
+        last.contains("line 1\n") && last.contains("line 500\n"),
+        "{last}"
+    );
+    assert!(shell.processes().handles().is_empty());
     assert!(
         last.contains("The whole output is saved as out-1: read it with read_output"),
         "{last}"

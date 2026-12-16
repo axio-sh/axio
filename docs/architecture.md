@@ -118,7 +118,9 @@ are already available the same way.
   - an assistant message with one output text part. A refusal part
     ends the reply as a refusal;
   - a function call, whose arguments stream as Core tool call deltas.
-  Reject unsupported actions and unknown events. Ignore additive fields.
+  Reject unsupported actions and unknown events on API key routes.
+  [ChatGPT plan access](#chatgpt-plan-access) also accepts notifications
+  that carry no output. Ignore additive fields.
 - Each admitted delta goes directly to the fallible consumer. Bound the
   cumulative text, arguments and summaries at 256 KiB. Compare each
   repeated snapshot (the done events, each finished item and the
@@ -891,8 +893,9 @@ one that finds a file and reads it by the path it was given.
 The file picker refreshes its index in the background after edits, writes,
 shell or process calls and applied undo operations. A turn batches changes
 until it ends unless the picker is open. The previous index stays visible
-during a refresh. External changes, including changes made later by a
-background command, can stay absent until another refresh.
+during a refresh. Opening the `@` picker schedules a scan too, picking
+up external changes on the next visit without polling an idle workspace.
+Typing while the list stays open does not schedule another scan.
 
 Each distinct file mention contributes its selected text once. A prompt
 record keeps the typed `text` separate from the optional `attachments`
@@ -1333,7 +1336,99 @@ Credential Manager. Linux uses `credentials/keys.json` in that directory,
 a plaintext file (0600 in a 0700 directory) replaced under a lock.
 System store errors propagate. Session listings and exports stop when
 they cannot load the values needed for redaction. A rebuilt executable
-may prompt for Keychain access. Removing a key only deletes it locally.
+may prompt for Keychain access. On macOS, the model picker and
+`auth list` check API key presence using item attributes. The provider
+requests the value when selected. Removing a key only deletes it locally.
+
+### ChatGPT plan access
+
+`auth login chatgpt` starts only from a terminal. It persists an opaque
+host UUID, binds a temporary listener on 127.0.0.1 and opens the system
+browser for Axio's OAuth registration. The attempt has fresh state,
+nonce and an S256 PKCE challenge. The callback must match the listener,
+path, state and any previously issued client ID. The return page uses
+a local script to remove the query from the current history entry and
+directs the user to the terminal for the result. The authorization code
+is exchanged with OpenAI using that issued ID and the same redirect URI.
+Axio verifies the RS256 ID token against the issuer's public keys and
+checks issuer, audience, time, nonce and subject. Plan permission comes
+from the granted scopes. Axio requests the account's visible model list
+before activating a registration. Listings and the picker use this
+local snapshot. An interrupted login leaves the current account alone.
+
+The [account store](../crates/axio-runtime/src/provider/chatgpt/storage.rs)
+holds the host, numbered registrations and active account in
+`credentials/chatgpt.bin`. AES-256-GCM protects each replacement with a
+fresh random nonce. Linux and Windows keep the separate random key in
+the same store as API keys. On macOS, the first ChatGPT sign-in in a
+data folder defaults to a private key file. The first sign-in notice
+explains who can read it. Choosing Keychain before signing in saves an
+empty account record with that choice. Existing records determine their
+own storage, even after sign-out or when adding a new account.
+
+On macOS, `auth storage chatgpt` reads only the snapshot header and
+reports the default if no record exists. Changing the setting requires
+terminal confirmation and holds the refresh lock. File mode creates
+`credentials/chatgpt.key` (0600 in a 0700 directory). The format marker
+is authenticated with the snapshot. Axio rejects linked, missing or
+exposed key files. A failed unlock never changes storage. Switching to
+Keychain replaces the encrypted snapshot before removing the file key.
+Programs running as the user and backups with both files can recover
+the accounts in file mode.
+
+When using Keychain, the picker and providers share the unlocked key in
+memory for the current process and data directory. Failed unlocks can
+be retried. Every request still reads the encrypted account record under
+the lock, so another process can rotate tokens or sign out. Changing
+Keychain access alone does not clear a running process's copy. Exit
+Axio to release it.
+
+An exclusive file lock covers refresh and atomic replacement. Account
+changes invalidate pending browser attempts. The registration and host
+survive logout, while tokens and the model list are cleared. Logout
+attempts revocation only at an endpoint on the OpenAI issuer's origin.
+
+`chatgpt:ID` requires the active account's model list. Running providers
+stay bound to that registration. Each request checks expiry and renews
+within a minute of expiry. A 401 permits one refresh and resend, reusing
+a newer credential if another process already rotated it. A lost grant
+requires sign-in. Neither a custom endpoint nor a development override
+can receive these credentials. A conflicting custom endpoint named
+`chatgpt` must be renamed.
+
+The [Responses encoder](../crates/axio-openai/src/request.rs) groups
+tools under `axio` for plan requests, replays that namespace on calls
+and omits the API output cap. Plan usage has its own provider name
+and no API cost estimate. A plan limit stops the turn and points to
+usage settings. API key requests retain their own routing and limits.
+
+For the fixed ChatGPT endpoint only, HTTP 200 through 202 can carry an
+event stream. If the media type is missing or generic, Axio checks the
+first 64 bytes for an event-stream field. It feeds the original bytes
+into the bounded decoder and requires a completed response. It never
+resends a prompt to negotiate the response format. A JSON object
+can explain an error but cannot supply an answer or run a tool. An
+unexpected reply reports the status and a local description of its
+format. Raw headers and body text stay out of the diagnostic.
+
+After `response.created`, the plan decoder allows extra notifications
+while it waits for [completed inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+Notifications consume a sequence number. A repeated `response.in_progress`
+must match the response and carry no output. An annotation must name an
+existing message and text part. Other metadata can refer to the response
+or a matching message. It never supplies text, usage or tool arguments.
+Unknown events carrying snapshots, deltas, errors or actions fail the turn.
+
+The plan decoder ignores an explicit empty text delta only within an
+open text part with matching IDs and indexes. Every message must still
+contain meaningful text. After all items pass `response.output_item.done`,
+`response.completed` may omit the duplicate output list or send it empty
+or null. Any nonempty list must match all streamed items. The final
+response ID, status and usage checks still apply. A `[DONE]` marker alone
+cannot finish a turn or release tool calls. A validation failure reports
+a local label for the failed check without quoting event data.
+
+### OpenCode Go
 
 `opencode-go:ID` selects Chat Completions at
 `https://opencode.ai/inference/go/openai/v1/chat/completions`.
@@ -1599,7 +1694,10 @@ with it by handle.
   the output since the last poll within the same caps. `poll` returns
   that, never repeating earlier output, with whether the command runs
   or how it ended, and can first wait up to 60 seconds for new output
-  or the end. A cut poll says how much it left out; once the command
+  or the end. A poll checks for exit before draining new output. The
+  runtime publishes exit after the pipes drain, so the last bytes are
+  either in this poll or still available through the open handle.
+  A cut poll says how much it left out. Once the command
   has ended, the poll names the saved output's handle.
 - **Input.** `write` queues text for the child's input, at most 64 KiB
   a call and 1 MiB waiting, and the I/O thread writes it as the child
@@ -2234,6 +2332,15 @@ removing layers from the top reveals each one below. Objects merge key
 by key, and rule lists combine, each rule keeping the layer and file it
 came from.
 
+**Editing defaults.** `axio config set --user NAME VALUE` and
+`axio config unset --user NAME` edit `model`, `reasoning` and
+`turn.max_steps`. The command checks the provider name and any custom
+endpoint's model list offline. It shares the model picker's lock and
+[private file replacement](../crates/axio-runtime/src/settings/save.rs).
+It preserves unrelated keys, refuses ambiguous step limits and reloads
+the layers to show the effective value. A running session keeps its
+current settings. These edits leave project files and trust decisions alone.
+
 **Schema.** Only settings for features that exist:
 
 | Setting | Value | Project | Also set by |
@@ -2497,8 +2604,10 @@ report](../src/config.rs) uses the loaded settings in both hosts.
 `/config` includes session overrides at the flag layer. A draft sent
 while Axio works, with Enter or Alt+Enter, waits in the live region as
 `queued` and is sent as the next prompt when the turn ends, because a
-turn cannot take steering yet. If the turn stops, the queued drafts
-return to the editor instead.
+turn cannot take steering yet. `/queue` reports the number waiting.
+`/queue edit` restores them in order without ending the turn. `/stop`
+uses the same cancellation path as Ctrl+C. Stopping the turn also
+returns queued drafts to the editor.
 
 **Compaction.** `/compact`, with an optional note on what to keep,
 compacts the conversation between turns, as
@@ -2612,11 +2721,10 @@ instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
 of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
 the wait at once and the turn stops as any other. A compaction's
 summary request waits the same way, whether `/compact` or the turn
-sent it. When a reply broke off part-way, its assistant text ends where
-it is: the line still streaming is dropped, a notice says `The reply
-broke off, so the text above is discarded and the reply starts again.`,
-and the reply that follows streams below it. Lines already committed
-to scrollback cannot be withdrawn, so the notice marks them. The footer
+sent it. When a reply breaks off, Axio drops the line still streaming.
+If the reply had text, a notice says `The reply broke off. Axio discarded
+the partial reply and is trying again.` The notice applies whether or
+not any of that text reached scrollback. The footer
 adds `discarding the partial reply` to the wait.
 
 **Stopping.** Esc while a command runs cancels that command's process

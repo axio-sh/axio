@@ -101,16 +101,17 @@ const NO_MODEL: &str = "No model is configured. Open /model to choose one.\n\
 const SETUP_HELP: &str = "Set AXIO_MODEL or the model setting, or use /model.\n\
     openai:ID runs on OpenAI with the key in OPENAI_API_KEY.\n\
     anthropic:ID runs on Anthropic with the key in ANTHROPIC_API_KEY.\n\
+    chatgpt:ID uses your plan after axio auth login chatgpt.\n\
     opencode-go:ID uses OPENCODE_GO_API_KEY.\n\
     Or save a key with axio auth set openai, anthropic or opencode-go.\n\
     Use NAME:ID on the endpoint NAME in your user settings.\n\
     For an OpenAI id containing a colon, use openai:ID.";
 const DUMB: &str = "The interactive session needs a terminal that can redraw, and TERM=dumb \
                     cannot. Use axio ask instead.";
-/// Refresh changing hints and check for resize or resume during work.
-/// Below the text of a reply that broke off and is sent again.
+/// A redraw may have committed some, all or none of the partial text.
 const DISCARDED: &str =
-    "The reply broke off, so the text above is discarded and the reply starts again.";
+    "The reply broke off. Axio discarded the partial reply and is trying again.";
+/// Refresh changing hints and check for resize or resume during work.
 const TICK: Duration = Duration::from_millis(250);
 /// How long the exit warning shows; Ctrl+C again within it exits.
 const WARNING: Duration = Duration::from_secs(2);
@@ -950,12 +951,7 @@ impl Session {
             Command::Submit(text) => self.submit(text),
             Command::Steer(text) | Command::Queue(text) => self.busy(text),
             Command::StopTool => self.running.stop(),
-            Command::StopTurn => {
-                if let Some(turn) = &self.turn {
-                    turn.request();
-                }
-                self.running.stop();
-            }
+            Command::StopTurn => self.stop_turn(),
             Command::Decline => {
                 // Esc leaves the trust question for next time.
                 let later = matches!(
@@ -1393,6 +1389,13 @@ impl Session {
         self.transcript.notice(notice, why);
     }
 
+    fn stop_turn(&self) {
+        if let Some(turn) = &self.turn {
+            turn.request();
+        }
+        self.running.stop();
+    }
+
     /// Runs a command with what followed it, `rest`, from the draft `text`.
     fn dispatch(&mut self, spec: &'static Spec, rest: &str, text: &str) {
         if spec.args.is_empty() && !rest.is_empty() {
@@ -1442,6 +1445,26 @@ impl Session {
             }
             Name::Status => self.show_status(),
             Name::Usage => self.show_usage(),
+            Name::Stop if self.turn.is_some() => self.stop_turn(),
+            Name::Stop => {
+                self.transcript.notice(Notice::Info, "No turn is running.");
+            }
+            Name::Queue => match rest {
+                "" | "edit" if self.queued.is_empty() => {
+                    self.transcript
+                        .notice(Notice::Info, "No prompts are queued.");
+                }
+                "" => {
+                    let count = self.queued.len();
+                    let noun = if count == 1 { "prompt" } else { "prompts" };
+                    self.transcript.notice(
+                        Notice::Info,
+                        &format!("{count} queued {noun}. Use /queue edit to bring them back to the editor."),
+                    );
+                }
+                "edit" => self.restore_drafts(None),
+                _ => self.refuse(text, Notice::Failure, "Use /queue or /queue edit."),
+            },
             Name::Exit => self.closing = true,
         }
     }
@@ -1539,13 +1562,13 @@ impl Session {
             self.control.set_menu(false);
             return;
         }
-        let query = self
-            .mention_token()
-            .map(|token| token.query.into_owned())
-            .unwrap_or_default();
-        self.mentions.sync(&query);
-        let files =
-            self.menu().is_none() && !self.mentions.hidden && self.mention_token().is_some();
+        let query = self.mention_token().map(|token| token.query.into_owned());
+        // Editors and other processes can change the workspace between
+        // visits. Refresh once per opening, never for each typed letter.
+        if self.mentions.sync(query.as_deref()) {
+            self.index_stale = true;
+        }
+        let files = self.menu().is_none() && !self.mentions.hidden && query.is_some();
         self.control.set_menu(self.menu().is_some() || files);
     }
 
@@ -1780,13 +1803,18 @@ impl Session {
             return;
         }
         let rows = provider::catalogue().map(|catalogue| {
-            models::rows(
+            let mut rows = models::rows(
                 &catalogue.models,
                 &self.settings.endpoints(),
                 &provider::key_variable,
                 &provider::is_set,
                 &|name| (browse || rest.is_empty()) && provider::has_saved_key(name),
-            )
+            );
+            // A provider-qualified model resolves without the catalogue.
+            if browse || !rest.contains(':') {
+                models::add_plan(&mut rows);
+            }
+            rows
         });
         let rows = match rows {
             Ok(rows) => rows,
@@ -1935,14 +1963,8 @@ impl Session {
             }
             None => {}
         }
-        if unknown {
-            self.transcript.notice(
-                Notice::Info,
-                &format!(
-                    "The model registry does not know {named}, so its context window and \
-                     prices are unknown."
-                ),
-            );
+        if unknown && let Some(notice) = models::registry_notice(&named) {
+            self.transcript.notice(Notice::Info, &notice);
         }
         if let Some(notice) = view.notice() {
             self.transcript.notice(Notice::Info, &notice);
@@ -2552,11 +2574,11 @@ impl Session {
                 self.text = None;
                 // Lines already in scrollback stay, so a notice says they
                 // are not part of the answer; the rest is dropped.
-                let shown = !self.reply.is_empty();
+                let had_text = !self.reply.is_empty();
                 for id in self.reply.drain(..) {
                     self.transcript.abandon(id);
                 }
-                if shown {
+                if had_text {
                     self.transcript.notice(Notice::Info, DISCARDED);
                 }
             }

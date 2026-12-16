@@ -1,10 +1,10 @@
-//! `axio auth`: saves, lists and removes provider API keys.
+//! `axio auth`: manage ChatGPT sign-in and provider API keys.
 //!
 //! A key never comes from the arguments, which other processes and shell
 //! history can see. `set` reads it hidden from the terminal, or from a
 //! pipe with `--stdin`, and both are bounded in size and, at the
-//! terminal, in time. `list` shows only whether a key is available and
-//! where it comes from. Storage belongs to [`crate::saved`].
+//! terminal, in time. `list` shows credential sources and account numbers
+//! without disclosing credentials. Storage belongs to [`crate::saved`].
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
@@ -17,6 +17,7 @@ use axio_term::{Decoder, Event, KeyCode, Modifiers, Terminal};
 use crate::saved::Store;
 use crate::{print, report};
 
+mod chatgpt;
 mod entry;
 
 pub(crate) use entry::{Entry, Progress};
@@ -27,7 +28,9 @@ const MAX_KEY: usize = 4096;
 const TIMEOUT: Duration = Duration::from_secs(300);
 
 const USAGE: &str = "Usage: axio auth set PROVIDER [--stdin] | axio auth list | \
-                     axio auth remove PROVIDER, where PROVIDER is openai, anthropic or opencode-go. \
+                     axio auth remove PROVIDER | axio auth login chatgpt [--new | NUMBER] | \
+                     axio auth logout chatgpt [NUMBER] | axio auth storage chatgpt [file | keychain] (macOS). \
+                     Key providers are openai, anthropic and opencode-go. \
                      A key is never an argument.";
 
 struct Provider {
@@ -67,6 +70,9 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> u8 {
         ["set", provider] => set(provider, false),
         ["set", provider, "--stdin"] | ["set", "--stdin", provider] => set(provider, true),
         ["list"] => list(),
+        ["login", "chatgpt", rest @ ..] => chatgpt::run(true, rest),
+        ["logout", "chatgpt", rest @ ..] => chatgpt::run(false, rest),
+        ["storage", "chatgpt", rest @ ..] => chatgpt::storage(rest),
         ["remove", provider] => remove(provider),
         // Never echo the arguments: a mistaken one may be a key.
         _ => report(2, &crate::launcher::hint(USAGE)),
@@ -143,11 +149,7 @@ fn list() -> u8 {
     let mut code = 0;
     for provider in &PROVIDERS {
         let variable = std::env::var_os(provider.variable).is_some_and(|value| !value.is_empty());
-        // Only whether a key is saved matters here; it is dropped at once.
-        let saved = match store.get(provider.id) {
-            Ok(key) => Some(key.is_some_and(|key| !key.is_empty())),
-            Err(_) => None,
-        };
+        let saved = store.contains(provider.id).ok();
         let state = match (variable, saved) {
             (true, Some(true)) => format!("available  {}, saved", provider.variable),
             (true, _) => format!("available  {}", provider.variable),
@@ -159,6 +161,24 @@ fn list() -> u8 {
             }
         };
         lines.push(format!("{:<10} {state}", provider.id));
+    }
+    match crate::saved::chatgpt().and_then(|s| s.accounts().map_err(str::to_owned)) {
+        Ok(accounts) => {
+            for account in accounts {
+                let state = if account.active {
+                    "active"
+                } else if account.signed_in {
+                    "signed in"
+                } else {
+                    "signed out"
+                };
+                lines.push(format!("chatgpt    account {}  {state}", account.number));
+            }
+        }
+        Err(_) => {
+            code = 1;
+            lines.push("chatgpt    unknown    could not read accounts".into());
+        }
     }
     match print(&lines.join("\n")) {
         0 => code,

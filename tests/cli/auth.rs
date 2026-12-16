@@ -305,8 +305,12 @@ mod terminal {
         }
 
         fn wait_for_prompt(&mut self) {
+            self.wait_for(PROMPT);
+        }
+
+        fn wait_for(&mut self, message: &str) {
             let deadline = Instant::now() + WATCHDOG;
-            while !self.shown().contains(PROMPT) {
+            while !self.shown().contains(message) {
                 assert!(self.child.try_wait().unwrap().is_none(), "{}", self.shown());
                 assert!(Instant::now() < deadline, "no prompt: {}", self.shown());
                 self.pump();
@@ -369,6 +373,44 @@ mod terminal {
                 unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = self.child.wait();
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chatgpt_storage_requires_explicit_confirmation_and_can_be_reversed() {
+        let workspace = Workspace::new();
+        let current = || {
+            let out = super::run(&workspace, &["storage", "chatgpt"]);
+            assert!(out.status.success(), "{}", super::text(&out.stderr));
+            super::text(&out.stdout).trim().to_owned()
+        };
+        assert_eq!(current(), "file");
+        assert!(!workspace.data().join("credentials").exists());
+        let args = ["storage", "chatgpt", "file"];
+        let out = super::piped(&workspace, &args, b"file\n");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(super::text(&out.stderr).contains("terminal"));
+        let mut cancel = Prompt::launch(&workspace, &args, &[]);
+        cancel.wait_for("Type file");
+        assert!(cancel.shown().contains("running as you"));
+        cancel.send(b"\r");
+        assert!(!cancel.exit().success());
+        assert!(!workspace.data().join("credentials").exists());
+        let saved = super::piped(
+            &workspace,
+            &["set", "openai", "--stdin"],
+            OPENAI_SECRET.as_bytes(),
+        );
+        assert!(saved.status.success());
+        assert_eq!(current(), "file");
+        for target in ["keychain", "file", "keychain"] {
+            let mut prompt = Prompt::launch(&workspace, &["storage", "chatgpt", target], &[]);
+            prompt.wait_for(&format!("Type {target}"));
+            prompt.send(format!("{target}\r").as_bytes());
+            assert!(prompt.exit().success(), "{}", prompt.shown());
+            assert_eq!(current(), target);
+            assert!(listed(&workspace, "openai").contains("saved"));
         }
     }
 
@@ -479,4 +521,132 @@ fn non_ascii_keys_are_usage_errors() {
     let output = piped(&workspace, &["set", "openai", "--stdin"], "clé".as_bytes());
     assert_eq!(output.status.code(), Some(2));
     assert!(!text(&output.stderr).contains("clé"));
+}
+
+#[test]
+fn chatgpt_login_requires_a_terminal_and_never_takes_a_piped_secret() {
+    let workspace = Workspace::new();
+    let out = piped(&workspace, &["login", "chatgpt"], b"synthetic\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("terminal"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!workspace.data().join("credentials").exists());
+}
+
+#[test]
+fn a_chatgpt_model_never_uses_an_api_key_or_development_endpoint() {
+    let workspace = Workspace::new();
+    let out = checked(
+        super::axio_in(&workspace, &["ask", "--model", "chatgpt:example", "Hello"])
+            .env(FIXTURE, "1")
+            .env(KEY_VARIABLE, OPENAI_SECRET)
+            .env("AXIO_DEV_OPENAI_ENDPOINT", "http://127.0.0.1:1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("auth login chatgpt"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn chatgpt_help_and_model_discovery_explain_how_to_sign_in_offline() {
+    let workspace = Workspace::new();
+    let help = run(&workspace, &["login", "--help"]);
+    assert!(help.status.success());
+    assert!(text(&help.stdout).contains("login chatgpt"));
+    assert!(text(&help.stdout).contains("auth storage chatgpt keychain"));
+    let storage = run(&workspace, &["storage", "--help"]);
+    assert!(storage.status.success());
+    assert!(text(&storage.stdout).contains("default to file"));
+    assert!(text(&storage.stdout).contains("running as you"));
+    let out = super::axio_in(&workspace, &["models", "--provider", "chatgpt"])
+        .env(FIXTURE, "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && text(&out.stderr).contains("auth login chatgpt"));
+    workspace.put("data/user-settings.json", r#"{"model":"chatgpt:example"}"#);
+    let out = super::axio_in(&workspace, &["models", "--ready", "--json"])
+        .env(KEY_VARIABLE, OPENAI_SECRET)
+        .env(FIXTURE, "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(text(&out.stdout).contains("openai:"));
+    assert!(!text(&out.stdout).contains("chatgpt:example"));
+    checked(out);
+    let out = super::axio_in(&workspace, &["doctor"])
+        .env(FIXTURE, "1")
+        .output()
+        .unwrap();
+    assert!(text(&out.stdout).contains("auth login chatgpt"));
+    assert!(!workspace.data().join("credentials").exists());
+}
+
+#[test]
+fn chatgpt_model_status_distinguishes_a_missing_grant_from_a_keyless_endpoint() {
+    let workspace = Workspace::new();
+    workspace.put("data/user-settings.json", r#"{"model":"chatgpt:example"}"#);
+    let output = super::axio_in(&workspace, &["models", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let model = text(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|row| row["spec"] == "chatgpt:example")
+        .unwrap();
+    assert_eq!(model["credentials"], "missing");
+    assert!(model["key_variable"].is_null());
+}
+
+#[test]
+fn listing_one_provider_does_not_unlock_unrelated_chatgpt_accounts() {
+    let workspace = Workspace::new();
+    let saved = piped(
+        &workspace,
+        &["set", "openai", "--stdin"],
+        format!("{OPENAI_SECRET}\n").as_bytes(),
+    );
+    assert!(saved.status.success());
+    let folder = workspace.data().join("credentials");
+    std::fs::write(folder.join("chatgpt.bin"), b"unavailable").unwrap();
+    let models = |provider: &str| {
+        checked(
+            super::axio_in(&workspace, &["models", "--provider", provider])
+                .env(FIXTURE, "1")
+                .output()
+                .unwrap(),
+        )
+    };
+    assert!(models("openai").status.success());
+    assert!(!folder.join("chatgpt.lock").exists());
+    assert!(!models("chatgpt").status.success());
+    assert!(folder.join("chatgpt.lock").exists());
+}
+
+#[test]
+fn an_empty_saved_key_does_not_make_a_provider_ready() {
+    let workspace = Workspace::new();
+    workspace.put("data/credentials/keys.json", r#"{"openai":""}"#);
+    assert!(listed(&workspace, "openai").contains("not set"));
+    let out = checked(
+        super::axio_in(&workspace, &["providers"])
+            .env(FIXTURE, "1")
+            .output()
+            .unwrap(),
+    );
+    assert!(out.status.success());
+    assert!(
+        text(&out.stdout)
+            .lines()
+            .any(|line| line.starts_with("openai ") && line.contains("needs key"))
+    );
 }

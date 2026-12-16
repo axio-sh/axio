@@ -127,7 +127,23 @@ impl Store {
 
     /// The saved key for `provider`, if there is one.
     pub fn get(&self, provider: &str) -> Result<Option<String>, Error> {
+        self.read_value(known(provider)?)
+    }
+
+    /// Whether a key is saved. This does not establish that it can be
+    /// used. On macOS only the matching item's attributes are requested.
+    pub fn contains(&self, provider: &str) -> Result<bool, Error> {
         let provider = known(provider)?;
+        #[cfg(target_os = "macos")]
+        if let Backend::Keychain(scope) = &self.backend {
+            return keychain::contains(scope, provider);
+        }
+        Ok(self
+            .read_value(provider)?
+            .is_some_and(|key| !key.is_empty()))
+    }
+
+    fn read_value(&self, provider: &str) -> Result<Option<String>, Error> {
         match &self.backend {
             Backend::File(folder) => file::get(folder, provider),
             #[cfg(target_os = "macos")]
@@ -139,7 +155,20 @@ impl Store {
 
     /// Saves `key` for `provider`, replacing any saved key.
     pub fn set(&self, provider: &str, key: &str) -> Result<(), Error> {
-        let provider = known(provider)?;
+        self.write_value(known(provider)?, key)
+    }
+
+    // Rotating token sets can exceed the native credential size limit.
+    // Only the random key that protects the whole record lives here.
+    pub(crate) fn plan_key(&self) -> Result<Option<String>, Error> {
+        self.read_value("chatgpt-storage")
+    }
+
+    pub(crate) fn save_plan_key(&self, key: &str) -> Result<(), Error> {
+        self.write_value("chatgpt-storage", key)
+    }
+
+    fn write_value(&self, provider: &str, key: &str) -> Result<(), Error> {
         if key.is_empty() || key.len() > KEY_LIMIT || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(Error::InvalidKey);
         }

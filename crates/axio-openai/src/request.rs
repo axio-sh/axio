@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::ser::{SerializeSeq, Serializer};
 use serde_json::Value;
 
-use super::{Error, Reasoning, valid_id};
+use super::{Error, Reasoning, TOOL_NAMESPACE, valid_id};
 
 /// The largest encoded request body.
 pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
@@ -72,7 +72,42 @@ pub fn encode(
     tools: &[Function<'_>],
     input: &[Input<'_>],
 ) -> Result<Vec<u8>, Error> {
+    encode_body(options, tools, input, false)
+}
+
+/// A ChatGPT plan request leaves output limits to the server and declares
+/// local tools under one namespace. API key requests keep the flat format.
+pub fn encode_chatgpt(
+    options: &Options<'_>,
+    tools: &[Function<'_>],
+    input: &[Input<'_>],
+) -> Result<Vec<u8>, Error> {
+    encode_body(options, tools, input, true)
+}
+
+fn encode_body(
+    options: &Options<'_>,
+    tools: &[Function<'_>],
+    input: &[Input<'_>],
+    plan: bool,
+) -> Result<Vec<u8>, Error> {
     check(options, tools, input)?;
+
+    #[derive(Serialize)]
+    struct Namespace<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        name: &'static str,
+        description: &'static str,
+        tools: &'a [Function<'a>],
+    }
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Tools<'a> {
+        Flat(&'a [Function<'a>]),
+        Grouped([Namespace<'a>; 1]),
+    }
 
     #[derive(Serialize)]
     struct Body<'a> {
@@ -81,16 +116,17 @@ pub fn encode(
         prompt_cache_key: Option<&'a str>,
         store: bool,
         stream: bool,
-        max_output_tokens: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_output_tokens: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning: Option<Reasoning<'a>>,
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
         include: &'a [&'a str],
         #[serde(skip_serializing_if = "Option::is_none")]
         instructions: Option<&'a str>,
-        #[serde(skip_serializing_if = "<[_]>::is_empty")]
-        tools: &'a [Function<'a>],
-        input: &'a [Input<'a>],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tools: Option<Tools<'a>>,
+        input: Transcript<'a>,
     }
 
     #[derive(Serialize)]
@@ -106,7 +142,7 @@ pub fn encode(
         prompt_cache_key: options.cache_key,
         store: false,
         stream: true,
-        max_output_tokens: options.max_output_tokens,
+        max_output_tokens: (!plan).then_some(options.max_output_tokens),
         reasoning: (options.reasoning || options.effort.is_some()).then_some(Reasoning {
             effort: options.effort,
             summary: options.reasoning.then_some("auto"),
@@ -117,8 +153,19 @@ pub fn encode(
             &[]
         },
         instructions: options.instructions,
-        tools,
-        input,
+        tools: if tools.is_empty() {
+            None
+        } else if plan {
+            Some(Tools::Grouped([Namespace {
+                kind: "namespace",
+                name: TOOL_NAMESPACE,
+                description: "Axio workspace tools",
+                tools,
+            }]))
+        } else {
+            Some(Tools::Flat(tools))
+        },
+        input: Transcript(input, plan),
     };
     let mut writer = Bounded(Vec::new());
     match serde_json::to_writer(&mut writer, &body) {
@@ -202,7 +249,27 @@ impl Serialize for Function<'_> {
     }
 }
 
+struct Transcript<'a>(&'a [Input<'a>], bool);
+
+impl Serialize for Transcript<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for item in self.0 {
+            seq.serialize_element(&WireInput(*item, self.1))?;
+        }
+        seq.end()
+    }
+}
+
+struct WireInput<'a>(Input<'a>, bool);
+
 impl Serialize for Input<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WireInput(*self, false).serialize(serializer)
+    }
+}
+
+impl Serialize for WireInput<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
@@ -217,6 +284,8 @@ impl Serialize for Input<'_> {
                 summary: Parts<'a>,
             },
             FunctionCall {
+                #[serde(skip_serializing_if = "Option::is_none")]
+                namespace: Option<&'static str>,
                 call_id: &'a str,
                 name: &'a str,
                 arguments: &'a str,
@@ -226,7 +295,7 @@ impl Serialize for Input<'_> {
                 output: &'a str,
             },
         }
-        match *self {
+        match self.0 {
             Input::User(content) => Wire::Message {
                 role: "user",
                 content,
@@ -245,6 +314,7 @@ impl Serialize for Input<'_> {
                 name,
                 arguments,
             } => Wire::FunctionCall {
+                namespace: self.1.then_some(TOOL_NAMESPACE),
                 call_id,
                 name,
                 arguments,

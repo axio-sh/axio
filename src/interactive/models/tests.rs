@@ -586,3 +586,56 @@ fn save_requires_model_focus_even_when_the_preview_is_hidden() {
         Action::Connect("anthropic".into())
     );
 }
+
+#[test]
+fn chatgpt_shows_plan_access_in_the_authenticated_section() {
+    let list = vec![super::plan_row(("example".into(), "Example".into()))];
+    let mut picker = Picker::new(list, None);
+    assert!(picker.providers("chatgpt"));
+    let screen = texts(&picker.lines_within(12, 80)).join("\n");
+    assert!(screen.contains("Authenticated"), "{screen}");
+    assert!(screen.contains("Using ChatGPT plan"), "{screen}");
+    assert!(!screen.contains("Key set"), "{screen}");
+    picker.key(Key::plain(KeyCode::Right));
+    assert!(
+        texts(&picker.lines(12))
+            .join("\n")
+            .contains("Example · Using ChatGPT plan")
+    );
+}
+
+#[test]
+fn unavailable_chatgpt_models_keep_the_sign_in_hint_when_chosen() {
+    let mut list = Vec::new();
+    with_active(&mut list, "chatgpt:expired");
+    let mut picker = Picker::new(list, None);
+    assert!(picker.providers("chatgpt"));
+    assert_eq!(picker.key(Key::plain(KeyCode::Enter)), Action::Stay);
+    let screen = texts(&picker.lines(12)).join("\n");
+    assert!(screen.contains("auth login chatgpt"), "{screen}");
+    assert!(!screen.contains("Needs a key"), "{screen}");
+}
+
+#[test]
+fn chatgpt_requires_an_explicit_choice_even_for_a_unique_model_name() {
+    let mut list = sample();
+    list.push(super::plan_row(("only-on-plan".into(), "Example".into())));
+    list.push(super::plan_row(("gpt-wide".into(), "Example".into())));
+    assert!(resolve(&list, "only-on-plan", &[]).is_err());
+    assert!(resolve(&list, "only-on", &[]).is_err());
+    assert_eq!(resolve(&list, "gpt-wide", &[]).unwrap(), "openai:gpt-wide");
+    assert_eq!(
+        resolve(&list, "chatgpt:only-on-plan", &[]).unwrap(),
+        "chatgpt:only-on-plan"
+    );
+}
+
+#[test]
+fn chatgpt_selections_come_from_the_account_instead_of_the_api_registry() {
+    assert!(super::registry_notice("chatgpt:example").is_none());
+    assert!(
+        super::registry_notice("openai:example")
+            .unwrap()
+            .contains("prices are unknown")
+    );
+}

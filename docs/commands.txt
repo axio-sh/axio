@@ -12,3 +12,5 @@
 /usage              Show the latest turn and session totals
 /exit               Close this session and return to the shell
 /config             Inspect settings and their sources
+/queue [edit]       Count queued prompts or return them to the editor
+/stop               Stop the turn and recover queued prompts

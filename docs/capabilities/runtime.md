@@ -32,7 +32,7 @@ I/O thread carries it out. See the
 | RUN-021 | Images and text-only models |  | 08 | Planned |
 | RUN-022 | Steer the agent mid-turn | ✓ | 05 | Planned |
 | RUN-023 | Follow-up queue | ✓ | 05 | Planned |
-| RUN-024 | Take back and clear queued messages |  | 05 | Planned |
+| RUN-024 | Take back and clear queued messages |  | 05 | Partially implemented |
 | RUN-025 | Undelivered messages survive a crash |  | 06 | Planned |
 | RUN-026 | Cancel a running turn | ✓ | 03 | Partially implemented |
 | RUN-027 | Orderly close on termination signals | ✓ | 06 | Planned |
@@ -675,7 +675,9 @@ I/O thread carries it out. See the
   3. With delivery of all at once, both arrive in one turn as separate
      user messages.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+- **Stage.** 05 · **Status.** Planned. The terminal currently combines
+  waiting prompts into one message after a successful turn. Separate
+  delivery and protocol events remain open. · **Docs.** [Control](../interaction.md#control)
 
 ## RUN-024 · Take back and clear queued messages
 
@@ -689,10 +691,16 @@ I/O thread carries it out. See the
   1. Up on an empty draft moves the latest queued message into the
      editor and removes it from the queue.
   2. Ctrl+C returns every queued message to the editor, in order.
-  3. A protocol client can withdraw a queued message by id; withdrawing a
+  3. A protocol client can withdraw a queued message by id. Withdrawing a
      delivered one fails with an error stating it was already delivered.
-- **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+- **Verification.** Unit test and PTY script
+- **Stage.** 05 · **Status.** Partially implemented. Up recalls the most
+  recent queued draft. `/queue` counts prompts and `/queue edit` brings
+  all of them back in order. Cancelling a turn with Ctrl+C or `/stop`
+  also restores the queue. Protocol withdrawal remains open. See
+  `tests/cli/interactive/commands.rs`,
+  `queued_prompts_can_be_recalled_together_and_a_turn_stopped_locally`
+  and `stop_restores_queued_work_instead_of_submitting_it`. · **Docs.** [Control](../interaction.md#control)
 
 ## RUN-025 · Undelivered messages survive a crash
 
@@ -959,7 +967,8 @@ I/O thread carries it out. See the
   with stdout redirected `axio ask` holds each reply's text until it
   completes, so the saved answer has no partial or repeated text. The
   interactive session drops the abandoned reply's unfinished line and
-  says the reply starts again. Ctrl+C, and Esc in the interactive session, ends a wait at
+  identifies the discarded reply even if none of it reached scrollback.
+  Ctrl+C, and Esc in the interactive session, ends a wait at
   once with the usual interrupted outcome. When the attempts or the
   window run out, the turn fails with the last failure's class and the
   number of attempts. Evidence: in

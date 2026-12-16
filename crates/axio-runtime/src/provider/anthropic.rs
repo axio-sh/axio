@@ -175,7 +175,7 @@ impl Messages {
             .map_err(|_| Outcome::Failed(Failure::Key))?
             .body(body.clone());
 
-        let (bridge, mut response) = open(runtime, http, stream)?;
+        let (bridge, mut response) = open(runtime, http, stream, false)?;
         let mut decoder = Decoder::new();
         loop {
             let chunk = bridge.chunk(&mut response, stream)?;

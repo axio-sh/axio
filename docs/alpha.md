@@ -52,7 +52,7 @@ later releases.
    to pass. Each platform runs full workspace checks before packaging.
    Linux also checks formatting, privacy and CI scripts.
    Optionally enable
-   `terminal_latency` for [first frame and idle echo](performance.md#terminal-latency-of-a-prebuilt-binary)
+   `terminal_latency` for [first frame, idle echo and streaming echo](performance.md#terminal-latency-of-a-prebuilt-binary)
    on Linux and macOS. The results go to the job log. Missing a timing
    target is advisory. Failure to complete the measurement fails the job.
 2. The pinned Rust toolchain builds the locked ship profile for each

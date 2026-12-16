@@ -6,6 +6,43 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
+Changes in [#115](https://github.com/umbral-au/axio/pull/115).
+
+### Breaking
+
+- Rename any custom endpoint called `chatgpt` and update its model
+  references. Axio reserves this name for ChatGPT plan access.
+
+### Added
+
+- [Sign in with ChatGPT](README.md#sign-in-with-chatgpt) and choose a
+  `chatgpt:` model to use your plan. Manage accounts with `axio auth`.
+  Axio recognises streamed replies with generic headers and reports
+  the HTTP status and format if it cannot read a stream. Progress updates,
+  annotations and extra metadata can arrive after the answer text. Axio
+  checks each item and waits for confirmation even when the final event
+  omits a second copy of the reply. Axio rejects tool calls that name
+  a different tool group or change groups mid-reply. If validation
+  fails, the error names the check.
+- On macOS, the first ChatGPT sign-in uses private files by default.
+  Programs running as you can read both files. Choose Keychain with
+  `axio auth storage chatgpt keychain`. Existing accounts keep their
+  storage setting until you change it. API key storage is unchanged.
+- Save or remove user defaults for the model, reasoning level and step
+  limit with `axio config set --user` and `axio config unset --user`.
+- Check queued prompts with `/queue`, bring them back with `/queue edit`
+  or stop the turn and recover them with `/stop`.
+
+### Fixed
+
+- On macOS, Axio reuses one successful ChatGPT Keychain unlock while
+  it runs. Browsing models no longer requests stored API key values.
+- Opening `@` refreshes files changed outside Axio, including renames.
+- A retry notice identifies the incomplete reply even when no text from
+  it reached scrollback.
+- Polling a background command as it exits no longer loses its last
+  output.
+
 ## 0.1.0-alpha.1 (16 December 2026)
 
 This is the first candidate in a new version series. It does not

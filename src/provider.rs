@@ -1,7 +1,8 @@
 //! The provider for a turn: the development script when one is named,
 //! otherwise the provider of the configured model. A model id with the
 //! prefix `anthropic:` runs on Anthropic Messages, and one with the prefix
-//! `openai:` on OpenAI Responses. An id `NAME:MODEL` whose `NAME` is an
+//! `openai:` on OpenAI Responses. The explicit `chatgpt:` route uses a
+//! signed-in plan. An id `NAME:MODEL` whose `NAME` is an
 //! endpoint in the user's settings runs on Chat Completions at that
 //! endpoint, and only for a model it lists. Any other `NAME:MODEL` is
 //! refused before a key is read or a request sent, and an id without a
@@ -69,6 +70,7 @@ const MODELS_VARIABLE: &str = "AXIO_DEV_MODELS";
 const ANTHROPIC: &str = "anthropic:";
 /// The model id prefix that selects OpenAI Responses, as no prefix does.
 const OPENAI: &str = "openai:";
+const CHATGPT: &str = "chatgpt:";
 const GO: &str = "opencode-go:";
 const GO_KEY: &str = "OPENCODE_GO_API_KEY";
 
@@ -88,8 +90,8 @@ pub(crate) enum Provider {
     Responses {
         provider: Responses,
         model: String,
-        /// The variable the key came from.
-        variable: &'static str,
+        /// The key source, absent for ChatGPT plan access.
+        variable: Option<&'static str>,
         /// The model's registry entry, if it has one.
         known: Option<Model>,
         applied: Applied,
@@ -189,6 +191,18 @@ fn pick(settings: &Settings) -> Result<Provider, SelectionError> {
     }
     match route(given, settings, &source)? {
         Route::OpenAi(id) => openai(id),
+        Route::ChatGpt(id) => {
+            let session = crate::saved::chatgpt()?
+                .session(id)
+                .map_err(str::to_owned)?;
+            Ok(Provider::Responses {
+                provider: Responses::chatgpt(session),
+                model: id.to_owned(),
+                variable: None,
+                known: None,
+                applied: UNSET,
+            })
+        }
         Route::Anthropic(id) => anthropic(id),
         Route::Go(id) => go(id),
         Route::Endpoint { name, id } => {
@@ -255,7 +269,7 @@ fn openai(id: &str) -> Result<Provider, SelectionError> {
         known: lookup(PROVIDER_OPENAI, &model)?,
         provider,
         model,
-        variable,
+        variable: Some(variable),
         applied: UNSET,
     })
 }
@@ -341,6 +355,7 @@ pub(crate) fn key_variable(provider: &str) -> Option<&'static str> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Route<'a> {
     OpenAi(&'a str),
+    ChatGpt(&'a str),
     Anthropic(&'a str),
     Go(&'a str),
     /// One of the user's endpoints, by name, which may have been ignored
@@ -356,6 +371,7 @@ impl Route<'_> {
     pub(crate) fn provider(&self) -> &str {
         match self {
             Route::OpenAi(_) => PROVIDER_OPENAI,
+            Route::ChatGpt(_) => "chatgpt",
             Route::Anthropic(_) => PROVIDER_ANTHROPIC,
             Route::Go(_) => PROVIDER_GO,
             Route::Endpoint { name, .. } => name,
@@ -364,7 +380,7 @@ impl Route<'_> {
 
     pub(crate) fn id(&self) -> &str {
         match self {
-            Route::OpenAi(id) | Route::Anthropic(id) | Route::Go(id) => id,
+            Route::OpenAi(id) | Route::ChatGpt(id) | Route::Anthropic(id) | Route::Go(id) => id,
             Route::Endpoint { id, .. } => id,
         }
     }
@@ -410,6 +426,12 @@ pub(crate) fn route_with<'a>(
     }
     match given.split_once(':') {
         None => Ok(Route::OpenAi(given)),
+        Some(("chatgpt", id)) => {
+            if has_endpoint("chatgpt") {
+                return Err("A custom endpoint named chatgpt conflicts with ChatGPT sign-in. Rename it before choosing a chatgpt: model.".into());
+            }
+            Ok(Route::ChatGpt(id))
+        }
         Some((name, id)) if has_endpoint(name) => Ok(Route::Endpoint { name, id }),
         Some((name, _)) => Err(unknown(name, given, source)),
     }
@@ -490,7 +512,7 @@ fn official_key(
 /// A development endpoint and a custom endpoint never use a stored key.
 pub(crate) fn has_saved_key(provider: &str) -> bool {
     key_variable(provider).is_some_and(|variable| variable != DEV_KEY_VARIABLE && !is_set(variable))
-        && crate::saved::get(provider).is_ok_and(|key| key.is_some())
+        && crate::saved::contains(provider)
 }
 
 /// The Chat Completions provider for model `id` at the user's endpoint
@@ -631,6 +653,7 @@ impl Provider {
     pub(crate) fn name(&self) -> &str {
         match self {
             Provider::Script { .. } => "script",
+            Provider::Responses { provider, .. } if provider.uses_plan() => "chatgpt",
             Provider::Responses { .. } => PROVIDER_OPENAI,
             Provider::Messages { .. } => PROVIDER_ANTHROPIC,
             Provider::Chat { endpoint, .. } => endpoint,
@@ -778,7 +801,9 @@ impl Provider {
     /// the server decides.
     fn output_limit(&self) -> Option<u32> {
         match self {
-            Provider::Responses { provider, .. } => Some(provider.output_limit()),
+            Provider::Responses { provider, .. } => {
+                (!provider.uses_plan()).then(|| provider.output_limit())
+            }
             Provider::Messages { provider, .. } => Some(provider.output_limit()),
             Provider::Chat { provider, .. } => provider.output_limit(),
             Provider::Script { .. } => None,
@@ -842,6 +867,8 @@ impl Provider {
     fn named(&self, id: &str) -> bool {
         let (provider, id) = if let Some(id) = id.strip_prefix(ANTHROPIC) {
             (PROVIDER_ANTHROPIC, id)
+        } else if let Some(id) = id.strip_prefix(CHATGPT) {
+            ("chatgpt", id)
         } else if let Some(id) = id.strip_prefix(OPENAI) {
             (PROVIDER_OPENAI, id)
         } else {
@@ -895,7 +922,13 @@ impl Provider {
             }
             Provider::Responses {
                 provider, variable, ..
-            } => (provider.failure()).map(|f| explain(f, Some(variable), provider.attempts())),
+            } => provider.failure().map(|failure| {
+                if provider.uses_plan() {
+                    explain_plan(failure, provider.attempts())
+                } else {
+                    explain(failure, *variable, provider.attempts())
+                }
+            }),
             Provider::Messages {
                 provider, variable, ..
             } => (provider.failure()).map(|f| explain(f, Some(variable), provider.attempts())),
@@ -903,6 +936,27 @@ impl Provider {
                 provider, variable, ..
             } => (provider.failure()).map(|f| explain(f, variable.as_deref(), provider.attempts())),
         }
+    }
+}
+
+fn explain_plan(failure: Failure, attempts: u32) -> String {
+    match failure {
+        Failure::PlanResponse { .. } => {
+            format!("{failure}. Try another ChatGPT model with /model or try again later.")
+        }
+        Failure::ChatGpt(message) => crate::launcher::hint(message).into_owned(),
+        Failure::Status { status: 401, .. } => {
+            crate::launcher::hint("ChatGPT authentication failed. Run axio auth login chatgpt.")
+                .into_owned()
+        }
+        Failure::Status { status: 403, .. } => {
+            "ChatGPT plan access is unavailable for this account, workspace or policy.".into()
+        }
+        Failure::Status { status: 429, .. }
+        | Failure::Busy {
+            class: Class::RateLimit,
+        } => "Review your ChatGPT plan and app limits at https://chatgpt.com/settings/usage".into(),
+        _ => explain(failure, None, attempts),
     }
 }
 
@@ -964,6 +1018,22 @@ mod tests {
     use axio_runtime::models::Catalogue;
 
     use super::with_go;
+
+    #[test]
+    fn a_non_stream_plan_reply_says_what_came_back_and_keeps_sign_in() {
+        let message = super::explain_plan(
+            super::Failure::PlanResponse {
+                status: 200,
+                kind: "JSON",
+            },
+            1,
+        );
+        assert!(message.contains("HTTP 200") && message.contains("JSON"));
+        assert!(
+            message.contains("/model") && !message.contains("auth login"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn the_picker_offers_the_checked_go_models_once() {

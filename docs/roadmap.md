@@ -13,10 +13,10 @@ commit.
 
 | Work | Implemented | Still open |
 | --- | --- | --- |
-| [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, strict automation | External file changes and attachment compaction |
-| [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and streaming latency coverage |
-| [47](#47--from-first-launch-to-a-second-day) | Guided setup, offline key sources, settings inspection, active-branch history | Settings writes, repository history and task controls |
-| [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Measure streaming input and process wakeups, investigate slow starts |
+| [45](#45--preserve-intent) | Workspace confirmation, model changes on replay, draft recovery, file refresh on open, strict automation | Changes while the file picker stays open and attachment compaction |
+| [46](#46--one-terminal-experience) | Picker focus, readable transcripts, usage details, numbered undo reviews | Broader terminal replay and hosted streaming measurements |
+| [47](#47--from-first-launch-to-a-second-day) | Guided setup, user defaults, active-branch history, prompt recovery and stop controls | Project settings writes, repository history and steering |
+| [48](#48--measure-the-experience) | Idle redraw reduction, hosted launch and echo timings, startup breakdown | Collect streaming results, measure process wakeups, investigate slow starts |
 | [49–50](#4950--distribution-and-extension) | Unsigned archives and synthetic side-by-side recovery | Clean installations, upgrades, rollback, signing and extended workflows |
 
 The stages below describe the longer plan. Their proposed features
@@ -408,6 +408,11 @@ The first Stage 08 pull requests followed
 [decisions 18 and 19](decisions.md#18--live-check-budget). File mentions have since landed. Later work includes skills,
 prompt templates, images, the context view and Gemini.
 
+[ChatGPT plan sign-in](capabilities/providers.md#prv-052--sign-in-with-an-openai-subscription)
+has offline coverage for registration, refresh, edits and sign-out.
+Browser and native credential-store checks and a separately authorized
+live run remain open.
+
 | # | Pull request | Outcome | After |
 | ---: | --- | --- | --- |
 | 21 | `feat(provider): stream from Chat Completions endpoints`, merged as [#46](https://github.com/axio-sh/axio/pull/46) | Hosted endpoints over HTTPS. Local servers that the user configures explicitly, over plain HTTP only on a verified loopback connection. No cloud credential ever reaches a local server, and endpoints come from user settings only | — |
@@ -462,10 +467,12 @@ remains open. It never establishes readiness for public distribution.
 
 The [first changes](https://github.com/axio-sh/axio/pull/81) cover
 workspace confirmation, provider names, paste and file completion,
-command preparation, branch confirmation and resume hints. The picker now refreshes after workspace changes made through tools.
+command preparation, branch confirmation and resume hints. The file
+picker refreshes after tool changes and whenever it opens.
 Headless runs distinguish the model turn from the process result.
 Use `--strict` to fail on any unsuccessful tool attempt or incomplete
-cleanup. External change detection and attachment compaction remain open.
+cleanup. Tracking external changes while the picker remains open and
+compacting older attachment bodies remain open.
 
 - Bind resume to the recorded workspace (SES-015). Check before repair,
   settlement or execution. Exercise two projects with identical file
@@ -493,8 +500,8 @@ cleanup. External change detection and attachment compaction remain open.
 
 The [first terminal changes](https://github.com/axio-sh/axio/pull/82)
 cover menu layout, model focus, cursor restoration, prose width and
-session commands. The complete replay matrix and streaming input latency
-measurements remain open.
+session commands. The complete replay matrix and hosted streaming input
+latency results remain open.
 
 Keep normal scrollback, copyable code and readable diffs. Maintain the
 composer and workspace indicator through menus when space permits.
@@ -513,8 +520,10 @@ refusal with a real terminal fixture as well as rendering snapshots.
 ### 47 · From first launch to a second day
 
 The first slice covers dismissible setup, draft recovery, effective
-settings and recall on the active branch. Workspace-wide history,
-settings writes, metadata verification and task controls remain open.
+settings and recall on the active branch. The CLI can save or remove
+user defaults for model, reasoning and turn length. `/queue edit` and
+`/stop` recover queued prompts. Workspace-wide history, project settings
+writes, metadata verification and mid-turn steering remain open.
 
 Guide a new user through provider selection, hidden key entry, model,
 session or saved default, review of a first task and later continuation.
@@ -537,9 +546,11 @@ plain output and the machine interface predictable.
 
 ### 48 · Measure the experience
 
-The manual rehearsal can measure first frame and idle echo on Linux
-and macOS. Static editors skip unchanged layout and menu searches.
-Terminal layout now lives separately from event handling. The [hosted rehearsal](performance.md#ledger)
+The manual rehearsal can measure first frame and key echo both idle
+and streaming on Linux and macOS. Collect streaming results on the
+next hosted rehearsal. Static editors skip unchanged layout and menu
+searches. Terminal layout now lives separately from event handling. The
+[hosted rehearsal](performance.md#ledger)
 met the idle echo target on both Unix hosts. Repeat the macOS first
 frame measurement with the phase breakdown to investigate its high p95.
 Process-wide idle wakeups still need verification.

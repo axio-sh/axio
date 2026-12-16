@@ -97,8 +97,9 @@ file. A colon separates the provider from its model id. Axio refuses
 an unknown provider. For an OpenAI id such as `ft:example`, write
 `openai:ft:example`.
 
-| Provider | Model id | Key variable |
+| Provider | Model id | Authentication |
 | --- | --- | --- |
+| ChatGPT plan | `chatgpt:ID` | `axio auth login chatgpt` |
 | OpenAI Responses | `ID` or `openai:ID` | `OPENAI_API_KEY` |
 | Anthropic Messages | `anthropic:ID` | `ANTHROPIC_API_KEY` |
 | OpenCode Go | `opencode-go:deepseek-v4.1-flash` or `opencode-go:ID` | `OPENCODE_GO_API_KEY` |
@@ -111,12 +112,72 @@ shows sources and `axio auth remove PROVIDER` removes the local copy.
 A configured environment key takes precedence. Saving a key makes no
 request. Check setup offline with `axio doctor`. Inspect effective settings
 with `axio config` or trace a single value with `axio config get model --json`.
-Use `/config` inside a session to include its overrides.
+Use `/config` inside a session to include its overrides. To save a
+default for future sessions, use `axio config set --user reasoning high`.
+Remove that default with `axio config unset --user reasoning`.
 
 Keys are scoped to the data directory. Axio uses macOS Keychain,
 Windows Credential Manager or a private plaintext file on Linux.
 Commands running as your user can read that file. A system store error
 never switches to file storage. Custom endpoints use their own variables.
+
+### Sign in with ChatGPT
+
+In a build from this branch, run these commands in a terminal on the
+machine with your browser. The published first alpha predates sign-in.
+
+On macOS, your first ChatGPT sign-in uses private files by default.
+Programs running as you can read both the key and the account file.
+To use Keychain instead, run `axio auth storage chatgpt keychain`
+before signing in. Existing ChatGPT accounts keep their storage setting.
+
+```sh
+axio auth login chatgpt
+axio models --provider chatgpt
+```
+
+Continue with ChatGPT in your browser and approve plan access for Axio.
+Return to your terminal to confirm which account is active. Keep the
+callback URL private. Ctrl+C cancels the sign-in.
+
+Choose a listed `chatgpt:ID` with `/model` or pass the full name to
+`axio --model`. Login leaves your default alone.
+To make a listed model your default, use
+`axio config set --user model chatgpt:ID` with its actual ID.
+
+Only the `chatgpt:` prefix uses your ChatGPT plan or credits.
+`openai:ID` and bare IDs still use the API key. Axio never switches
+between the two on failure. [Manage usage](https://chatgpt.com/settings/usage)
+to check plan or app limits. The provider sets output limits for plan
+requests. Axio reports tokens without estimating an API charge.
+If you already have a custom endpoint named `chatgpt`, rename it and
+update its model references before using either route.
+
+`axio auth list` shows numbered accounts and which one is active.
+Use `axio auth login chatgpt --new` for another account or workspace.
+Use `axio auth login chatgpt NUMBER` to authorize a saved account
+again and refresh its model list. Select the model again in open
+sessions after switching accounts. `axio auth logout chatgpt` signs
+out the active account. Append a number to sign out a different one.
+Axio tries to revoke access and removes the local tokens. If revocation
+cannot be confirmed, disconnect Axio in ChatGPT settings.
+
+Axio encrypts account records in the data folder and checks for account
+changes and sign-out on each request. On Linux, the key is in a private
+file. On Windows, it is in Credential Manager.
+
+On macOS, `axio auth storage chatgpt` shows the current setting without
+unlocking the account. If it shows `keychain` and you want to avoid
+prompts on later launches, run `axio auth storage chatgpt file` and type
+`file` to confirm. Keychain may ask for access during the switch. To
+switch back, run `axio auth storage chatgpt keychain` and type `keychain`.
+All ChatGPT accounts in this data folder switch together. Your sign-in
+and API keys stay intact.
+
+**Keep the credentials directory private.** On Linux and in macOS file
+mode, anyone with a copy of both files can recover the tokens.
+
+### Custom endpoints
 
 An endpoint is a server that speaks the Chat Completions API, such as a
 gateway or a model server on your machine. Define it in
@@ -173,8 +234,15 @@ running command, Ctrl+C stops the turn, Ctrl+O opens the details of a
 finished call, including its bounded result, and Ctrl+D or Ctrl+C
 twice exits. Type `/` for local commands. `/status` shows the workspace,
 model and resume command. `/usage` shows the latest breakdown and
-session totals. `/exit` closes an idle session. Type `@` to pick a file
-in this folder. Sending `@path` or
+session totals. `/exit` closes an idle session.
+
+While Axio works, Enter queues a follow-up. `/queue` counts waiting
+prompts. `/queue edit` returns all of them to your draft in order.
+`/stop` cancels the turn and brings queued work back to the editor.
+
+Type `@` to pick a file in this folder. Reopening the picker refreshes
+the list in the background, including changes made in other editors.
+Sending `@path` or
 `@path:10-40` attaches that file, or those lines, as a read.
 Quote paths with spaces, as in `@"my notes/plan.md":10-40`.
 Press Ctrl+G while idle to choose a provider without losing a draft.
@@ -307,6 +375,13 @@ session's environment and redacts credentials. Neither command opens a
 connection.
 
 ## Settings and project trust
+
+`axio config set --user NAME VALUE` and `axio config unset --user NAME`
+change just `model`, `reasoning` or `turn.max_steps` in your user file.
+They keep other settings and print the value that applies here, so you
+can see if a project or environment override still wins. Add `--json`
+for the same output as `config get NAME --json`. These commands work
+offline and leave project files and trust decisions alone.
 
 Settings are JSON files. `user-settings.json` sits in `~/.config/axio`
 (`%APPDATA%\axio` on Windows), beside a personal `AGENTS.md`. If you

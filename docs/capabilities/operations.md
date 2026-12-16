@@ -430,9 +430,14 @@ CFG-016. See [diagnostics](../target-architecture.md#diagnostics) and the
   3. Results report median and p95 per platform.
 - **Verification.** Hosted benchmark; pseudo-terminal script.
 - **Stage.** 05 · **Status.** Partially implemented. The opt-in
-  pseudo-terminal rehearsal reports idle key echo and first frame on
-  Linux and macOS. See the [hosted results](../performance.md#ledger).
-  Streaming, Windows, cancellation and wakeup measurements remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
+  pseudo-terminal rehearsal measures first frame and key echo when idle
+  and while a scripted reply streams on Linux and macOS. See the
+  [hosted first-frame and idle results](../performance.md#ledger) and
+  `scripts/test_terminal_latency.py`, including
+  `test_streaming_echo_requires_new_output_between_probes_and_a_clean_stop`
+  and `test_redrawing_the_same_chunk_cannot_pass_as_streaming`. Hosted
+  streaming results, Windows, cancellation latency and wakeup measurements
+  remain open. · **Docs.** [Launch and first run](../interaction.md#launch-and-first-run)
 
 ## OPS-019 · Performance harness
 

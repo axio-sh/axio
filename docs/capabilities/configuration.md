@@ -272,7 +272,7 @@ live is part of the open data-location decision under
   4. The command meets the local command launch budget and opens no
      connection.
 - **Verification.** Unit test; hosted benchmark
-- **Stage.** 07 · **Status.** Partially implemented: reading only.
+- **Stage.** 07 · **Status.** Partially implemented.
   `axio config [--json]` lists every supported setting that applies in
   the folder with its layer and file, the order of the layers, the
   settings files found and whether the project's files apply, and
@@ -283,8 +283,16 @@ live is part of the open data-location decision under
   Endpoints and approval rules, like compaction thresholds, are shown as
   counts with their layers, never their URLs, key variables or patterns.
   An unknown name is refused with the closest setting and is not echoed.
-  Setting and unsetting values (acceptance 2) and the launch benchmark
-  (acceptance 4) remain. Evidence: `tests/cli/config.rs`
+  `config set --user NAME VALUE` and `config unset --user NAME` cover
+  `model`, `reasoning` and `turn.max_steps`. They print the effective
+  value after the edit, including overrides. Editing other keys, writing
+  project or local files and measuring launch time remain open. See
+  `explicit_user_writes_keep_other_settings_and_report_the_effective_value`,
+  `invalid_user_writes_never_echo_input_or_overwrite_a_damaged_section`,
+  `step_writes_respect_an_existing_dotted_key_and_other_turn_settings`,
+  `a_user_model_must_be_listed_by_a_configured_endpoint` and
+  `a_write_explains_which_scope_changed_even_when_another_value_applies`
+  in `tests/cli/config.rs`. Read tests include
   `config_lists_each_setting_with_its_origin_and_the_project_trust`,
   `config_json_and_get_report_the_same_settings`,
   `config_and_get_report_every_supported_setting_in_its_shape` and
@@ -311,16 +319,17 @@ live is part of the open data-location decision under
   4. A file that does not parse is left untouched and reported.
 - **Verification.** Unit test
 - **Stage.** 07 · **Status.** Partially implemented. The trust
-  record and saved default model have write protection. The model
-  picker locks the settings file update and replaces the file by
-  rename. It preserves other keys and refuses unreadable files or
-  changes that would exceed the settings size limit. See
+  record and user defaults have write protection. The model picker
+  and `config` use the same lock and replace the file by rename. Both
+  preserve other keys and refuse unreadable files or changes that would
+  exceed the settings size limit. See
   `saving_the_model_keeps_every_other_setting_and_writes_privately`,
   `saving_the_model_refuses_a_file_it_cannot_keep_whole` and
   `saving_the_model_cannot_make_the_settings_too_large_to_read` in
-  `crates/axio-runtime/src/settings/tests.rs`. Concurrent changes to
-  different settings, crash tests for model saves and credential
-  writes remain open.
+  `crates/axio-runtime/src/settings/tests.rs`. Three CLI processes
+  editing different user defaults retain all three values
+  (`tests/cli/config.rs`, `concurrent_user_edits_preserve_all_keys_and_leave_no_temporary_files`).
+  Crash tests for settings saves and credential writes remain open.
 
   For trust records, eight writers, each with its own
   lock handle, record different folders at once and every decision

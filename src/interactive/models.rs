@@ -69,8 +69,11 @@ pub(crate) fn rows(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for endpoint in endpoints {
-        let key_set = endpoint.key_variable.as_deref().is_none_or(set);
-        let note = if endpoint.local && key_set {
+        let conflict = endpoint.name == "chatgpt";
+        let key_set = !conflict && endpoint.key_variable.as_deref().is_none_or(set);
+        let note = if conflict {
+            Some("rename the custom endpoint named chatgpt".to_owned())
+        } else if endpoint.local && key_set {
             Some("local".to_owned())
         } else {
             endpoint
@@ -155,6 +158,37 @@ pub(crate) fn rows(
     rows
 }
 
+/// Only a verified, active account supplies plan models. A failed lookup
+/// must leave API key models available and must never open a browser.
+pub(crate) fn add_plan(rows: &mut Vec<Row>) {
+    if rows.iter().any(|row| row.provider == "chatgpt") {
+        return;
+    }
+    let Ok(choices) =
+        crate::saved::chatgpt().and_then(|store| store.models().map_err(str::to_owned))
+    else {
+        return;
+    };
+    rows.extend(choices.into_iter().map(plan_row));
+}
+
+fn plan_row((id, label): (String, String)) -> Row {
+    Row {
+        spec: format!("chatgpt:{id}"),
+        provider: "chatgpt".into(),
+        id,
+        aliases: Vec::new(),
+        window: None,
+        prices: None,
+        levels: None,
+        key: None,
+        key_set: true,
+        saved_key: false,
+        details: format!("{label} · Using ChatGPT plan"),
+        note: None,
+    }
+}
+
 /// What a row whose key `variable` is missing says: a built-in
 /// provider's official key can also be saved with `axio auth`.
 pub(crate) fn needs(variable: &str, provider: &str) -> String {
@@ -188,10 +222,14 @@ pub(crate) fn with_active(rows: &mut Vec<Row>, spec: &str) {
         prices: None,
         levels: None,
         key: sibling.and_then(|row| row.key.clone()),
-        key_set: sibling.is_none_or(|row| row.key_set),
+        key_set: provider != "chatgpt" && sibling.is_none_or(|row| row.key_set),
         saved_key: sibling.is_some_and(|row| row.saved_key),
         details: UNLISTED.to_owned(),
-        note: sibling.and_then(|row| row.note.clone()),
+        note: if provider == "chatgpt" {
+            Some(crate::launcher::hint("check axio auth login chatgpt").into_owned())
+        } else {
+            sibling.and_then(|row| row.note.clone())
+        },
     };
     rows.push(row);
 }
@@ -270,18 +308,24 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
         return crate::provider::route_with(text, "/model", |name| endpoints.contains(&name))
             .map(|route| route.spec());
     }
+    // Signing in must not change the billing route of a short model name.
     let named: Vec<&Row> = rows
         .iter()
+        .filter(|row| row.provider != "chatgpt")
         .filter(|row| row.id == text || row.aliases.iter().any(|alias| alias == text))
         .collect();
     if let [row] = named[..] {
         return Ok(row.spec.clone());
     }
     let found: Vec<&Row> = if named.is_empty() {
-        filter(rows, text)
+        let (plan, other): (Vec<_>, Vec<_>) = filter(rows, text)
             .into_iter()
             .map(|index| &rows[index])
-            .collect()
+            .partition(|row| row.provider == "chatgpt");
+        if !plan.is_empty() && (other.is_empty() || plan.iter().any(|row| row.id == text)) {
+            return Err("To use your ChatGPT plan, choose a listed chatgpt:ID with /model.".into());
+        }
+        other
     } else {
         named
     };
@@ -305,6 +349,17 @@ pub(super) fn resolve(rows: &[Row], text: &str, endpoints: &[&str]) -> Result<St
             ))
         }
     }
+}
+
+pub(super) fn registry_notice(named: &str) -> Option<String> {
+    // Plan models come from the account and have no API price.
+    if named.starts_with("chatgpt:") {
+        return None;
+    }
+    Some(format!(
+        "The model registry does not know {named}, so its context window and \
+         prices are unknown."
+    ))
 }
 
 /// A token count as the picker shows it, such as `400K` or `1M`.
@@ -337,11 +392,18 @@ enum Section {
     Local,
     NoKey,
     Missing,
+    Unavailable,
 }
 
 impl Section {
     fn of(row: &Row) -> Self {
-        if !row.key_set {
+        if row.provider == "chatgpt" {
+            if row.key_set {
+                Self::Authenticated
+            } else {
+                Self::Unavailable
+            }
+        } else if !row.key_set {
             Self::Missing
         } else if row.note.as_deref() == Some("local") {
             Self::Local
@@ -357,6 +419,7 @@ impl Section {
             Self::Local => "Local",
             Self::NoKey => "No key required",
             Self::Missing => "Needs a key",
+            Self::Unavailable => "Unavailable",
         }
     }
 }
@@ -597,6 +660,9 @@ impl Picker {
                     return Action::Stay;
                 };
                 if !row.key_set {
+                    if row.provider == "chatgpt" {
+                        return Action::Stay;
+                    }
                     if BUILT_IN.contains(&row.provider.as_str())
                         && row.key.as_deref() != Some(crate::provider::DEV_KEY_VARIABLE)
                     {
@@ -884,6 +950,8 @@ impl Picker {
                 } else {
                     note.to_owned()
                 }
+            } else if !self.models && row.provider == "chatgpt" {
+                "Using ChatGPT plan".to_owned()
             } else if !self.models && g.section == Section::Authenticated {
                 let source = if row.saved_key {
                     "Saved key"
@@ -942,6 +1010,7 @@ fn friendly(name: &str) -> &str {
     match name {
         "opencode-go" => "OpenCode Go",
         "openai" => "OpenAI",
+        "chatgpt" => "ChatGPT",
         "anthropic" => "Anthropic",
         _ => name,
     }

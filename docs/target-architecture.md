@@ -167,8 +167,9 @@ any time.
 - **First wire formats.** OpenAI Responses (the existing codec),
   Anthropic Messages, Chat Completions-compatible endpoints (which covers
   local servers and most gateways) and Gemini.
-- **Credentials.** Environment variables, an OS keychain with a private
-  file fallback, and command helpers. The store takes a lock for every
+- **Credentials.** Environment variables, native credential stores,
+  private files and command helpers. [Storage defaults](capabilities/providers.md#prv-044--secure-credential-storage)
+  depend on the platform and credential. The store takes a lock for every
   read-modify-write, so concurrent sessions never lose a refreshed token.
   Subscription sign-in is added only where the provider's terms permit
   third-party clients, and Axio always identifies itself as Axio.
