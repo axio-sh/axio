@@ -2148,6 +2148,7 @@ fn steering_follows_the_running_tool_and_survives_into_the_next_turn() {
         Reply::stream(&stream(1, &[call])),
         Reply::stream(ANSWER),
         Reply::stream(TEXT),
+        Reply::stream(ANSWER),
     ]);
     let mut session = Session::responses(&workspace, &server, &["--model", "window-model"]);
     session.type_until(b"Watch\r", "Run sh watch.sh");
@@ -2163,7 +2164,17 @@ fn steering_follows_the_running_tool_and_survives_into_the_next_turn() {
     session.idle();
     session.send(b"\x04");
     assert!(session.exit().success());
-    let requests = bodies(&server, 3);
+    let mut resumed = Session::responses(
+        &workspace,
+        &server,
+        &["--model", "window-model", "--continue"],
+    );
+    resumed.type_until(b"Continue please\r", "notes.txt now says two.");
+    resumed.idle();
+    resumed.send(b"\x04");
+    assert!(resumed.exit().success());
+    let requests = bodies(&server, 4);
+    assert_eq!(requests[3]["input"][3]["content"], "Correct course");
     assert_eq!(
         shape(&requests[1]),
         [
@@ -2196,6 +2207,8 @@ fn steering_follows_the_running_tool_and_survives_into_the_next_turn() {
             "call watch",
             "watch done",
             "steer",
+            "message",
+            "prompt",
             "message",
             "prompt",
             "message"

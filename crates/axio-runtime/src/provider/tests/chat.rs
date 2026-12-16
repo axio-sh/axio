@@ -202,6 +202,9 @@ fn sends_the_instructions_and_the_conversation_before_the_prompt() {
             status: Status::Done,
             output: "1\talpha".into(),
         }),
+        Entry::Item(Item::Steer {
+            text: "Give the value.".into(),
+        }),
         Entry::Item(Item::Message {
             text: "It says alpha.".into(),
         }),
@@ -240,6 +243,7 @@ fn sends_the_instructions_and_the_conversation_before_the_prompt() {
                 {"id": "call_a", "type": "function",
                  "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}}]},
             {"role": "tool", "tool_call_id": "call_a", "content": "1\talpha"},
+            {"role": "user", "content": "Give the value."},
             {"role": "assistant", "content": "It says alpha."},
             {"role": "user", "content": "## Goal\nRead files."},
             {"role": "user", "content": "Say hello."},

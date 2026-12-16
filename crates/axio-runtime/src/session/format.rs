@@ -675,7 +675,7 @@ fn decode(line: &[u8], expected: u64) -> Result<Decoded, &'static str> {
 fn decode_item(body: Value) -> Option<Body> {
     let known = matches!(
         body.get("type").and_then(Value::as_str),
-        Some("message" | "reasoning" | "tool_call" | "tool_result")
+        Some("steer" | "message" | "reasoning" | "tool_call" | "tool_result")
     );
     let unknown = Body::Unknown {
         kind: "item".into(),

@@ -235,6 +235,9 @@ fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
             status: Status::Interrupted,
             output: "may have partly run".into(),
         }),
+        Entry::Item(Item::Steer {
+            text: "Check the path.".into(),
+        }),
         Entry::Prompt("Try again.".into()),
         Entry::Item(Item::Message {
             text: "It says one.".into(),
@@ -266,6 +269,7 @@ fn a_later_turn_sends_the_earlier_turns_before_its_prompt() {
             {"role":"user", "content":[
                 {"type":"tool_result", "tool_use_id":"toolu_read",
                  "content":"may have partly run", "is_error":true},
+                {"type":"text", "text":"Check the path."},
                 {"type":"text", "text":"Try again."}]},
             {"role":"assistant", "content":[{"type":"text", "text":"It says one."}]},
             {"role":"user", "content":[{"type":"text", "text":"Say hello."}]},

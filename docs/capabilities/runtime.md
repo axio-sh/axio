@@ -30,7 +30,7 @@ I/O thread carries it out. See the
 | RUN-019 | Image budget per request |  | 08 | Planned |
 | RUN-020 | Output limit fitted to remaining context |  | 08 | Planned |
 | RUN-021 | Images and text-only models |  | 08 | Planned |
-| RUN-022 | Steer the agent mid-turn | ✓ | 05 | Planned |
+| RUN-022 | Steer the agent mid-turn | ✓ | 05 | Partially implemented |
 | RUN-023 | Follow-up queue | ✓ | 05 | Partially implemented |
 | RUN-024 | Take back and clear queued messages |  | 05 | Partially implemented |
 | RUN-025 | Undelivered messages survive a crash |  | 06 | Planned |
