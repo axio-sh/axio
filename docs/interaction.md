@@ -363,10 +363,19 @@ Applied diffs over 20 lines fold after one hunk. Ctrl+O expands folds.
 
 **Current layout.** A blank row separates prompts, activity and
 answers. Waiting for a reply, receiving it and compacting show elapsed
-time. The editor shows the model and fits context, spend, folder, turn
-count and a details hint as space permits. A picker or review takes
+time. The status row shows `default` or `custom rules` for approvals
+and `no sandbox`. In a review at 40 columns or wider, `1 needs you`
+appears beside this policy when there is room. A picker or review takes
 focus. During the 300 ms review guard, early typing goes to the draft
 and Backspace can remove it.
+
+Use `/status fields` between turns to preview the footer. Space
+toggles the selected field. Enter applies the selection for the session,
+Esc discards it and `/settings` saves it with your other preferences.
+Optional fields fit in order of context, session cost, model, folder,
+turn count and details shortcut. Status off hides these optional fields.
+The approval label reflects configured and session rules. See
+`/permissions` for their details.
 
 **Status line target.** One row shows the permission mode, what needs you,
 context use, session cost and model, such as

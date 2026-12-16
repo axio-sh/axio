@@ -131,8 +131,8 @@ pub(super) const COMMANDS: [Spec; 28] = [
     Spec {
         name: Name::Status,
         word: "/status",
-        args: "",
-        summary: "Show workspace, model and session recovery",
+        args: "[FIELDS]",
+        summary: "Show session or choose footer fields",
         busy: None,
     },
     Spec {

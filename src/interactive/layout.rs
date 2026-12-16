@@ -80,7 +80,9 @@ impl Session {
             above.push(Vec::new());
         }
         let layout = size.footer(above.len(), status);
-        let status = layout.show_status.then(|| self.status_row(cols));
+        let status = layout
+            .show_status
+            .then(|| self.status_row(cols, super::status::Fields::for_design(self.design)));
         let editor_rows = layout.editor_rows;
         let view = self.control.editor_mut().composer(
             cols,
@@ -240,6 +242,11 @@ impl Session {
         let mut focus_cursor = None;
         if let Some(change) = self.pending_change {
             above.push(vec![(format!("{change} · wait to send"), DIM)]);
+        } else if let Some(Picker::StatusFields(editor)) = &self.picker {
+            above.extend(editor.rows(space.saturating_sub(1)));
+            if space >= 2 {
+                above.push(self.status_row(cols, editor.fields));
+            }
         } else if let Some(Picker::Themes(themes)) = &self.picker {
             above.extend(themes.rows(space));
         } else if let Some(Picker::Appearance(preview)) = &self.picker {
@@ -405,6 +412,12 @@ impl Session {
     fn review_rows(&self, above: &mut Rows, pending: &Pending, half: usize, cols: usize) {
         let guarded = self.control.guarded() && !self.control.editor().is_empty();
         let fixed = 3 + usize::from(guarded) + 1;
+        if half >= above.len() + fixed + 2 && cols >= 40 {
+            above.push(vec![(
+                format!("{} · no sandbox · 1 needs you", self.policy_label()),
+                DIM,
+            )]);
+        }
         let room = half.saturating_sub(above.len() + fixed);
         above.push(vec![
             ("Review  ".into(), Style::PLAIN.fg(Colour::Cyan).bold()),
@@ -498,7 +511,7 @@ impl Session {
     fn menu_rows(&self, above: &mut Rows, half: usize, cols: usize) -> bool {
         // Reserve the editor and its workspace line before sizing the list.
         let frame = self.approval.is_none() && self.picker.is_none();
-        let status = self.design.status != "off" && frame && half >= above.len() + 4 && cols >= 24;
+        let status = frame && half >= above.len() + 4 && cols >= 25;
         let divider = self.design.frame == "bare"
             && self.design.spacing != "compact"
             && status

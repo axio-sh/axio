@@ -1017,6 +1017,55 @@ fn custom_theme_rejects_low_contrast_and_cancel_keeps_the_current_theme() {
 }
 
 #[test]
+fn status_fields_preview_cancel_and_save_without_hiding_approval_state() {
+    let workspace = Workspace::new();
+    let script = super::edit_script(&workspace);
+    let mut session = Session::start(&workspace, Some(&script));
+    session.type_until(b"/status fields\r", "Status fields");
+    session.type_until(b" ", "[ ] Model");
+    session.send(b"\x1b");
+    session.until("status restored", |s| {
+        !s.contains("Status fields") && s.contains("Offline script")
+    });
+    assert!(!workspace.data().join("appearance.json").exists());
+    session.type_until(b"/status fields\r \r", "Status fields applied");
+    session.type_until(b"/settings\r", "Settings · default");
+    session.type_until(b"\r", "Settings saved to default");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    let mut session = Session::start(&workspace, Some(&script));
+    session.shows("New session");
+    assert!(!session.visible().contains("Offline script"));
+    session.resize(40, 24);
+    session.shows("default · no sandbox");
+    session.type_until(b"Edit\r", "1 needs you");
+    session.shows("y yes · n no");
+    assert!(session.visible().contains("default · no sandbox"));
+    session.type_until(b"n", "Done.");
+    session.idle();
+    session.until("request cleared", |s| !s.contains("1 needs you"));
+    session.send(b"\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
+fn minimal_status_keeps_configured_rules_and_sandbox_at_forty_columns() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "data/user-settings.json",
+        r#"{"permissions":{"deny":["shell:rm *"]}}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&fixture("answer.json")));
+    session.resize(40, 20);
+    session.type_until(b"/layout minimal\r", "Layout set to minimal");
+    session.shows("custom rules · no sandbox");
+    session.type_until(b"/status\r", "Approvals: custom rules · no sandbox");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert!(logs(&workspace).is_empty());
+}
+
+#[test]
 fn settings_save_to_the_active_profile_and_mute_approvals_after_restart() {
     let workspace = Workspace::new();
     let script = super::edit_script(&workspace);

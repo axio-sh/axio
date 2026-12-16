@@ -280,6 +280,7 @@ enum Picker {
     Workspace(workspace::Workspace),
     Appearance(appearance::Preview),
     Themes(themes::Themes),
+    StatusFields(status::Editor),
     Palette(palette::Palette),
     /// `/branch`: the picked row, newest prompt first.
     Branch(usize),
@@ -429,6 +430,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         session_id,
         elsewhere,
         start,
+        configured_rules: !settings.rules().is_empty(),
         settings,
         reasoning: None,
         trust: undecided.then(|| Box::new(loaded)),
@@ -817,6 +819,7 @@ struct Session {
     /// whether to continue it here.
     elsewhere: Option<Box<Waiting>>,
     start: Start,
+    configured_rules: bool,
     /// The settings that apply, to set up a session chosen with `/resume`.
     settings: Settings,
     /// The reasoning level of the worker's provider, once it has started.
@@ -1599,6 +1602,7 @@ impl Session {
     /// Sets the session up again with a trusted folder's settings. The
     /// worker has not started, since the question took every key.
     fn apply(&mut self, settings: &Settings) {
+        self.configured_rules = !settings.rules().is_empty();
         self.settings = settings.clone();
         let backend = std::mem::replace(&mut self.backend, Backend::None);
         self.backend = match backend {
@@ -1802,7 +1806,21 @@ impl Session {
                     .append(id, &format!("\nProject trust: {}", self.start.trust_label));
                 self.transcript.finish(id, Outcome::Done);
             }
-            Name::Status => self.show_status(),
+            Name::Status => match rest {
+                "" => self.show_status(),
+                "fields" if self.control.work() == Work::Idle => {
+                    self.picker = Some(Picker::StatusFields(status::Editor::new(
+                        status::Fields::for_design(self.design),
+                    )));
+                    self.control.open_picker();
+                }
+                "fields" => self.refuse(
+                    text,
+                    Notice::Info,
+                    "Wait for the turn to end before editing status fields.",
+                ),
+                _ => self.refuse(text, Notice::Failure, "Use /status or /status fields."),
+            },
             Name::Usage => self.show_usage(),
             Name::Stop if self.turn.is_some() => self.stop_turn(),
             Name::Stop => {
@@ -2732,6 +2750,21 @@ impl Session {
                     self.picker = None;
                 } else {
                     view.key(key.code, usize::from(self.inline.size().rows));
+                }
+                return;
+            }
+            Some(Picker::StatusFields(editor)) => {
+                if key.code == KeyCode::Enter {
+                    self.design.fields = Some(editor.fields);
+                    self.design.status = "custom";
+                    self.control.close();
+                    self.picker = None;
+                    self.transcript.notice(
+                        Notice::Info,
+                        "Status fields applied. Use /settings to save them.",
+                    );
+                } else {
+                    editor.key(key.code);
                 }
                 return;
             }
