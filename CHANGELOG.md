@@ -6,6 +6,12 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
+## 0.1.0-alpha.1 (16 December 2026)
+
+This is the first candidate in a new version series. It does not
+replace existing installations. Names marked as working names, such as
+`AXIO_DIR`, may change before the first public release.
+
 ### Breaking
 
 - Axio refuses an unknown provider in `NAME:ID`. For an OpenAI id
@@ -14,6 +20,18 @@ adds its entry under Unreleased.
 - `axio ask --session ID` exits 2 for a session from another folder.
   Run it in the original folder or confirm the change interactively
   with `axio --session ID` ([#81](https://github.com/axio-sh/axio/pull/81)).
+
+- This is a new codebase. It never reads, writes or migrates the data
+  of earlier Axio releases in `~/.axio` or `AXIO_HOME`
+  ([decision 8](docs/decisions.md#8--data-location-and-earlier-data)).
+- `AXIO_OPENAI_ENDPOINT` and `AXIO_ANTHROPIC_ENDPOINT` are now the
+  development-only `AXIO_DEV_OPENAI_ENDPOINT` and
+  `AXIO_DEV_ANTHROPIC_ENDPOINT`. With either set, the key comes only
+  from `AXIO_DEV_KEY`, never from `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY`, so a cloud key goes only to its official
+  endpoint. Define a compatible server as an endpoint in
+  `user-settings.json` instead
+  ([decision 19](docs/decisions.md#19--local-model-servers), [#46](https://github.com/axio-sh/axio/pull/46)).
 
 ### Added
 
@@ -83,134 +101,6 @@ adds its entry under Unreleased.
 - Use `/status` to check the workspace, model and resume command,
   `/usage` to inspect turn and session totals and `/exit` to leave
   an idle session ([#82](https://github.com/axio-sh/axio/pull/82)).
-
-### Changed
-
-- A turn may send up to 200 requests instead of 50, so a broad change
-  across many files no longer stops partway. `turn.max_steps` in
-  `user-settings.json` changes the limit for `axio ask` and the
-  interactive session, and `axio ask --max-steps N` changes it for one
-  run, each from 1 to 1,000. The stop message names the limit that
-  applied, and the `--json` result reports it as `max_steps`
-  ([#109](https://github.com/umbral-au/axio/pull/109)).
-
-- A long turn carries on after automatic compaction instead of starting
-  over. On a large window it keeps up to a quarter of the threshold
-  verbatim, so one step of large reads is no longer all summarised. The
-  summary request carries the model's newest reasoning whole, including
-  reasoning the model may not see again, and asks for the
-  files read with the code facts found, the planned edits and the next
-  step ([#105](https://github.com/umbral-au/axio/pull/105)).
-
-- `just live --task past-fixes` now gives each fix the command tests
-  its pull request changed, so no test in the project still expects
-  the behaviour the report calls a bug. Axio may also create files
-  with `write_file`, so a fix can add a Rust source file, as two of the
-  original fixes did. Only Rust source outside the tests may still
-  change ([#104](https://github.com/umbral-au/axio/pull/104)).
-
-- Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
-  Existing clones can update their remote with
-  `git remote set-url origin https://github.com/umbral-au/axio.git`
-  ([#96](https://github.com/umbral-au/axio/pull/96)).
-
-- The optional terminal rehearsal breaks down the p95 launch into
-  process creation, time to terminal setup and time to the first editable
-  frame. It excludes test environment preparation
-  ([#91](https://github.com/axio-sh/axio/pull/91)).
-
-- The provider picker shows where a key comes from. It saves a default
-  with Ctrl+S only when a model has focus. The picker, `axio providers`
-  and `axio doctor` clarify that local checks cannot confirm account
-  access ([#90](https://github.com/axio-sh/axio/pull/90)).
-
-- Linux and Windows checks are required for code changes. macOS remains
-  visible on pull requests and required in release rehearsal. Size,
-  allocations and resume timing run nightly and on demand
-  ([#89](https://github.com/axio-sh/axio/pull/89)).
-
-- Choosing undo from a partial slash command opens the list. Typing
-  `/undo` in full still restores the latest set when every file matches.
-  Shell changes stay in the list after undoing file edits from the
-  same turn, including after resume
-  ([#87](https://github.com/axio-sh/axio/pull/87)).
-
-- The private alpha rehearsal checks session recovery after renaming
-  and reinstalling the executable. Each job records the executable
-  and archive sizes and SHA-256 digests
-  ([#85](https://github.com/axio-sh/axio/pull/85)).
-
-- The file picker refreshes after edits, commands and undo. Idle terminal
-  sessions skip unchanged layouts and check for resize once a second.
-  Ctrl+R keeps the selected prompt when a turn finishes
-  ([#84](https://github.com/axio-sh/axio/pull/84)).
-
-- The model picker shows where typing goes and which pane has focus.
-  Command and file menus keep the workspace visible when space allows.
-  Starting at home or the filesystem root explains the scope of reads
-  ([#82](https://github.com/axio-sh/axio/pull/82)).
-- Replies wrap prose at up to 100 columns and keep code lines intact.
-  Interactive turn summaries omit unknown prices and window sizes.
-  `/usage` gives the full breakdown. Headless output is unchanged
-  ([#82](https://github.com/axio-sh/axio/pull/82)).
-
-### Fixed
-
-- A reply that breaks off part-way, because it ended early, the
-  connection failed or stalled, or the stream reported an overload or
-  server error, is discarded and its step sent again, at most twice,
-  instead of ending the turn. The session, the next request and
-  compaction never see the partial reply. The terminal marks its text
-  as discarded, and `axio ask` with stdout redirected writes only the
-  reply that completed. With `--json`, `step.retrying` has `broken`
-  and the `discarded` item ids, and `ended_early` is a new reason. A
-  silent body now waits 120 s rather than 30 s, since Anthropic models
-  send nothing while they think
-  ([#110](https://github.com/umbral-au/axio/pull/110)).
-
-- OpenCode Go models keep their reasoning across the steps of a task.
-  Requests that offer tools send each earlier reply's reasoning back as
-  `reasoning_content`, as the DeepSeek and Kimi models require, including
-  in a continued session. Without it, `deepseek-v4.1-flash` planned each
-  step again from the start. Endpoints you define are never sent the
-  field ([#106](https://github.com/umbral-au/axio/pull/106)).
-
-- Setup, help and recovery commands use the launcher you started, such as
-  `axio-alpha`, so you can keep two installations side by side. Switching
-  models or resuming with a different model tells the new model about
-  the change on the next prompt without editing your draft
-  ([#86](https://github.com/axio-sh/axio/pull/86)).
-
-- File completion keeps large pastes intact. Quote paths with spaces
-  and Unicode as in `@"my notes/café.md":2-3`
-  ([#81](https://github.com/axio-sh/axio/pull/81)).
-- Esc during command preparation prevents launch. A failed branch
-  leaves the current history intact, and activity details stay in
-  their session. Resume hints keep recognised launcher names and
-  shell-safe temporary model ids
-  ([#81](https://github.com/axio-sh/axio/pull/81)).
-
-## 0.1.0-alpha.1 (unreleased candidate)
-
-This is the first candidate in a new version series. It does not
-replace existing installations. Names marked as working names, such as
-`AXIO_DIR`, may change before the first public release.
-
-### Breaking
-
-- This is a new codebase. It never reads, writes or migrates the data
-  of earlier Axio releases in `~/.axio` or `AXIO_HOME`
-  ([decision 8](docs/decisions.md#8--data-location-and-earlier-data)).
-- `AXIO_OPENAI_ENDPOINT` and `AXIO_ANTHROPIC_ENDPOINT` are now the
-  development-only `AXIO_DEV_OPENAI_ENDPOINT` and
-  `AXIO_DEV_ANTHROPIC_ENDPOINT`. With either set, the key comes only
-  from `AXIO_DEV_KEY`, never from `OPENAI_API_KEY` or
-  `ANTHROPIC_API_KEY`, so a cloud key goes only to its official
-  endpoint. Define a compatible server as an endpoint in
-  `user-settings.json` instead
-  ([decision 19](docs/decisions.md#19--local-model-servers), [#46](https://github.com/axio-sh/axio/pull/46)).
-
-### Added
 
 - Browse providers and models side by side with `/provider` and `/model`.
   Add a missing built-in key without leaving the session. In the shell,
@@ -499,6 +389,76 @@ replace existing installations. Names marked as working names, such as
   at most 20 rows, and says that Ctrl+O shows the whole diff
   ([#76](https://github.com/axio-sh/axio/pull/76)).
 
+### Changed
+
+- A turn may send up to 200 requests instead of 50, so a broad change
+  across many files no longer stops partway. `turn.max_steps` in
+  `user-settings.json` changes the limit for `axio ask` and the
+  interactive session, and `axio ask --max-steps N` changes it for one
+  run, each from 1 to 1,000. The stop message names the limit that
+  applied, and the `--json` result reports it as `max_steps`
+  ([#109](https://github.com/umbral-au/axio/pull/109)).
+
+- A long turn carries on after automatic compaction instead of starting
+  over. On a large window it keeps up to a quarter of the threshold
+  verbatim, so one step of large reads is no longer all summarised. The
+  summary request carries the model's newest reasoning whole, including
+  reasoning the model may not see again, and asks for the
+  files read with the code facts found, the planned edits and the next
+  step ([#105](https://github.com/umbral-au/axio/pull/105)).
+
+- `just live --task past-fixes` now gives each fix the command tests
+  its pull request changed, so no test in the project still expects
+  the behaviour the report calls a bug. Axio may also create files
+  with `write_file`, so a fix can add a Rust source file, as two of the
+  original fixes did. Only Rust source outside the tests may still
+  change ([#104](https://github.com/umbral-au/axio/pull/104)).
+
+- Axio now lives at [umbral-au/axio](https://github.com/umbral-au/axio).
+  Existing clones can update their remote with
+  `git remote set-url origin https://github.com/umbral-au/axio.git`
+  ([#96](https://github.com/umbral-au/axio/pull/96)).
+
+- The optional terminal rehearsal breaks down the p95 launch into
+  process creation, time to terminal setup and time to the first editable
+  frame. It excludes test environment preparation
+  ([#91](https://github.com/axio-sh/axio/pull/91)).
+
+- The provider picker shows where a key comes from. It saves a default
+  with Ctrl+S only when a model has focus. The picker, `axio providers`
+  and `axio doctor` clarify that local checks cannot confirm account
+  access ([#90](https://github.com/axio-sh/axio/pull/90)).
+
+- Linux and Windows checks are required for code changes. macOS remains
+  visible on pull requests and required in release rehearsal. Size,
+  allocations and resume timing run nightly and on demand
+  ([#89](https://github.com/axio-sh/axio/pull/89)).
+
+- Choosing undo from a partial slash command opens the list. Typing
+  `/undo` in full still restores the latest set when every file matches.
+  Shell changes stay in the list after undoing file edits from the
+  same turn, including after resume
+  ([#87](https://github.com/axio-sh/axio/pull/87)).
+
+- The private alpha rehearsal checks session recovery after renaming
+  and reinstalling the executable. Each job records the executable
+  and archive sizes and SHA-256 digests
+  ([#85](https://github.com/axio-sh/axio/pull/85)).
+
+- The file picker refreshes after edits, commands and undo. Idle terminal
+  sessions skip unchanged layouts and check for resize once a second.
+  Ctrl+R keeps the selected prompt when a turn finishes
+  ([#84](https://github.com/axio-sh/axio/pull/84)).
+
+- The model picker shows where typing goes and which pane has focus.
+  Command and file menus keep the workspace visible when space allows.
+  Starting at home or the filesystem root explains the scope of reads
+  ([#82](https://github.com/axio-sh/axio/pull/82)).
+- Replies wrap prose at up to 100 columns and keep code lines intact.
+  Interactive turn summaries omit unknown prices and window sizes.
+  `/usage` gives the full breakdown. Headless output is unchanged
+  ([#82](https://github.com/axio-sh/axio/pull/82)).
+
 ### Removed
 
 - The temporary `axio demo` command, which counted the bytes and words
@@ -506,6 +466,40 @@ replace existing installations. Names marked as working names, such as
   with the same limits and refusals ([#41](https://github.com/axio-sh/axio/pull/41)).
 
 ### Fixed
+
+- A reply that breaks off part-way, because it ended early, the
+  connection failed or stalled, or the stream reported an overload or
+  server error, is discarded and its step sent again, at most twice,
+  instead of ending the turn. The session, the next request and
+  compaction never see the partial reply. The terminal marks its text
+  as discarded, and `axio ask` with stdout redirected writes only the
+  reply that completed. With `--json`, `step.retrying` has `broken`
+  and the `discarded` item ids, and `ended_early` is a new reason. A
+  silent body now waits 120 s rather than 30 s, since Anthropic models
+  send nothing while they think
+  ([#110](https://github.com/umbral-au/axio/pull/110)).
+
+- OpenCode Go models keep their reasoning across the steps of a task.
+  Requests that offer tools send each earlier reply's reasoning back as
+  `reasoning_content`, as the DeepSeek and Kimi models require, including
+  in a continued session. Without it, `deepseek-v4.1-flash` planned each
+  step again from the start. Endpoints you define are never sent the
+  field ([#106](https://github.com/umbral-au/axio/pull/106)).
+
+- Setup, help and recovery commands use the launcher you started, such as
+  `axio-alpha`, so you can keep two installations side by side. Switching
+  models or resuming with a different model tells the new model about
+  the change on the next prompt without editing your draft
+  ([#86](https://github.com/axio-sh/axio/pull/86)).
+
+- File completion keeps large pastes intact. Quote paths with spaces
+  and Unicode as in `@"my notes/café.md":2-3`
+  ([#81](https://github.com/axio-sh/axio/pull/81)).
+- Esc during command preparation prevents launch. A failed branch
+  leaves the current history intact, and activity details stay in
+  their session. Resume hints keep recognised launcher names and
+  shell-safe temporary model ids
+  ([#81](https://github.com/axio-sh/axio/pull/81)).
 
 - A trusted folder's decision now covers what its
   `.axio/project-settings.json` and `.axio/local-settings.json` would
