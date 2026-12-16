@@ -41,6 +41,7 @@ pub(super) struct Design {
     pub frame: &'static str,
     pub activity: &'static str,
     pub status: &'static str,
+    pub fields: Option<super::status::Fields>,
     pub spacing: &'static str,
     pub shortcut: &'static str,
     pub motion: &'static str,
@@ -103,6 +104,7 @@ impl Design {
         let [layout, theme, frame, activity, status, spacing, shortcut] = values;
         Some(Self {
             custom: None,
+            fields: None,
             layout,
             theme,
             frame,
@@ -132,6 +134,7 @@ impl Design {
     ) -> Self {
         Self {
             custom: None,
+            fields: None,
             layout,
             theme,
             frame,
@@ -169,6 +172,7 @@ impl Design {
             return None;
         }
         let mut custom = None;
+        let mut fields = None;
         let mut values = [""; 10];
         for (i, (key, options)) in FIELDS.iter().enumerate() {
             if matches!(*key, "Motion" | "Reasoning" | "Notifications") && !obj.contains_key(*key) {
@@ -180,11 +184,17 @@ impl Design {
                 values[i] = "custom";
                 continue;
             }
+            if *key == "Status" && obj.get(*key)?.is_array() {
+                fields = Some(super::status::Fields::decode(obj.get(*key)?)?);
+                values[i] = "custom";
+                continue;
+            }
             let input = obj.get(*key)?.as_str()?;
             values[i] = *options.iter().find(|&&s| s == input)?;
         }
         Some(Self {
             custom,
+            fields,
             ..Self::from_values(values)
         })
     }
@@ -199,6 +209,9 @@ impl Design {
         );
         if let Some(pair) = self.custom {
             snapshot["Theme"] = super::themes::encode(pair);
+        }
+        if let Some(fields) = self.fields {
+            snapshot["Status"] = fields.encode();
         }
         snapshot
     }
@@ -407,7 +420,8 @@ impl Preview {
             return;
         }
         let options = FIELDS[self.row].1;
-        let custom = self.row == 1 && self.initial.custom.is_some();
+        let custom = (self.row == 1 && self.initial.custom.is_some())
+            || (self.row == 4 && self.initial.fields.is_some());
         let count = options.len() + usize::from(custom);
         let delta = match code {
             KeyCode::Left => count - 1,
@@ -427,6 +441,9 @@ impl Preview {
             design.apply_layout(Design::preset(values[0]).unwrap());
         } else {
             *design = Design::from_values(values);
+            if design.status == "custom" {
+                design.fields = self.initial.fields;
+            }
             if design.theme == "custom" {
                 design.custom = self.initial.custom;
             }

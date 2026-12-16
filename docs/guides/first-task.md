@@ -165,6 +165,14 @@ replaces the named design in `appearance.json` in the user configuration
 directory and selects it at the next launch. Use `/layout studio` to
 recall it. If another session saved first, restart before saving.
 
+### Choose footer fields
+
+Open `/status fields` between turns. Move with Up and Down, toggle
+with Space and check the preview at the bottom. Enter applies the
+selection. Esc cancels. Open `/settings` and press Enter to save it.
+The approval policy and `no sandbox` stay visible when the footer fits,
+even with all optional fields off. Use `/permissions` to see the rules.
+
 ### Custom colours
 
 Try `/theme custom #ffddaa #112233` for warm text on a dark surface.

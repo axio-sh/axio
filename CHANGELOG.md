@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Choose footer fields with `/status fields` and see the approval policy during reviews. ([#194](https://github.com/umbral-au/axio/pull/194))
 - Preview custom colour pairs and import named themes from the user’s `themes.json`. ([#192](https://github.com/umbral-au/axio/pull/192))
 - Preview and save terminal preferences with `/settings`, including reasoning display and notifications. ([#190](https://github.com/umbral-au/axio/pull/190))
 - Ring the terminal bell for approvals and long turns unless focused. ([#188](https://github.com/umbral-au/axio/pull/188))

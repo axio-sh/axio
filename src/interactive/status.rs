@@ -5,6 +5,102 @@ use axio_term::{Style, width};
 use super::{DIM, Session};
 use crate::compaction::Context;
 
+const LABELS: [&str; 6] = [
+    "Model",
+    "Context",
+    "Cost",
+    "Folder",
+    "Turns",
+    "Details shortcut",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Fields([bool; LABELS.len()]);
+
+impl Fields {
+    pub fn decode(value: &serde_json::Value) -> Option<Self> {
+        let mut fields = Self([false; LABELS.len()]);
+        for name in value.as_array()? {
+            let index = LABELS.iter().position(|&key| Some(key) == name.as_str())?;
+            if std::mem::replace(&mut fields.0[index], true) {
+                return None;
+            }
+        }
+        Some(fields)
+    }
+
+    pub fn encode(self) -> serde_json::Value {
+        LABELS
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect()
+    }
+
+    pub fn for_design(design: super::appearance::Design) -> Self {
+        if let Some(fields) = design.fields {
+            return fields;
+        }
+        let mut shown = [design.status == "full"; LABELS.len()];
+        shown[0] = design.status != "off";
+        Self(shown)
+    }
+}
+
+pub(super) struct Editor {
+    pub fields: Fields,
+    selected: usize,
+}
+
+impl Editor {
+    pub fn new(fields: Fields) -> Self {
+        Self {
+            fields,
+            selected: 0,
+        }
+    }
+
+    pub fn key(&mut self, key: axio_term::KeyCode) {
+        use axio_term::KeyCode;
+        if let Some(row) = super::palette::navigate(self.selected, LABELS.len(), key) {
+            self.selected = row;
+            return;
+        }
+        let on = &mut self.fields.0[self.selected];
+        match key {
+            KeyCode::Char(' ') | KeyCode::Tab => *on = !*on,
+            KeyCode::Right => *on = true,
+            KeyCode::Left => *on = false,
+            _ => {}
+        }
+    }
+
+    pub fn rows(&self, space: usize) -> Vec<Vec<(String, Style)>> {
+        let mut rows = Vec::new();
+        if space >= 3 {
+            rows.push(vec![("Status fields".into(), super::BOLD)]);
+        }
+        let room = space.saturating_sub(2).max(1);
+        let start = self.selected.saturating_sub(room - 1);
+        for (i, label) in LABELS.iter().enumerate().skip(start).take(room) {
+            let (mark, style) = if i == self.selected {
+                ("▸", super::CHOSEN)
+            } else {
+                (" ", Style::PLAIN)
+            };
+            let check = if self.fields.0[i] { "x" } else { " " };
+            rows.push(vec![(format!("{mark} [{check}] {label}"), style)]);
+        }
+        if space >= 2 {
+            rows.push(vec![(
+                "Space toggle · Enter apply · Esc cancel".into(),
+                DIM,
+            )]);
+        }
+        rows
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Status {
     pub(super) context: Option<Context>,
@@ -55,6 +151,7 @@ impl Session {
         let mut lines = vec![
             format!("Workspace: {}", self.start.workspace.display()),
             format!("Model: {}", self.model_label()),
+            format!("Approvals: {} · no sandbox", self.policy_label()),
         ];
         if let Some(view) = self.view() {
             lines.push(view.status());
@@ -69,7 +166,7 @@ impl Session {
         } else if !matches!(self.backend, super::Backend::Broken(_)) {
             lines.push("New session · send a prompt to start recording".into());
         }
-        lines.push("/permissions shows the active rules · /usage shows totals".into());
+        lines.push("/permissions shows the active rules · /usage shows totals\n/status fields changes the footer".into());
         let id = self.transcript.output("Session");
         self.transcript.append(id, &lines.join("\n"));
         self.transcript.finish(id, axio_term::Outcome::Done);
@@ -92,7 +189,15 @@ impl Session {
         self.transcript.finish(id, axio_term::Outcome::Done);
     }
 
-    pub(super) fn status_row(&self, cols: usize) -> Vec<(String, Style)> {
+    pub(super) fn policy_label(&self) -> &'static str {
+        if self.configured_rules || !self.approved.is_empty() {
+            "custom rules"
+        } else {
+            "default"
+        }
+    }
+
+    pub(super) fn status_row(&self, cols: usize, fields: Fields) -> Vec<(String, Style)> {
         let model = self.model_label();
         let folder = if self.at_home() {
             Some("~".into())
@@ -113,26 +218,43 @@ impl Session {
             }
         };
         let plan = model.starts_with("chatgpt:");
-        let mut row = vec![(model, self.design.appearance().accent())];
-        if self.design.status == "model" && !plan {
-            return row;
-        }
-        let mut used = width(&row[0].0);
-        for field in [
-            plan.then(|| "Using ChatGPT plan".to_owned()),
-            self.status.context(),
-            self.status.cost.map(|cost| crate::usage::cost(Some(cost))),
-            folder,
-            Some(turn),
-            (!self.details.is_empty())
-                .then(|| format!("{} details", self.bindings.label(axio_term::Key::ctrl('o')))),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let [show_model, context, cost, workspace, turns, details] = fields.0;
+        let policy = format!("{} · no sandbox", self.policy_label());
+        let mut used = width(&policy);
+        let model =
+            if matches!(self.backend, super::Backend::None) && used + 3 + width(&model) > cols {
+                "/provider".to_owned()
+            } else {
+                model
+            };
+        let mut row = vec![(policy, DIM)];
+        let accent = self.design.appearance().accent();
+        for (field, style) in [
+            (plan.then(|| "Using ChatGPT plan".to_owned()), DIM),
+            (self.status.context().filter(|_| context), DIM),
+            (
+                self.status
+                    .cost
+                    .filter(|_| cost)
+                    .map(|cost| crate::usage::cost(Some(cost))),
+                DIM,
+            ),
+            (show_model.then_some(model), accent),
+            (folder.filter(|_| workspace), DIM),
+            (turns.then_some(turn), DIM),
+            (
+                (details && !self.details.is_empty())
+                    .then(|| format!("{} details", self.bindings.label(axio_term::Key::ctrl('o')))),
+                DIM,
+            ),
+        ] {
+            let Some(field) = field else {
+                continue;
+            };
             let len = width(&field) + 3;
             if !field.is_empty() && used + len <= cols {
-                row.push((format!(" · {field}"), DIM));
+                row.push((" · ".into(), DIM));
+                row.push((field, style));
                 used += len;
             }
         }
@@ -143,6 +265,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_field_combinations_round_trip_and_invalid_lists_fail_closed() {
+        for mask in 0..64 {
+            let fields = Fields(std::array::from_fn(|i| mask & (1 << i) != 0));
+            assert_eq!(Fields::decode(&fields.encode()), Some(fields));
+            let mut editor = Editor::new(fields);
+            editor.key(axio_term::KeyCode::End);
+            for space in 1..=10 {
+                let rows = editor.rows(space);
+                assert!(rows.len() <= space);
+                assert!(
+                    rows.iter()
+                        .any(|r| r[0].0.starts_with('▸') && r[0].0.contains("Details shortcut"))
+                );
+            }
+        }
+        for bad in [
+            serde_json::json!(["Model", "Model"]),
+            serde_json::json!(["Approvals"]),
+            serde_json::json!([7]),
+        ] {
+            assert!(Fields::decode(&bad).is_none());
+        }
+    }
 
     #[test]
     fn context_distinguishes_unknown_windows_and_estimates() {

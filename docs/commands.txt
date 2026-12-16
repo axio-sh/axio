@@ -8,7 +8,7 @@
 /branch             Go back to before an earlier prompt
 /undo [list|N]      Undo the latest changes, browse with list or review set N
 /permissions        List the approval rules that apply
-/status             Show workspace, model and session recovery
+/status [FIELDS]    Show session or choose footer fields
 /usage              Show the latest turn and session totals
 /exit               Close this session and return to the shell
 /config             Inspect settings and their sources

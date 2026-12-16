@@ -2154,6 +2154,17 @@ fn idle_exit_warning_clears_without_a_key() {
 }
 
 #[test]
+fn narrow_status_keeps_the_setup_command_next_to_the_policy() {
+    let workspace = Workspace::new();
+    let mut session = Session::launch_as("axio-dev", &workspace, None, &[], &[]);
+    session.resize(40, 24);
+    session.type_until(b"draft", "› draft");
+    session.shows("default · no sandbox · /provider");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+}
+
+#[test]
 fn unconfigured_status_gives_a_next_step_instead_of_naming_a_model() {
     let workspace = Workspace::new();
     let mut session = Session::launch_as("axio-dev", &workspace, None, &[], &[]);

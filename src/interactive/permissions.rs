@@ -39,6 +39,10 @@ impl Approved {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     /// The approved rules, oldest first.
     pub(super) fn rules(&self) -> Vec<Rule> {
         self.lock().clone()

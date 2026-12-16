@@ -1371,8 +1371,12 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   missing model from incomplete setup. See
   `unconfigured_status_gives_a_next_step_instead_of_naming_a_model` and
   `setup_recovers_a_missing_builtin_key_locally`. Reviews
-  and pickers take focus. Permission mode, sandbox status, pending count
-  and field preferences remain open. See `src/interactive/status.rs` and
+  and pickers take focus. `/status fields` previews six optional fields.
+  The policy shows default or custom rules, plus `no sandbox`. Reviews
+  show one pending request at 40 columns when height permits. Named
+  modes remain open. See `status_fields_preview_cancel_and_save_without_hiding_approval_state`,
+  `minimal_status_keeps_configured_rules_and_sandbox_at_forty_columns`,
+  `narrow_status_keeps_the_setup_command_next_to_the_policy`, `src/interactive/status.rs` and
   `tests/cli/interactive.rs` (`first_frame_shows_active_model_and_folder_without_a_request`,
   `focused_reviews_and_pickers_replace_the_empty_composer`,
   `daily_menus_keep_the_workspace_and_prompt_in_view`,
@@ -1410,7 +1414,8 @@ numbers below refer to its [acceptance scenarios](../interaction.md#acceptance-s
   2. Producing it opens no connection.
 - **Verification.** PTY script.
 - **Stage.** 13 · **Status.** Partially implemented. `/status` reports the
-  workspace, model, reasoning and resume command when available.
+  workspace, model, approval policy, sandbox availability, reasoning
+  and resume command when available.
   `/permissions` lists active rules separately. Permission modes and
   connected servers remain open. `/usage` reports the latest available
   breakdown, including remaining context or overage for known windows
