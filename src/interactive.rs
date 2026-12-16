@@ -950,12 +950,7 @@ impl Session {
             Command::Submit(text) => self.submit(text),
             Command::Steer(text) | Command::Queue(text) => self.busy(text),
             Command::StopTool => self.running.stop(),
-            Command::StopTurn => {
-                if let Some(turn) = &self.turn {
-                    turn.request();
-                }
-                self.running.stop();
-            }
+            Command::StopTurn => self.stop_turn(),
             Command::Decline => {
                 // Esc leaves the trust question for next time.
                 let later = matches!(
@@ -1393,6 +1388,13 @@ impl Session {
         self.transcript.notice(notice, why);
     }
 
+    fn stop_turn(&self) {
+        if let Some(turn) = &self.turn {
+            turn.request();
+        }
+        self.running.stop();
+    }
+
     /// Runs a command with what followed it, `rest`, from the draft `text`.
     fn dispatch(&mut self, spec: &'static Spec, rest: &str, text: &str) {
         if spec.args.is_empty() && !rest.is_empty() {
@@ -1442,6 +1444,26 @@ impl Session {
             }
             Name::Status => self.show_status(),
             Name::Usage => self.show_usage(),
+            Name::Stop if self.turn.is_some() => self.stop_turn(),
+            Name::Stop => {
+                self.transcript.notice(Notice::Info, "No turn is running.");
+            }
+            Name::Queue => match rest {
+                "" | "edit" if self.queued.is_empty() => {
+                    self.transcript
+                        .notice(Notice::Info, "No prompts are queued.");
+                }
+                "" => {
+                    let count = self.queued.len();
+                    let noun = if count == 1 { "prompt" } else { "prompts" };
+                    self.transcript.notice(
+                        Notice::Info,
+                        &format!("{count} queued {noun}. Use /queue edit to bring them back to the editor."),
+                    );
+                }
+                "edit" => self.restore_drafts(None),
+                _ => self.refuse(text, Notice::Failure, "Use /queue or /queue edit."),
+            },
             Name::Exit => self.closing = true,
         }
     }

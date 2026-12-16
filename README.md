@@ -175,6 +175,10 @@ twice exits. Type `/` for local commands. `/status` shows the workspace,
 model and resume command. `/usage` shows the latest breakdown and
 session totals. `/exit` closes an idle session.
 
+While Axio works, Enter queues a follow-up. `/queue` counts waiting
+prompts. `/queue edit` returns all of them to your draft in order.
+`/stop` cancels the turn and brings queued work back to the editor.
+
 Type `@` to pick a file in this folder. Reopening the picker refreshes
 the list in the background, including changes made in other editors.
 Sending `@path` or

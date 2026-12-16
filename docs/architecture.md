@@ -2501,8 +2501,10 @@ report](../src/config.rs) uses the loaded settings in both hosts.
 `/config` includes session overrides at the flag layer. A draft sent
 while Axio works, with Enter or Alt+Enter, waits in the live region as
 `queued` and is sent as the next prompt when the turn ends, because a
-turn cannot take steering yet. If the turn stops, the queued drafts
-return to the editor instead.
+turn cannot take steering yet. `/queue` reports the number waiting.
+`/queue edit` restores them in order without ending the turn. `/stop`
+uses the same cancellation path as Ctrl+C. Stopping the turn also
+returns queued drafts to the editor.
 
 **Compaction.** `/compact`, with an optional note on what to keep,
 compacts the conversation between turns, as

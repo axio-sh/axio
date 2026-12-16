@@ -154,8 +154,9 @@ word with another `/`, such as `/usr/bin/env`, is an ordinary prompt.
 While a draft is `/` and the start of a name, a menu lists the matching
 commands: ↑ and ↓ choose, Tab completes, Enter runs and Esc hides it.
 The [command reference](commands.txt) matches `/help`. During a turn,
-`/help`, `/status`, `/usage`, `/config` and `/permissions` run immediately. Other
-commands, including `/exit`, wait in the editor for you to submit again.
+`/help`, `/status`, `/usage`, `/config`, `/permissions`, `/queue` and
+`/stop` run immediately. Other commands, including `/exit`, wait in
+the editor for you to submit again.
 The command and file menus keep the divider, prompt and workspace row
 when space permits. At home the workspace reads `~`. Starting there or
 at the filesystem root explains the scope of file reads.
@@ -279,14 +280,16 @@ remain undoable. Edits are atomic, so a stopped edit is whole or absent.
 Queued messages return to the editor in order. The session records the
 stop, so resuming never reruns the step. Headless runs exit with 130.
 
-**Steering and follow-ups.** While Axio works, Enter sends the draft as
-steering, delivered after the running tool call or model response and
-before the next request. It never interrupts a tool; Esc does.
-Alt+Enter, or `/queue`, holds the draft as a follow-up that starts a new
-turn when this one ends. Both wait in the live region as `steer next` or
-`queued`.
-Up on an empty draft takes the latest queued message back into the
-editor. A delivered message appears in the transcript and stays sent.
+**Follow-ups today.** While Axio works, Enter and Alt+Enter queue
+prompts. After a successful turn, Axio sends them together as one new
+prompt. `/queue` shows the count. Up on an empty draft takes back the
+latest prompt. `/queue edit` moves all waiting prompts to the editor in
+order without stopping the turn. `/stop` or Ctrl+C stops the turn and
+returns queued work to the draft. During an approval, use Ctrl+C.
+
+**Planned steering.** A steer would reach the current turn after a
+running tool or model response and before the next request. Follow-ups
+would still wait for the next turn.
 
 ## Review and permission
 

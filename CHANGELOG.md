@@ -6,6 +6,11 @@ adds its entry under Unreleased.
 
 ## Unreleased
 
+### Added
+
+- Check queued prompts with `/queue`, bring them back with `/queue edit`
+  or stop the turn and recover them with `/stop`.
+
 ### Fixed
 
 - Opening `@` refreshes files changed outside Axio, including renames.

@@ -656,3 +656,46 @@ fn setup_search_arrows_follow_the_visible_rows() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn queued_prompts_can_be_recalled_together_and_a_turn_stopped_locally() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies": [[{"text":"Working."},{"pause_ms":20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"/stop\r", "No turn is running.");
+    session.type_until(b"Wait\r", "Working.");
+    session.type_until(b"First\rSecond\r/queue\r", "2 queued prompts");
+    session.type_until(b"/queue edit\r", "› First");
+    let shown = session.contents();
+    assert!(
+        shown.contains("Second") && !shown.contains("queued  Second"),
+        "{shown}"
+    );
+    session.type_until(b"\x03", "Stopped.");
+    session.shows("› First");
+    session.type_until(b"\x03", "Ask Axio");
+    session.type_until(b"/queue\r", "No prompts are queued.");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
+}
+
+#[test]
+fn stop_restores_queued_work_instead_of_submitting_it() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "slow.json",
+        r#"{"replies": [[{"text":"Working."},{"pause_ms":20000}]]}"#,
+    );
+    let mut session = Session::start(&workspace, Some(&workspace.0.join("slow.json")));
+    session.type_until(b"Wait\r", "Working.");
+    session.type_until(b"Later\r/stop\r", "Stopped.");
+    session.shows("› Later");
+    session.type_until(b"\x03", "Ask Axio");
+    session.send(b"\x04");
+    assert!(session.exit().success());
+    assert_eq!(prompts(&workspace, &logs(&workspace)[0]), ["Wait"]);
+}
