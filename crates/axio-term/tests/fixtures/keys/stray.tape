@@ -1,5 +1,4 @@
-# Reports and replies the host never asked for, mixed with typing. Only
-# the typed keys come out; nothing else becomes a key press.
+# Reports and replies mixed with typing. Only typed keys become key presses.
 input "a\e[<0;10;5Mb\e[<0;10;5mc"
   a
   b
@@ -13,6 +12,8 @@ input "\eP>|xterm(388)\e\\f\e_Gi=1;OK\e\\g\e^pm\e\\h\eXsos\e\\i"
   h
   i
 input "\e[I\e[Oj\e[2;5R\e[?1;2c\e[?2026;2$y"
+  focus true
+  focus false
   j
   attributes
   mode 2026 2

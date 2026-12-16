@@ -189,6 +189,7 @@ impl Model {
     /// cursor shown and no keyboard flags: as before launch.
     fn assert_restored(&self) {
         assert_ne!(self.mode(25), Some(false), "cursor shown");
+        assert_eq!(self.mode(1004), Some(false), "focus reports");
         assert_eq!(self.mode(2004), Some(false), "bracketed paste");
         assert_ne!(self.mode(2026), Some(true), "synchronized output");
         assert_ne!(self.mode(7), Some(false), "autowrap");
@@ -669,6 +670,7 @@ fn ctrl_z_suspends_with_the_terminal_restored_and_fg_resumes_the_draft() {
     session.until("the redraw", |session| {
         session.model.mode(2004) == Some(true) && session.contents().contains("› draft")
     });
+    assert_eq!(session.model.mode(1004), Some(true));
     assert_eq!(session.model.flags(), 1, "keyboard flags pushed again");
     session.type_until(b"!\r", "Sent 1 lines, 6 bytes: draft!");
     session.send(b"\x04");

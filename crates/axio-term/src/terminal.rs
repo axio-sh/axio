@@ -1,7 +1,7 @@
 //! Raw mode, the modes the editor needs, and putting everything back.
 //!
 //! [`Terminal::enter`] saves the terminal's settings, switches standard
-//! input to raw mode, turns on bracketed paste and asks whether the
+//! input to raw mode, enables focus reports and bracketed paste and asks whether the
 //! terminal supports the kitty keyboard protocol. It enables the protocol
 //! only once the terminal confirms it ([`Terminal::reply`]). One restore
 //! sequence, prepared before raw mode, is written in a single write when
@@ -41,26 +41,27 @@ mod sys;
 mod tests;
 
 /// Written on entry: reset synchronized output, autowrap, the cursor and
-/// styles that a killed run may have left, turn on bracketed paste, then
+/// styles that a killed run may have left, enable focus reports and bracketed paste, then
 /// ask for the
 /// kitty keyboard flags, fenced by a primary device attributes request
 /// that every terminal answers.
-pub(crate) const ENTER: &[u8] = b"\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?2004h\x1b[?u\x1b[c";
+pub(crate) const ENTER: &[u8] =
+    b"\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?1004h\x1b[?2004h\x1b[?u\x1b[c";
 /// Pushes kitty keyboard flags that disambiguate escape codes, so Esc,
 /// Shift+Enter and Alt keys each have their own sequence.
 pub(crate) const PUSH_KEYBOARD: &[u8] = b"\x1b[>1u";
 /// Clears flags a killed run left pushed, then pushes Axio's.
 pub(crate) const RESET_KEYBOARD: &[u8] = b"\x1b[=0;1u\x1b[>1u";
 /// Written on exit. CAN first ends any sequence a signal interrupted.
-pub(crate) const RESTORE: &[u8] = b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2004l";
+pub(crate) const RESTORE: &[u8] = b"\x18\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l";
 /// Written on exit after the keyboard flags were pushed.
 pub(crate) const RESTORE_KEYBOARD: &[u8] =
-    b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?2004l";
+    b"\x18\x1b[<u\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l";
 /// Written when resuming after a suspend.
 #[cfg(unix)]
-pub(crate) const RESUME: &[u8] = b"\x1b[?2004h";
+pub(crate) const RESUME: &[u8] = b"\x1b[?1004h\x1b[?2004h";
 #[cfg(unix)]
-pub(crate) const RESUME_KEYBOARD: &[u8] = b"\x1b[?2004h\x1b[>1u";
+pub(crate) const RESUME_KEYBOARD: &[u8] = b"\x1b[?1004h\x1b[?2004h\x1b[>1u";
 
 /// Restores the terminal before the panic message prints, whichever
 /// thread panics. Installed once and kept, since a later hook may wrap it.

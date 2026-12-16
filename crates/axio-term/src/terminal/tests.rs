@@ -78,7 +78,7 @@ fn the_restore_sequence_resets_every_mode_axio_sets() {
     assert_eq!(
         modes(&enter),
         Modes {
-            set: vec![7, 25, 2004],
+            set: vec![7, 25, 1004, 2004],
             keyboard: 1
         }
     );
@@ -109,7 +109,7 @@ fn the_restore_sequence_resets_every_mode_axio_sets() {
     }
     // The enter sequence clears what a killed run left.
     let killed = [&cut[..], ENTER].concat();
-    assert_eq!(modes(&killed).set, [7, 25, 2004]);
+    assert_eq!(modes(&killed).set, [7, 25, 1004, 2004]);
 }
 
 #[cfg(unix)]

@@ -161,6 +161,8 @@ pub enum Reply {
 /// What the terminal sent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Event {
+    /// True when the terminal reports gaining focus, false on loss.
+    Focus(bool),
     WheelUp,
     WheelDown,
     Key(Key),
@@ -477,6 +479,7 @@ impl Decoder {
             return;
         };
         let event = match (private, intermediates, last) {
+            (None, [], b'I' | b'O') if seq.is_empty() => Some(Event::Focus(last == b'I')),
             (Some(b'<'), [], b'M')
                 if seq.iter().filter(|&&b| b == b';').count() == 2 && !seq.contains(&b':') =>
             {

@@ -1865,7 +1865,8 @@ the terminal driver to turn a line feed into a new line.
 **Terminal modes.** `Terminal::enter` saves the terminal's settings and
 switches standard input to raw mode without flushing it, so keys typed
 during startup stay queued; output processing stays on. It turns on
-bracketed paste and asks for the kitty keyboard flags, followed by a
+focus reporting (mode 1004) and bracketed paste, then asks for the
+kitty keyboard flags, followed by a
 primary device attributes request that every terminal answers. Only a
 flags reply before the attributes reply enables the protocol, with the
 flag that disambiguates escape codes. The enter sequence first resets
@@ -1892,8 +1893,10 @@ no suspend.
 **Keys.** `Decoder` turns bytes into key, paste, resize and reply
 events. It is a byte state machine, so a sequence split across reads
 decodes as if it arrived whole. It reads the legacy encodings, the kitty
-keyboard protocol, xterm's modifyOtherKeys and bracketed paste. Key
-releases, lone modifier keys, mouse and focus reports, OSC, DCS, APC, PM
+keyboard protocol, xterm's modifyOtherKeys and bracketed paste. Bare
+`CSI I` and `CSI O` update focus for notifications without reaching the
+editor. Key releases, lone modifier keys, unsupported mouse reports,
+OSC, DCS, APC, PM
 and SOS strings, unknown sequences, sequences over 32 bytes and invalid
 UTF-8 are dropped, so stray input never becomes a key press. `CSI R` is
 not read as F3, since it is also a cursor position report. A control

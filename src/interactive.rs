@@ -444,6 +444,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         running_model: None,
         status: status::Status::default(),
         usage_details: None,
+        bell: Bell::default(),
         turn_started: Instant::now(),
     };
     let result = session.run();
@@ -735,6 +736,23 @@ fn resumed(transcript: &mut Transcript, id: &str, branch: &Branch, root: &Path) 
     }
 }
 
+#[derive(Default)]
+struct Bell {
+    focused: bool,
+    pending: bool,
+}
+
+impl Bell {
+    fn finished(&mut self, elapsed: Duration) {
+        self.pending |= elapsed > Duration::from_secs(10);
+    }
+
+    // Consume even a suppressed bell so losing focus later cannot replay it.
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending) && !self.focused
+    }
+}
+
 struct Session {
     monitor: axio_runtime::background::Monitor,
     tasks: axio_runtime::tasks::Plan,
@@ -828,6 +846,7 @@ struct Session {
     running_model: Option<String>,
     status: status::Status,
     usage_details: Option<String>,
+    bell: Bell,
     turn_started: Instant,
 }
 
@@ -903,6 +922,11 @@ impl Session {
             let frame_start = Instant::now();
             if redraw {
                 self.draw()?;
+                if self.bell.take() {
+                    let mut out = io::stdout().lock();
+                    out.write_all(b"\x07")?;
+                    out.flush()?;
+                }
             }
             redraw = true;
             let deadline = self
@@ -985,6 +1009,10 @@ impl Session {
                 picker.expire();
             }
             for mut event in events.drain(..) {
+                if let Event::Focus(focused) = event {
+                    self.bell.focused = focused;
+                    continue;
+                }
                 if let Event::Key(key) = &mut event
                     && self.approval.is_none()
                     && !matches!(&self.picker, Some(Picker::Models(p)) if p.hidden())
@@ -3259,6 +3287,9 @@ impl Session {
                 if details.is_some() {
                     self.usage_details = details;
                 }
+                if self.turn.is_some() {
+                    self.bell.finished(self.turn_started.elapsed());
+                }
                 self.ended(outcome, failure, usage);
             }
             Update::Closed {
@@ -3392,6 +3423,7 @@ impl Session {
         if matches!(self.picker, Some(Picker::Details(_) | Picker::Jobs(_))) {
             self.picker = None;
         }
+        self.bell.pending = true;
         self.approval = Some(Pending {
             reason: None,
             diff: None,
@@ -3669,6 +3701,21 @@ fn query_tail(prefix: &str, query: &str, width: usize) -> (String, usize) {
 #[cfg(test)]
 mod pacing {
     use super::*;
+
+    #[test]
+    fn long_turns_ring_once_and_focus_suppresses_pending_alerts() {
+        let mut bell = Bell::default();
+        for seconds in [5, 10, 11] {
+            bell.finished(Duration::from_secs(seconds));
+            assert_eq!(bell.take(), seconds > 10);
+            assert!(!bell.take());
+        }
+        bell.focused = true;
+        bell.finished(Duration::from_secs(11));
+        assert!(!bell.take());
+        bell.focused = false;
+        assert!(!bell.take());
+    }
 
     #[test]
     fn stop_input_precedes_a_ready_completion_and_prevents_queue_dispatch() {

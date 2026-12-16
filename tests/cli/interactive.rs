@@ -38,6 +38,7 @@ const AFTER_GUARD: Duration = Duration::from_millis(400);
 /// The modes the session's output sets, and the answers it is owed.
 #[derive(Default)]
 struct Model {
+    bells: usize,
     /// Private modes explicitly set (true) or reset (false).
     modes: Vec<(u16, bool)>,
     state: State,
@@ -51,6 +52,7 @@ enum State {
     #[default]
     Ground,
     Escape,
+    Osc,
     Csi,
 }
 
@@ -60,9 +62,15 @@ impl Model {
             output.extend_from_slice(bytes);
         }
         for &byte in bytes {
+            if byte == 7 && self.state == State::Ground {
+                self.bells += 1;
+            }
             match (&self.state, byte) {
                 (_, 0x18) => self.state = State::Ground,
                 (_, 0x1b) => self.state = State::Escape,
+                (State::Escape, b']') => self.state = State::Osc,
+                (State::Osc, 7) => self.state = State::Ground,
+                (State::Osc, _) => {}
                 (State::Escape, b'[') => {
                     self.state = State::Csi;
                     self.params.clear();
@@ -106,6 +114,7 @@ impl Model {
         assert_ne!(self.mode(1000), Some(true), "mouse tracking");
         assert_ne!(self.mode(1006), Some(true), "SGR mouse");
         assert_ne!(self.mode(1049), Some(true), "alternate screen");
+        assert_eq!(self.mode(1004), Some(false), "focus reports");
         assert_eq!(self.mode(2004), Some(false), "bracketed paste");
         assert_ne!(self.mode(2026), Some(true), "synchronized output");
         assert_ne!(self.mode(7), Some(false), "autowrap");
@@ -282,6 +291,7 @@ impl Session {
                 || screen.contains("in this folder?")
         });
         assert_ne!(settings(&session.slave), session.before, "raw mode");
+        assert_eq!(session.model.mode(1004), Some(true), "focus reports");
         assert_eq!(session.model.mode(2004), Some(true), "bracketed paste");
         session
     }
@@ -655,6 +665,24 @@ fn proposal_highlights_only_changed_words_without_colour() {
     assert_eq!(workspace.get("work/notes.txt"), "a draft\n");
     session.send(b"\x04");
     assert!(session.exit().success());
+}
+
+#[test]
+fn an_approval_rings_once_unless_the_terminal_reports_focus() {
+    for (focus, expected) in [("\x1b[I", 0), ("\x1b[I\x1b[O", 1), ("", 1)] {
+        let workspace = Workspace::new();
+        let script = edit_script(&workspace);
+        let mut session = Session::start(&workspace, Some(&script));
+        session.type_until(
+            format!("{focus}Finish the notes\r").as_bytes(),
+            "y yes · n no · Esc declines",
+        );
+        session.type_until(b"y", "Done.");
+        session.idle();
+        session.send(b"\x04");
+        assert!(session.exit().success());
+        assert_eq!(session.model.bells, expected, "{focus:?}");
+    }
 }
 
 #[test]

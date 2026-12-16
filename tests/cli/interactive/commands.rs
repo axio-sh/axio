@@ -1507,9 +1507,11 @@ printf '%s' "$1" > editor-path
     session.type_until(b"original\x18\x05", "Editor ready");
     assert_eq!(super::settings(&session.slave), session.before);
     assert_eq!(session.model.mode(2004), Some(false));
+    assert_eq!(session.model.mode(1004), Some(false));
     session.type_until(b"revised\r", "second line");
     assert!(session.visible().contains("› revised"));
     assert_eq!(session.model.mode(2004), Some(true));
+    assert_eq!(session.model.mode(1004), Some(true));
     assert!(!Path::new(&workspace.get("work/editor-path")).exists());
     session.type_until(b"\x1f", "› original");
     session.send(b"\x15\x04");

@@ -370,7 +370,11 @@ fn edit(key: &mut String, event: Event) -> Edited {
                 _ => {}
             }
         }
-        Event::Resize(_) | Event::Reply(_) | Event::WheelUp | Event::WheelDown => {}
+        Event::Focus(_)
+        | Event::Resize(_)
+        | Event::Reply(_)
+        | Event::WheelUp
+        | Event::WheelDown => {}
     }
     if key.len() > MAX_KEY + 2 {
         key.clear();
