@@ -361,6 +361,13 @@ show activity only. Opening the panel never requests more information.
 A running command shows its last five lines, folded when it succeeds.
 Applied diffs over 20 lines fold after one hunk. Ctrl+O expands folds.
 
+**Layout density.** `/layout compact` uses a bare prompt with grouped
+activity and tight spacing. `/layout comfortable` uses rules and extra
+space with grouped activity. `/layout detailed` shows individual calls
+and starts with the task and activity panel expanded when there is
+content. Ctrl+T toggles the panel. The reasoning display preference
+still applies. All three keep the current theme and status fields.
+
 **Current layout.** A blank row separates prompts, activity and
 answers. Waiting for a reply, receiving it and compacting show elapsed
 time. The status row shows `default` or `custom rules` for approvals

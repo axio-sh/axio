@@ -17,7 +17,14 @@ const LAYOUTS: &[&str] = &[
     "inspector",
     "review",
     "command-centre",
+    "compact",
+    "comfortable",
+    "detailed",
 ];
+
+fn density(layout: &str) -> bool {
+    matches!(layout, "compact" | "comfortable" | "detailed")
+}
 const THEMES: &[&str] = &["native", "lagoon", "ember", "iris", "paper", "ink", "rose"];
 const FRAMES: &[&str] = &["bare", "rules", "band", "box"];
 const FIELDS: &[(&str, &[&str])] = &[
@@ -52,6 +59,19 @@ pub(super) struct Design {
 impl Design {
     fn preset(name: &str) -> Option<Self> {
         let values = match name {
+            "compact" => [
+                "compact", "native", "bare", "grouped", "full", "compact", "off",
+            ],
+            "comfortable" => [
+                "comfortable",
+                "native",
+                "rules",
+                "grouped",
+                "full",
+                "airy",
+                "off",
+            ],
+            "detailed" => ["detailed", "native", "box", "each", "full", "normal", "off"],
             "classic" => ["classic", "native", "bare", "each", "full", "normal", "off"],
             "inline" => [
                 "inline", "lagoon", "rules", "grouped", "full", "normal", "off",
@@ -217,6 +237,13 @@ impl Design {
     }
 
     fn apply_layout(&mut self, preset: Self) {
+        if density(preset.layout) {
+            self.layout = preset.layout;
+            self.frame = preset.frame;
+            self.activity = preset.activity;
+            self.spacing = preset.spacing;
+            return;
+        }
         *self = Self {
             shortcut: self.shortcut,
             motion: self.motion,
@@ -270,7 +297,8 @@ fn valid(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        && !LAYOUTS.contains(&name)
+        // These names were valid profile keys before the density presets.
+        && (!LAYOUTS.contains(&name) || density(name))
         && name != "active"
 }
 
@@ -341,11 +369,22 @@ impl Profiles {
 
 pub(super) struct Preview {
     pub initial: Design,
+    // Keep colour and status edits while cycling past themed presets.
+    density_base: Design,
     pub target: Option<String>,
     row: usize,
 }
 
 impl Preview {
+    fn new(initial: Design, target: Option<String>) -> Self {
+        Self {
+            initial,
+            density_base: initial,
+            target,
+            row: 0,
+        }
+    }
+
     fn fields(&self) -> usize {
         if self.target.is_some() {
             FIELDS.len()
@@ -438,6 +477,9 @@ impl Preview {
             .copied()
             .unwrap_or("custom");
         if self.row == 0 {
+            if density(values[0]) {
+                *design = self.density_base;
+            }
             design.apply_layout(Design::preset(values[0]).unwrap());
         } else {
             *design = Design::from_values(values);
@@ -447,6 +489,7 @@ impl Preview {
             if design.theme == "custom" {
                 design.custom = self.initial.custom;
             }
+            self.density_base = *design;
         }
     }
 }
@@ -472,7 +515,7 @@ impl Session {
             .data
             .keys()
             .map(String::as_str)
-            .filter(|name| command == "/layout" && *name != "active");
+            .filter(|name| command == "/layout" && *name != "active" && !LAYOUTS.contains(name));
         let mut hits = options
             .iter()
             .copied()
@@ -483,11 +526,7 @@ impl Session {
     }
 
     pub(super) fn open_appearance(&mut self) {
-        self.picker = Some(Picker::Appearance(Preview {
-            initial: self.design,
-            target: None,
-            row: 0,
-        }));
+        self.picker = Some(Picker::Appearance(Preview::new(self.design, None)));
         self.control.open_picker();
     }
 
@@ -501,11 +540,10 @@ impl Session {
                     .get("active")
                     .and_then(Value::as_str)
                     .unwrap_or("default");
-                self.picker = Some(Picker::Appearance(Preview {
-                    initial: self.design,
-                    target: Some(profile.to_owned()),
-                    row: 0,
-                }));
+                self.picker = Some(Picker::Appearance(Preview::new(
+                    self.design,
+                    Some(profile.to_owned()),
+                )));
                 self.control.open_picker();
                 return;
             }
@@ -541,16 +579,25 @@ impl Session {
             Name::Layout if rest.is_empty() => {
                 let mut names = LAYOUTS.join(", ");
                 for name in self.profiles.data.keys().filter(|k| *k != "active") {
-                    names.push_str(", ");
-                    names.push_str(name)
+                    if !density(name) {
+                        names.push_str(", ");
+                        names.push_str(name);
+                    }
+                }
+                if self.profiles.data.keys().any(|key| density(key)) {
+                    names.push_str(
+                        ". Saved names take priority. Use /layout preset NAME for a built-in",
+                    );
                 }
                 format!("Layouts: {names}")
             }
             Name::Layout => {
-                if let Some(preset) = Design::preset(rest) {
-                    self.design.apply_layout(preset);
-                } else if let Some(design) = self.profiles.data.get(rest).and_then(Design::decode) {
+                if let Some(design) = self.profiles.data.get(rest).and_then(Design::decode) {
                     self.design = design;
+                } else if let Some(preset) =
+                    Design::preset(rest.strip_prefix("preset ").unwrap_or(rest))
+                {
+                    self.design.apply_layout(preset);
                 } else {
                     self.refuse(
                         text,
@@ -624,11 +671,8 @@ mod tests {
         initial.theme = "custom";
         initial.custom = axio_term::Palette::new([255; 3], [0; 3]);
         assert_eq!(Design::decode(&initial.encode()), Some(initial));
-        let mut preview = Preview {
-            initial,
-            row: 1,
-            target: None,
-        };
+        let mut preview = Preview::new(initial, None);
+        preview.row = 1;
         let mut design = initial;
         preview.edit(&mut design, KeyCode::Right);
         assert_eq!(design.theme, "native");
@@ -645,14 +689,29 @@ mod tests {
     }
 
     #[test]
+    fn cycling_to_density_keeps_edits_made_in_the_same_preview() {
+        let initial = Design::preset("classic").unwrap();
+        let mut design = initial;
+        let mut preview = Preview::new(initial, Some("studio".into()));
+        preview.row = 1;
+        preview.edit(&mut design, KeyCode::Right);
+        preview.edit(&mut design, KeyCode::End);
+        preview.edit(&mut design, KeyCode::Right);
+        preview.edit(&mut design, KeyCode::Home);
+        for _ in 0..LAYOUTS.len() {
+            preview.edit(&mut design, KeyCode::Right);
+            if density(design.layout) {
+                assert_eq!(design.theme, "lagoon");
+                assert_eq!(design.notifications, "off");
+            }
+        }
+    }
+
+    #[test]
     fn settings_show_changed_values_and_position() {
         let initial = Design::preset("classic").unwrap();
         let mut design = initial;
-        let mut preview = Preview {
-            initial,
-            row: 0,
-            target: Some("studio".into()),
-        };
+        let mut preview = Preview::new(initial, Some("studio".into()));
         preview.edit(&mut design, KeyCode::End);
         preview.edit(&mut design, KeyCode::Right);
         let rows = preview.rows(design, 5, 64);
@@ -673,11 +732,7 @@ mod tests {
         for layout in LAYOUTS {
             let initial = Design::preset(layout).unwrap();
             for target in [None, Some("default".into())] {
-                let mut preview = Preview {
-                    initial,
-                    row: 0,
-                    target,
-                };
+                let mut preview = Preview::new(initial, target);
                 for (row, value) in initial.values().iter().take(preview.fields()).enumerate() {
                     preview.row = row;
                     for room in 1..=12 {

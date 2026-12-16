@@ -165,6 +165,20 @@ replaces the named design in `appearance.json` in the user configuration
 directory and selects it at the next launch. Use `/layout studio` to
 recall it. If another session saved first, restart before saving.
 
+### Choose a layout
+
+| Command | Composer | Activity |
+| --- | --- | --- |
+| `/layout compact` | Bare prompt, tight spacing | Groups related reads and searches |
+| `/layout comfortable` | Horizontal rules and extra space | Groups related reads and searches |
+| `/layout detailed` | Box when space permits | Individual calls and an expanded activity panel |
+
+These three layouts keep your theme, status fields and notification
+preferences. Ctrl+T folds or expands activity. Choose the same layouts
+from `/settings` to save one for future sessions. If a saved profile
+shares a name, `/layout compact` recalls the profile and
+`/layout preset compact` selects the built-in layout.
+
 ### Choose footer fields
 
 Open `/status fields` between turns. Move with Up and Down, toggle

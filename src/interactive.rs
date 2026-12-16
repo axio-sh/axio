@@ -396,7 +396,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         design,
         group: activity::Group::default(),
         fold: activity::Fold::default(),
-        expanded: false,
+        expanded: design.layout == "detailed",
         searching: None,
 
         transcript,
@@ -1704,6 +1704,14 @@ impl Session {
         self.running.stop();
     }
 
+    fn layout_changed(&mut self, previous: &str) {
+        if previous != self.design.layout
+            && (previous == "detailed" || self.design.layout == "detailed")
+        {
+            self.expanded = self.design.layout == "detailed";
+        }
+    }
+
     /// Runs a command with what followed it, `rest`, from the draft `text`.
     fn dispatch(&mut self, spec: &'static Spec, rest: &str, text: &str) {
         if spec.args.is_empty() && !rest.is_empty() {
@@ -1713,7 +1721,9 @@ impl Session {
         }
         match spec.name {
             Name::Settings | Name::Appearance | Name::Layout | Name::Theme | Name::Keybindings => {
+                let previous = self.design.layout;
                 self.choose_design(spec.name, rest, text);
+                self.layout_changed(previous);
                 self.transcript
                     .presentation(self.design.appearance(), self.design.spacing == "compact");
             }
@@ -2807,8 +2817,10 @@ impl Session {
                             "Appearance applied. Use /appearance save NAME to keep it.".into(),
                         )
                     };
+                    let previous = preview.initial.layout;
                     self.control.close();
                     self.picker = None;
+                    self.layout_changed(previous);
                     self.transcript
                         .presentation(self.design.appearance(), self.design.spacing == "compact");
                     self.transcript.notice(kind, &message);
