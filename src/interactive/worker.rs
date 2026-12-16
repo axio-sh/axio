@@ -123,6 +123,7 @@ pub(super) enum UndoUpdate {
 
 /// What the worker tells the interface.
 pub(super) enum Update {
+    Steered,
     Branch(Result<usize, String>),
     Meter(super::status::Status),
     /// Assistant text arrived; it starts a text block if none is open.
@@ -999,6 +1000,10 @@ fn show(out: &Sender<Message>, event: Event<'_>, summaries: bool) {
             };
             Update::Summary(summary)
         }
+        Event::ItemStarted {
+            item: Item::Steer { .. },
+            ..
+        } => Update::Steered,
         Event::StepStarted { .. } => Update::Step,
         Event::ReplyDiscarded { .. } => Update::Discarded,
         Event::ItemDelta {

@@ -404,7 +404,7 @@ fn markdown(log: &Log, full: bool, redactor: &Redactor) -> String {
     };
     for record in &chain {
         match &record.body {
-            Body::Prompt { text, .. } => {
+            Body::Prompt { text, .. } | Body::Item(Item::Steer { text }, _) => {
                 out.push_str(&format!("\n## You\n\n{}\n", clean(text).trim_end()));
                 answered = false;
             }

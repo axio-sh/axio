@@ -57,7 +57,7 @@ impl Request {
             }
             let action;
             let (kind, text) = match body {
-                Body::Prompt { text, .. } => ("Prompt", text),
+                Body::Prompt { text, .. } | Body::Item(Item::Steer { text }, _) => ("Prompt", text),
                 Body::Item(Item::Message { text }, _) => ("Reply", text),
                 Body::Item(Item::ToolResult { output, .. }, _) => ("Result", output),
                 Body::Item(

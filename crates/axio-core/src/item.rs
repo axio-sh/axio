@@ -15,6 +15,7 @@ impl ItemId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Kind {
+    Steer,
     Message,
     Reasoning,
     ToolCall,
@@ -25,6 +26,8 @@ pub enum Kind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Item {
+    /// User input accepted between a tool batch and the next request.
+    Steer { text: String },
     /// Assistant text for the user.
     Message { text: String },
     /// Model reasoning. Hosts decide whether to show it.
@@ -103,6 +106,7 @@ impl Item {
 
     pub fn kind(&self) -> Kind {
         match self {
+            Item::Steer { .. } => Kind::Steer,
             Item::Message { .. } => Kind::Message,
             Item::Reasoning { .. } => Kind::Reasoning,
             Item::ToolCall { .. } => Kind::ToolCall,
@@ -112,7 +116,7 @@ impl Item {
 
     pub(crate) fn content_mut(&mut self) -> &mut String {
         match self {
-            Item::Message { text } | Item::Reasoning { text } => text,
+            Item::Steer { text } | Item::Message { text } | Item::Reasoning { text } => text,
             Item::ToolCall { arguments, .. } => arguments,
             Item::ToolResult { output, .. } => output,
         }

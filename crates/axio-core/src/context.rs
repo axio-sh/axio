@@ -38,7 +38,7 @@ impl Entry {
 
 fn item_bytes(item: &Item) -> usize {
     match item {
-        Item::Message { text } | Item::Reasoning { text } => text.len(),
+        Item::Steer { text } | Item::Message { text } | Item::Reasoning { text } => text.len(),
         Item::ToolCall {
             call_id,
             name,
@@ -115,7 +115,9 @@ impl Measure {
         let since = items.get(self.from..).unwrap_or_default();
         let estimated: u64 = since
             .iter()
-            .filter(|item| !self.replied || item.kind() == crate::Kind::ToolResult)
+            .filter(|item| {
+                !self.replied || matches!(item.kind(), crate::Kind::ToolResult | crate::Kind::Steer)
+            })
             .map(|item| Measure::estimate(item_bytes(item)))
             .sum();
         self.counted.saturating_add(estimated)
@@ -123,14 +125,14 @@ impl Measure {
 
     /// Whether [`Measure::tokens`] for a request that carries the turn's
     /// `items` is a provider's count alone, with nothing estimated: the
-    /// latest reply reported its usage and no tool result came after it.
+    /// latest reply reported its usage and no tool result or steer came after it.
     pub fn reported(&self, items: &[Item]) -> bool {
         self.replied
             && items
                 .get(self.from..)
                 .unwrap_or_default()
                 .iter()
-                .all(|item| item.kind() != crate::Kind::ToolResult)
+                .all(|item| !matches!(item.kind(), crate::Kind::ToolResult | crate::Kind::Steer))
     }
 
     /// Takes account of the reply to a request that carried the turn's

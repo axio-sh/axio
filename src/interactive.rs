@@ -27,9 +27,8 @@
 //! sessions and continues the chosen one in place of the current one,
 //! which closes as on exit. `/compact`, with an optional note on
 //! what to keep, replaces older entries with a summary between turns; the
-//! log keeps every record. A draft sent while Axio works waits as a
-//! follow-up and is sent when the turn ends, since a turn cannot take
-//! steering yet. `/permissions` lists the rules that apply, at any time,
+//! log keeps every record. Enter steers after tools and Alt+Enter queues
+//! a separate turn. `/permissions` lists the rules that apply, at any time,
 //! and `s` on a command's approval approves it for the rest of the
 //! session ([`permissions`]).
 //!
@@ -408,6 +407,7 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
         retrying: None,
         approval: None,
         queued: VecDeque::new(),
+        steering: None,
         next_follow_up: 1,
         warned: None,
         closing: false,
@@ -767,6 +767,7 @@ struct Session {
     approval: Option<Pending>,
     /// Drafts sent while Axio worked, to send when the turn ends.
     queued: VecDeque<FollowUp>,
+    steering: Option<axio_core::Steering>,
     next_follow_up: u64,
     /// When Ctrl+C last warned that a second press exits.
     warned: Option<Instant>,
@@ -820,6 +821,7 @@ struct Session {
 }
 
 struct FollowUp {
+    steer: bool,
     id: u64,
     text: String,
 }
@@ -1139,7 +1141,8 @@ impl Session {
     fn command(&mut self, command: Command, stopping: bool) -> io::Result<bool> {
         match command {
             Command::Submit(text) => self.submit(text),
-            Command::Steer(text) | Command::Queue(text) => self.busy(text),
+            Command::Steer(text) => self.busy(text, true),
+            Command::Queue(text) => self.busy(text, false),
             Command::StopTool => self.running.stop(),
             Command::StopTurn => self.stop_turn(),
             Command::Decline => {
@@ -1184,8 +1187,10 @@ impl Session {
             Command::Recall => {
                 let editor = self.control.editor_mut();
                 if !self.history.browsing() && editor.is_empty() && !self.queued.is_empty() {
-                    let next = self.queued.pop_back().unwrap();
-                    editor.set_text(&next.text);
+                    let next = self.queued.back().unwrap();
+                    if !next.steer || self.steering.as_ref().is_some_and(|s| s.withdraw(next.id)) {
+                        editor.set_text(&self.queued.pop_back().unwrap().text);
+                    }
                 } else {
                     self.history.older(&self.prompts, editor);
                 }
@@ -1564,15 +1569,22 @@ impl Session {
         }
     }
 
-    /// Handles a draft sent while Axio works: a prompt waits as a
-    /// follow-up, a command that waits for nothing runs, and any other
-    /// stays in the editor with the reason.
-    fn busy(&mut self, text: String) {
+    fn busy(&mut self, text: String, steer: bool) {
         self.history.reset();
         match commands::parse(&text) {
             Parsed::Prompt if text.trim().is_empty() => self.control.editor_mut().set_text(&text),
             Parsed::Prompt => {
+                // Attachments and oversized drafts need the normal turn checks.
+                let steer = steer
+                    && !self.stopping
+                    && text.len() <= crate::MAX_PROMPT
+                    && !mention::has_token(&text)
+                    && self.steering.is_some();
+                if steer && let Some(inbox) = &self.steering {
+                    inbox.push(self.next_follow_up, text.clone());
+                }
                 self.queued.push_back(FollowUp {
+                    steer,
                     id: self.next_follow_up,
                     text,
                 });
@@ -1747,6 +1759,11 @@ impl Session {
                     self.refuse(text, Notice::Info, "No such queued prompt. Check /queue.");
                     return;
                 };
+                let item = &self.queued[at];
+                if item.steer && !self.steering.as_ref().is_some_and(|s| s.withdraw(item.id)) {
+                    self.refuse(text, Notice::Info, "That prompt has already been sent.");
+                    return;
+                }
                 let item = self.queued.remove(at).unwrap();
                 if action == "edit" {
                     self.control.editor_mut().set_text(&item.text);
@@ -1792,6 +1809,7 @@ impl Session {
             Vec::new()
         };
         let (turn, cancel) = axio_core::turn();
+        let steering = note.is_none().then(|| turn.steering());
         let job = match &note {
             Some(note) => Job::Compact {
                 note: note.clone(),
@@ -1817,6 +1835,7 @@ impl Session {
         self.fold = activity::Fold::default();
         self.turn_started = Instant::now();
         self.answer = copy::Answer::default();
+        self.steering = steering;
         self.turn = Some(cancel);
         self.control.set_work(Work::Responding);
     }
@@ -1918,7 +1937,7 @@ impl Session {
                 if self.control.work() == Work::Idle {
                     self.submit(text);
                 } else {
-                    self.busy(text);
+                    self.busy(text, false);
                 }
             }
             _ => {}
@@ -1953,7 +1972,7 @@ impl Session {
                 if self.control.work() == Work::Idle {
                     self.submit(text);
                 } else {
-                    self.busy(text);
+                    self.busy(text, false);
                 }
             }
         }
@@ -2953,6 +2972,13 @@ impl Session {
         // Whatever else the worker reports, the wait is over.
         self.retrying = None;
         match update {
+            Update::Steered => {
+                if let Some(index) = self.queued.iter().position(|item| item.steer) {
+                    let item = self.queued.remove(index).unwrap();
+                    self.group.finish(&mut self.transcript);
+                    self.transcript.prompt(&item.text);
+                }
+            }
             Update::Thinking => self.fold.start(),
             Update::Summary(text) => self.fold.finish(text),
             Update::Meter(status) => self.status = status,
@@ -3287,6 +3313,7 @@ impl Session {
     /// Puts a prompt back when its files could not be attached, or when the
     /// user stopped before it was sent. It was not recorded.
     fn refused(&mut self, prompt: String, message: Option<String>) {
+        self.steering = None;
         self.pending_prompt = None;
         self.stopping = false;
         self.turn = None;
@@ -3304,10 +3331,16 @@ impl Session {
     /// Puts `prompt` and the queued drafts back ahead of the draft being
     /// typed, one per line, each with its large pastes as placeholders.
     fn restore_drafts(&mut self, prompt: Option<String>) {
-        let drafts: Vec<String> = prompt
-            .into_iter()
-            .chain(self.queued.drain(..).map(|item| item.text))
-            .collect();
+        // A claimed steer may still have its acknowledgement in flight.
+        let mut recalled = Vec::new();
+        self.queued.retain_mut(|item| {
+            if item.steer && self.steering.as_ref().is_some_and(|s| !s.withdraw(item.id)) {
+                return true;
+            }
+            recalled.push(std::mem::take(&mut item.text));
+            false
+        });
+        let drafts: Vec<String> = prompt.into_iter().chain(recalled).collect();
         let drafts: Vec<&str> = drafts.iter().map(String::as_str).collect();
         self.control.editor_mut().put_back(&drafts);
     }
@@ -3350,6 +3383,10 @@ impl Session {
         }
         if let Some(failure) = &failure {
             self.transcript.notice(Notice::Failure, failure);
+        }
+        self.steering = None;
+        for draft in &mut self.queued {
+            draft.steer = false;
         }
         if self.queued.is_empty() || self.closing {
             return;

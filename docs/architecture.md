@@ -2601,10 +2601,13 @@ provider selection. Selection retries setup with the original session
 choice. Invalid settings that prevent selection still fail before
 terminal entry. Headless runs never open setup. The [configuration
 report](../src/config.rs) uses the loaded settings in both hosts.
-`/config` includes session overrides at the flag layer. A draft sent
-while Axio works, with Enter or Alt+Enter, waits in the live region as
-`queued` and is sent as the next prompt when the turn ends, because a
-turn cannot take steering yet. `/queue` reports the number waiting.
+`/config` includes session overrides at the flag layer. Enter during a turn offers
+plain text to a turn-local inbox. After all tool results for the step,
+the engine claims each pending steer as a user item before the next
+request. The terminal retains the draft until the item starts. Taking
+it back races with claiming it under the same lock. Alt+Enter, file
+mentions and drafts still waiting at successful completion run as
+separate follow-ups. `/queue` lists waiting drafts by number.
 `/queue edit` restores them in order without ending the turn. `/stop`
 uses the same cancellation path as Ctrl+C. Stopping the turn also
 returns queued drafts to the editor.

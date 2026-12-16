@@ -250,7 +250,7 @@ impl Part {
 
 /// A Responses event stream for reply `n`, shaped as the codec's recorded
 /// fixtures are, so the provider decodes it as it would a real one.
-fn stream(n: usize, parts: &[Part]) -> Vec<u8> {
+pub(super) fn stream(n: usize, parts: &[Part]) -> Vec<u8> {
     let id = format!("resp_{n}");
     let mut events = vec![json!({
         "type": "response.created",

@@ -42,6 +42,7 @@ struct Progress {
 struct State {
     outcome: Mutex<Progress>,
     changed: Condvar,
+    steering: Steering,
 }
 
 impl State {
@@ -73,6 +74,30 @@ impl State {
 }
 
 pub struct Turn(Arc<State>);
+
+/// A turn-local inbox. The host keeps drafts until their item starts,
+/// so a turn that finishes without another request loses no user input.
+#[derive(Clone, Default)]
+pub struct Steering {
+    pending: Arc<Mutex<std::collections::VecDeque<(u64, String)>>>,
+}
+
+impl Steering {
+    /// The host assigns a unique id to each draft in this turn.
+    pub fn push(&self, id: u64, text: String) {
+        self.pending.lock().unwrap().push_back((id, text));
+    }
+
+    /// Returns false if the turn has already claimed this draft.
+    pub fn withdraw(&self, id: u64) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(index) = pending.iter().position(|(key, _)| *key == id) else {
+            return false;
+        };
+        pending.remove(index);
+        true
+    }
+}
 
 #[derive(Clone)]
 pub struct Cancel(Weak<State>);
@@ -116,6 +141,10 @@ impl Cancel {
 }
 
 impl Turn {
+    pub fn steering(&self) -> Steering {
+        self.0.steering.clone()
+    }
+
     pub fn stop_token(&self) -> StopToken {
         StopToken(Arc::downgrade(&self.0))
     }
@@ -248,6 +277,9 @@ impl<'a> Stream<'a> {
     /// the starting state.
     pub fn start(&mut self, item: Item) -> Result<ItemId, Stop> {
         self.state.check()?;
+        if matches!(item, Item::Steer { .. }) {
+            return Err(self.state.fail(Stop::Provider));
+        }
         let id = ItemId(self.next);
         self.next = self
             .next

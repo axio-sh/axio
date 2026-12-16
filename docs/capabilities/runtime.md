@@ -657,7 +657,14 @@ I/O thread carries it out. See the
      count toward the step limit.
   3. The steer appears once in the transcript and stays sent.
 - **Verification.** Unit test; PTY script
-- **Stage.** 05 · **Status.** Planned · **Docs.** [Control](../interaction.md#control)
+- **Stage.** 05 · **Status.** Partially implemented. Terminal Enter
+  delivers plain text after the step's tool results as user input.
+  Accepted steers persist as items in the turn. Pending prompts can be
+  recalled or withdrawn, and become follow-ups if no step follows.
+  See `steering_follows_the_running_tool_and_survives_into_the_next_turn`
+  and `cancellation_after_one_steer_leaves_the_rest_withdrawable`.
+  Resending before output, steering with attachments and protocol
+  support remain open. · **Docs.** [Control](../interaction.md#control)
 
 ## RUN-023 · Follow-up queue
 

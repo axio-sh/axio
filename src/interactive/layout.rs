@@ -166,7 +166,10 @@ impl Session {
             above.push(vec![
                 ("queued  ".into(), DIM),
                 (first.into(), Style::PLAIN),
-                (format!("  #{}", item.id), DIM),
+                (
+                    format!("  #{}{}", item.id, if item.steer { " · steer" } else { "" }),
+                    DIM,
+                ),
             ]);
         }
         let space =
