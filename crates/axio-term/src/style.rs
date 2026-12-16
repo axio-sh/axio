@@ -91,6 +91,15 @@ impl Style {
         }
     }
 
+    pub(crate) fn resolve(self, caps: Capabilities) -> Style {
+        let style = self.limit(caps.colours);
+        if !style.surface && caps.contrast.hidden(style.theme, style.fg) {
+            style.limit(Colours::None)
+        } else {
+            style
+        }
+    }
+
     /// The style as the terminal will show it with these colours.
     pub(crate) fn limit(self, colours: Colours) -> Style {
         match colours {
@@ -158,6 +167,8 @@ pub enum Colours {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Capabilities {
     pub colours: Colours,
+    /// Computed once per palette report, outside the paint loop.
+    pub contrast: crate::Contrast,
     /// Wrap each frame in synchronized output (DEC private mode 2026).
     /// Set it only when the terminal reports support.
     pub synchronized_output: bool,
@@ -182,6 +193,7 @@ impl Capabilities {
             },
             synchronized_output: false,
             plain: plain || dumb,
+            contrast: Default::default(),
         }
     }
 }
@@ -192,6 +204,7 @@ impl Default for Capabilities {
             colours: Colours::Palette,
             synchronized_output: false,
             plain: false,
+            contrast: Default::default(),
         }
     }
 }

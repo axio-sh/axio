@@ -373,7 +373,7 @@ impl Inline {
 fn line(out: &mut Vec<u8>, spans: &[Span], caps: Capabilities) {
     let mut current = Style::PLAIN;
     clusters(spans, |cluster, _, style| {
-        let style = style.limit(caps.colours);
+        let style = style.resolve(caps);
         if style != current {
             sgr(out, style);
             current = style;
@@ -397,7 +397,7 @@ fn row_line(out: &mut Vec<u8>, row: &Row, caps: Capabilities, links: &[links::Li
         if width == 0 {
             continue;
         }
-        let style = style.limit(caps.colours);
+        let style = style.resolve(caps);
         if style != current {
             sgr(out, style);
             current = style;
@@ -973,7 +973,7 @@ impl Pen<'_> {
     }
 
     fn text(&mut self, text: &str, width: usize, style: Style) {
-        self.set_style(style.limit(self.caps.colours));
+        self.set_style(style.resolve(self.caps));
         self.out.extend_from_slice(text.as_bytes());
         let column = self.column.map(|column| column + width);
         self.column = column.filter(|&column| column < self.cols);

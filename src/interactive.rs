@@ -78,6 +78,7 @@ use crate::{context, report, stdio};
 
 mod activity;
 mod appearance;
+mod colours;
 mod commands;
 mod copy;
 mod diff;
@@ -401,7 +402,8 @@ pub(crate) fn main(choice: Choice, model: Option<String>) -> u8 {
 
         transcript,
         control: Control::new(),
-        decoder: Decoder::new(),
+        colours: Default::default(),
+        decoder: Decoder::new().with_colours(),
         waiting_since: None,
         messages,
         sender,
@@ -772,6 +774,7 @@ struct Session {
 
     transcript: Transcript,
     control: Control,
+    colours: colours::Probe,
     decoder: Decoder,
     /// When the decoder started waiting for the rest of a sequence.
     waiting_since: Option<Instant>,
@@ -985,6 +988,7 @@ impl Session {
             let resumed = self.terminal.resumed();
             if resumed {
                 self.inline.leave();
+                self.colours.resume(&self.inline)?;
             }
             let size = window(&self.terminal);
             // A resize or resume can arrive without an input message.
@@ -1014,6 +1018,11 @@ impl Session {
                 picker.expire();
             }
             for mut event in events.drain(..) {
+                if let Event::Reply(reply) = event {
+                    self.terminal.reply(reply)?;
+                    self.colours.reply(reply, &mut self.inline)?;
+                    continue;
+                }
                 if let Event::Focus(focused) = event {
                     self.bell.focused = focused;
                     continue;
@@ -1148,7 +1157,6 @@ impl Session {
                     continue;
                 }
                 match event {
-                    Event::Reply(reply) => self.terminal.reply(reply)?,
                     Event::Resize(size) => self.resize(size),
                     Event::Paste(ref text) if matches!(self.picker, Some(Picker::Sessions(_))) => {
                         if let Some(Picker::Sessions(sessions)) = &mut self.picker {
@@ -3060,7 +3068,8 @@ impl Session {
         let workspace = files.root().to_string_lossy().into_owned();
         let runtime = Runtime::start(Config::default())
             .map_err(|_| "Could not start the I/O thread.".to_owned())?;
-        let shell = Shell::new(files.root(), environment);
+        let shell =
+            Shell::new(files.root(), environment).with_colour_scheme(self.colours.scheme.clone());
         let (store, mut session, branch, spent, environment) = match log {
             Log::Continue {
                 store,

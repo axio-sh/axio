@@ -21,6 +21,8 @@
 //! The package depends on no other Axio package.
 
 mod appearance;
+mod contrast;
+pub use contrast::Contrast;
 mod control;
 mod editor;
 mod inline;

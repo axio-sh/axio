@@ -102,6 +102,9 @@ fn describe(events: &[Event]) -> Vec<String> {
             Event::Key(key) => key.to_string(),
             Event::Paste(text) => format!("paste {text:?}"),
             Event::Resize(size) => format!("resize {}x{}", size.cols, size.rows),
+            Event::Reply(reply @ (Reply::Colour { .. } | Reply::Scheme { .. })) => {
+                format!("{reply:?}")
+            }
             Event::Reply(Reply::Keyboard(flags)) => format!("keyboard {flags}"),
             Event::Reply(Reply::DeviceAttributes) => "attributes".into(),
             Event::Reply(Reply::Mode { mode, state }) => format!("mode {mode} {state}"),

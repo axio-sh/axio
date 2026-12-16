@@ -332,3 +332,33 @@ fn wheel_reports_survive_chunking_and_exclude_clicks_and_releases() {
         [Event::WheelUp, Event::WheelDown]
     );
 }
+
+#[test]
+fn colour_replies_are_bounded_and_separate_from_paste() {
+    let mut decoder = Decoder::new().with_colours();
+    let mut events = Vec::new();
+    for byte in b"\x1b]4;6;rgb:f/800/0000\x1b\\\x1b]11;rgb:ff/00/ff\x07\x1b[?997;2n" {
+        decoder.push(&[*byte], &mut events);
+    }
+    decoder.push(b"\x1bP11;rgb:f/f/f\x07\x1b]11;rgb:+f/f/f\x07\x1b]4;7;rgb:f/f/f\x07\x1b]10;rgb:0000000000000000000000000000000000/f/f\x07\x1b[?997;10n", &mut events);
+    assert_eq!(
+        events,
+        [
+            Event::Reply(Reply::Colour {
+                slot: 6,
+                rgb: [255, 128, 0]
+            }),
+            Event::Reply(Reply::Colour {
+                slot: 11,
+                rgb: [255, 0, 255]
+            }),
+            Event::Reply(Reply::Scheme { light: true }),
+        ]
+    );
+    events.clear();
+    decoder.push(
+        b"\x1b[200~\x1b]11;rgb:f/f/f\x07\x1b[?997;2n\x1b[201~",
+        &mut events,
+    );
+    assert!(matches!(events.as_slice(), [Event::Paste(_)]));
+}

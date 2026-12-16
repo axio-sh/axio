@@ -1852,8 +1852,13 @@ unterminated one hides at most the rest of its line. Bidirectional
 controls show as `<U+202E>` and similar.
 
 **Colour and plain mode.** `Capabilities::from_env` reads `TERM` and
-`NO_COLOR`. The theme names only the eight base palette colours, so it
-follows the user's scheme. A non-empty `NO_COLOR` leaves bold, dim,
+`NO_COLOR`. After keyboard negotiation the interactive host asks for
+default foreground, background and the six base colours used by native
+styles. The next device attributes reply closes that batch. Painting
+continues independently. Mode 2031 changes refresh the batch. The
+renderer caches contrast decisions for native colours and named
+accents. Paired surfaces keep their own colours. The shell worker reads
+a session-local light or dark hint each time it launches a command. A non-empty `NO_COLOR` leaves bold, dim,
 italic, underline, reverse and crossed out, and failures carry a `✗`
 mark, so colour never
 carries meaning alone. `TERM=dumb`, or the host's flag, selects plain
