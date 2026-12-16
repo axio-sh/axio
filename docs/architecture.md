@@ -2744,7 +2744,10 @@ or denied update leaves the last accepted list intact.
 **Waiting to retry.** While the provider waits to send a request
 again, the footer replaces elapsed time with the reason for the wait
 instead, such as `Rate limited by openai · retrying in 8 s (attempt 2
-of 4) · Esc stops`, and counts down once a second. Esc or Ctrl+C ends
+of 4) · Esc stops`, and counts down once a second. With reduced
+motion the host omits the countdown and live elapsed times. The retry
+schedule, approval guards and completed durations are unchanged.
+Esc or Ctrl+C ends
 the wait at once and the turn stops as any other. A compaction's
 summary request waits the same way, whether `/compact` or the turn
 sent it. When a reply breaks off, Axio drops the line still streaming.
