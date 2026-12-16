@@ -1300,3 +1300,89 @@ fn inspector_tracks_running_output_then_expands_and_folds_the_result() {
     session.send(b"\x04");
     assert!(session.exit().success());
 }
+
+#[test]
+fn external_editor_owns_input_and_returns_an_unsent_undoable_draft() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "edit draft.sh",
+        r#"
+set -eu
+test "$(cat "$1")" = "original"
+printf 'Editor ready\n'
+read -r answer
+printf '%s\nsecond line\n' "$answer" > "$1"
+printf '%s' "$1" > editor-path
+"#,
+    );
+    let editor = format!("/bin/sh '{}'", workspace.0.join("edit draft.sh").display());
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &[],
+        &[("VISUAL", &editor), ("EDITOR", "/usr/bin/false")],
+    );
+    session.type_until(b"original\x18\x05", "Editor ready");
+    assert_eq!(super::settings(&session.slave), session.before);
+    assert_eq!(session.model.mode(2004), Some(false));
+    session.type_until(b"revised\r", "second line");
+    assert!(session.visible().contains("› revised"));
+    assert_eq!(session.model.mode(2004), Some(true));
+    assert!(!Path::new(&workspace.get("work/editor-path")).exists());
+    session.type_until(b"\x1f", "› original");
+    session.send(b"\x15\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}
+
+#[test]
+fn external_editor_failure_or_no_save_preserves_draft_and_cursor() {
+    for (cmd, message) in [
+        ("/usr/bin/true", "Draft unchanged"),
+        ("/usr/bin/false", "Editor failed"),
+        ("/missing/axio-editor", "Could not start editor"),
+    ] {
+        let workspace = Workspace::new();
+        let mut session = Session::launch(
+            &workspace,
+            Some(&fixture("answer.json")),
+            &[],
+            &[("VISUAL", ""), ("EDITOR", cmd)],
+        );
+        session.type_until(b"ac\x1b[D\x18\x05", message);
+        session.type_until(b"b", "› abc");
+        session.send(b"\x03\x04");
+        assert!(session.exit().success());
+    }
+}
+
+#[test]
+fn external_editor_sees_expanded_pastes_and_rejects_invalid_text() {
+    let workspace = Workspace::new();
+    workspace.put(
+        "invalid.sh",
+        r#"
+set -eu
+cp "$1" received
+printf '\377' > "$1"
+"#,
+    );
+    let editor = format!("/bin/sh '{}'", workspace.0.join("invalid.sh").display());
+    let mut session = Session::launch(
+        &workspace,
+        Some(&fixture("answer.json")),
+        &[],
+        &[("VISUAL", &editor)],
+    );
+    let paste = "pasted line\n".repeat(40);
+    session.type_until(
+        format!("\x1b[200~{paste}\x1b[201~").as_bytes(),
+        "[Pasted text",
+    );
+    session.type_until(b"\x18\x05\r", "Could not read the saved draft");
+    assert_eq!(workspace.get("work/received"), paste);
+    assert!(session.visible().contains("[Pasted text"));
+    session.send(b"\x03\x04");
+    assert!(session.exit().success());
+    assert!(!workspace.data().join("sessions").exists());
+}

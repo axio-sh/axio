@@ -143,6 +143,18 @@ where available and only modifyOtherKeys under tmux. `\` then Enter and
 Ctrl+J work everywhere. History is per repository, local and deletable.
 An unsent draft survives pickers, prompts, interrupts and restarts.
 
+**External editor.** While idle, press Ctrl+X then Ctrl+E within
+two seconds. Axio opens a temporary Markdown file with the full
+draft, including folded pastes. Set `VISUAL` or, if empty, `EDITOR`
+to an executable with optional arguments. Quote paths with spaces.
+Use a wait option for graphical editors, for example `code --wait`.
+Axio runs the program directly without shell expansion.
+
+Save UTF-8 text up to 8 MiB and exit to return to the draft. Review
+before sending. Ctrl+_ undoes the edit. An unchanged file or failed
+editor leaves the original draft and cursor intact. Axio removes
+the temporary folder on return. The editor may keep its own backups.
+
 **Paste.** Bracketed paste is always on. Pasted text is literal: a
 newline never sends and control sequences are removed. A paste over
 1,000 characters or 20 lines becomes a placeholder such as

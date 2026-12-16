@@ -334,9 +334,8 @@ impl Editor {
         });
     }
 
-    /// Returns the draft with every placeholder expanded and starts a new,
-    /// empty one. The kill ring is kept.
-    pub fn take(&mut self) -> String {
+    /// Copy the draft with folded pastes expanded, without changing the editor.
+    pub fn expanded(&self) -> String {
         let mut out = String::with_capacity(self.text.len());
         let mut at = 0;
         for placeholder in &self.placeholders {
@@ -345,6 +344,13 @@ impl Editor {
             at = placeholder.range.end;
         }
         out.push_str(&self.text[at..]);
+        out
+    }
+
+    /// Returns the draft with every placeholder expanded and starts a new,
+    /// empty one. The kill ring is kept.
+    pub fn take(&mut self) -> String {
+        let out = self.expanded();
         let kills = std::mem::take(&mut self.kills);
         let mut sent = std::mem::take(&mut self.sent);
         if !self.placeholders.is_empty() {

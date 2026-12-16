@@ -15,6 +15,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Press Ctrl+X then Ctrl+E while idle to edit the draft in `VISUAL` or `EDITOR` and return to Axio for review. ([#151](https://github.com/umbral-au/axio/pull/151))
+
 - Ctrl+R shows the matching line of multiline prompts. Down past the newest prompt restores your original draft after recall. ([#149](https://github.com/umbral-au/axio/pull/149))
 
 - Page through command and file suggestions with Page Up and Page Down. Repeating Tab on a completed choice keeps undo intact. ([#147](https://github.com/umbral-au/axio/pull/147))
