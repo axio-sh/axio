@@ -92,6 +92,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Keep the header and composer visible in Axio Desktop when the terminal is open, and stop edit review from tinting the whole file. ([#208](https://github.com/umbral-au/axio/pull/208))
+
 - Keep queued prompts in the draft when stopping a turn just as it finishes. ([#155](https://github.com/umbral-au/axio/pull/155))
 
 - Combine small updates to a streaming line into fewer redraws while keeping input responsive. ([#128](https://github.com/umbral-au/axio/pull/128))
