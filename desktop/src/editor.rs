@@ -1,0 +1,116 @@
+use gpui::{App, NativeView, Window, rgb};
+use std::{
+    cell::RefCell,
+    ffi::{c_char, c_void},
+    ptr::NonNull,
+    rc::Rc,
+    task::{Poll, Waker},
+};
+
+unsafe extern "C" {
+    fn axio_text_create(context: *mut c_void) -> *mut c_void;
+    fn axio_text_release(view: *mut c_void);
+    fn axio_text_set(
+        view: *mut c_void,
+        text: *const c_char,
+        length: usize,
+        mode: i32,
+        cursor: usize,
+    );
+    fn axio_text_focus(view: *mut c_void);
+    fn axio_cursor(view: *mut c_void) -> usize;
+    fn axio_text_get(view: *mut c_void, length: *mut usize) -> *const c_char;
+}
+
+// AppKit callbacks can arrive during GPUI dispatch. Wake the foreground
+// executor instead of borrowing the app reentrantly.
+#[derive(Default)]
+pub struct Changes(RefCell<(bool, Option<Waker>)>);
+impl Changes {
+    pub async fn next(&self) {
+        std::future::poll_fn(|cx| {
+            let mut state = self.0.borrow_mut();
+            if std::mem::take(&mut state.0) {
+                Poll::Ready(())
+            } else {
+                state.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn axio_text_changed(context: *const Changes) {
+    // SAFETY: Editor holds the allocation for the lifetime of the callback,
+    // which runs synchronously on the same AppKit thread.
+    let changes = unsafe { &*context };
+    let waker = {
+        let mut state = changes.0.borrow_mut();
+        state.0 = true;
+        state.1.take()
+    };
+    if let Some(w) = waker {
+        w.wake()
+    }
+}
+
+pub struct Editor {
+    pub view: NativeView,
+    pub changes: Rc<Changes>,
+    raw: NonNull<c_void>,
+}
+
+impl Editor {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        let changes = Rc::new(Changes::default());
+        // SAFETY: The new scroll view is retained, unattached and main-thread only.
+        let raw = NonNull::new(unsafe { axio_text_create(Rc::as_ptr(&changes).cast_mut().cast()) })
+            .unwrap();
+        let view = unsafe { NativeView::new(raw, window, cx) }.expect("Attach macOS editor");
+        Self { view, raw, changes }
+    }
+    pub fn text(&self) -> String {
+        // Copy the AppKit-owned bytes before any other call can mutate them.
+        let mut size = 0;
+        let bytes = unsafe { axio_text_get(self.raw.as_ptr(), &mut size) };
+        assert!(!bytes.is_null());
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes.cast(), size) })
+            .into_owned()
+    }
+    pub fn focus_text(&self) {
+        // The scroll view stays attached while the editor owns it.
+        unsafe { axio_text_focus(self.raw.as_ptr()) }
+    }
+    pub fn cursor(&self) -> usize {
+        unsafe { axio_cursor(self.raw.as_ptr()) }
+    }
+    pub fn set(&self, text: &str, mode: i32, cursor: usize, cx: &mut App) {
+        self.view.set_background(
+            rgb(if mode == 0 || mode == 3 {
+                0x1d1f26
+            } else {
+                0x12141a
+            }),
+            cx,
+        );
+
+        // SAFETY: The native setter copies its input before returning.
+        unsafe {
+            axio_text_set(
+                self.raw.as_ptr(),
+                text.as_ptr().cast(),
+                text.len(),
+                mode,
+                cursor,
+            )
+        }
+    }
+}
+impl Drop for Editor {
+    fn drop(&mut self) {
+        // Clear the callback before releasing our ownership of its context.
+        unsafe { axio_text_release(self.raw.as_ptr()) }
+    }
+}

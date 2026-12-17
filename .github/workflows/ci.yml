@@ -76,12 +76,21 @@ jobs:
     needs: classify
     if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs != 'true') }}
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: python -B .github/ci/verify.py
+      - name: Verify the macOS app on desktop pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- desktop/ .github/workflows/ci.yml; then
+            exit 0
+          fi
+          ./desktop/fetch.sh
+          ./desktop/check.sh
 
   baseline:
     if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha != ''

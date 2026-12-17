@@ -6,9 +6,9 @@ changes, runs your checks and shows you exactly what it did. It should be
 fast enough to feel like a native command, careful enough to trust with
 real work and open enough to fit the tools you already use.
 
-The terminal agent comes first. The same engine should later serve
-editors, a desktop workspace, scripts, CI and remote clients without a
-second implementation.
+The terminal agent comes first. The [macOS workspace](../desktop/README.md)
+uses the same engine. Editors, scripts, CI and remote clients should be
+able to use it too.
 
 ## What working with Axio should feel like
 
@@ -84,7 +84,7 @@ the capability specification and earns its place with evidence.
 
 ## Deliberately later
 
-Desktop, mobile, voice, hosted services, a public extension catalogue and
+Desktop distribution, mobile, voice, hosted services, a public extension catalogue and
 team features stay out of the first releases. The engine and protocol must
 not prevent them. Reconsider each when the terminal workflow is a reliable
 daily tool and a concrete user need or partner asks for it.

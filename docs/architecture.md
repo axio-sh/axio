@@ -21,6 +21,20 @@ the codecs through the runtime's providers. Core depends only on
 `serde_json` to check tool arguments. All six packages share one
 lockfile and set `publish = false`.
 
+The [macOS app](../desktop/README.md) is a separate Cargo workspace.
+GPUI and AppKit own the window and native text view. For each confirmed
+turn the [agent adapter](../desktop/src/agent.rs) starts the bundled
+CLI in the project directory, passes the prompt on stdin and reads the
+versioned JSON Lines stream. The CLI owns credentials, tool permissions
+and session storage. The adapter denies `shell`, `write_file` and
+`edit_file` and checks the final result against the turn and process
+outcomes. Stop sends SIGINT before a bounded wait for cleanup.
+
+The [terminal](../desktop/src/terminal.rs) runs a separate user-controlled
+zsh on a pseudoterminal. The app uses libc for the PTY and vt100 for the
+screen. Neither the terminal screen nor unsaved editor buffers enter
+the prompt automatically. The app needs no background service.
+
 This page records what is built. The [target architecture](target-architecture.md)
 describes the proposed direction.
 

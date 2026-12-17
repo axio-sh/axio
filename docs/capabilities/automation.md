@@ -50,7 +50,7 @@ permission modes keep working names until the first terminal release.
 | AUT-034 | Hands-free voice mode |  | 14 | Deferred |
 | AUT-035 | Scoped worker command |  | 13 | Planned |
 | AUT-036 | CI review workflow |  | 14 | Deferred |
-| AUT-037 | Native desktop application |  | 14 | Deferred |
+| AUT-037 | Native desktop application |  | 14 | Partially implemented |
 | AUT-038 | Declared client capabilities |  | 10 | Planned |
 | AUT-039 | Versioned protocol with experimental opt-in |  | 10 | Planned |
 | AUT-040 | Published protocol schema |  | 10 | Planned |
@@ -694,13 +694,13 @@ permission modes keep working names until the first terminal release.
 
 - **Need.** A personal server hosting sessions for web, terminal and
   desktop clients.
-- **Behaviour.** Not planned now. Web and desktop clients are
-  deliberately later. Attaching more than one client to a local session
-  is covered by AUT-041.
+- **Behaviour.** The macOS app can use a local CLI process per turn.
+  A server remains deferred until a client needs persistent shared access.
+  Attaching multiple clients to one session is covered by AUT-041.
 - **Scope.** —
 - **Depends on.** AUT-041
 - **Acceptance.**
-  1. Reconsider when a desktop or web client is planned.
+  1. Reconsider when a client needs access across machines or process lifetimes.
 - **Verification.** Manual check
 - **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
 
@@ -758,16 +758,26 @@ permission modes keep working names until the first terminal release.
 
 ## AUT-037 · Native desktop application
 
-- **Need.** A desktop window for saved sessions.
-- **Behaviour.** Not planned. Desktop is deliberately later. The engine
-  and protocol must not prevent it.
-- **Scope.** —
-- **Depends on.** —
+- **Need.** Ask about a project and work on it manually in one window.
+- **Behaviour.** Keep a conversation, unsaved edits and a terminal per
+  project. Confirm before sending. Use the CLI's session store and show
+  whether a turn completed, stopped or failed.
+- **Scope.** Local macOS source build. Packaging for distribution is separate.
+- **Depends on.** AUT-007, AUT-008
 - **Acceptance.**
-  1. Reconsider when the terminal workflow is a reliable daily tool and a
-     concrete need is recorded.
-- **Verification.** Manual check
-- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+  1. Stream and interrupt turns, resume the same session and refuse agent
+     shell commands and writes.
+  2. Retain unsaved files across switches and detect conflicting disk edits.
+  3. Run, resize and interrupt a separate manual terminal in each project.
+  4. Find and reopen saved sessions in the window after restart.
+- **Verification.** Run `./desktop/check.sh` on macOS. The
+  [scripted agent tests](../../desktop/src/agent/tests.rs),
+  [editor tests](../../desktop/src/project.rs) and
+  [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3. Use the
+  Nocturne walkthrough for a manual check of the window.
+- **Stage.** 14 · **Status.** Partially implemented. Reopening saved
+  sessions after restart still requires the CLI.
+  **Docs.** [Desktop guide](../../desktop/README.md)
 
 ## AUT-038 · Declared client capabilities
 

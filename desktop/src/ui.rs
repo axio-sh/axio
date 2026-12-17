@@ -1,0 +1,1137 @@
+use super::*;
+use gpui::{
+    AnyElement, Div, FontWeight, PathBuilder, Render, Role, Stateful, WindowControlArea, canvas,
+    div, linear_color_stop, linear_gradient, rgb, rgba,
+};
+
+const INK: u32 = 0xf0f2f7;
+const MUTED: u32 = 0xa3acbf;
+const PANEL: u32 = 0x101115;
+const RULE: u32 = 0x2b2e37;
+const BLUE: u32 = 0x9ab9ff;
+
+struct ResizeSidebar;
+pub(super) fn sidebar_width(wanted: gpui::Pixels, viewport: gpui::Pixels) -> gpui::Pixels {
+    let minimum = px(198.);
+    wanted.clamp(minimum, (viewport - px(510.)).clamp(minimum, px(420.)))
+}
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+fn column() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+fn muted(label: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(label.into())
+}
+fn dot(color: u32) -> Div {
+    div()
+        .size(px(7.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(color))
+}
+fn mark(d: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x * d / 48.), px(y * d / 48.));
+            for (color, pts) in [
+                (0xb7d3ff, [(0., 41.), (19., 7.), (29., 7.), (10., 41.)]),
+                (0x507df8, [(19., 7.), (29., 7.), (48., 41.), (38., 41.)]),
+                (0x81a9ff, [(14., 41.), (24., 23.), (34., 41.), (24., 38.)]),
+            ] {
+                let mut b = PathBuilder::fill();
+                b.move_to(at(pts[0].0, pts[0].1));
+                for (x, y) in &pts[1..] {
+                    b.line_to(at(*x, *y));
+                }
+                b.close();
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, rgb(color))
+                }
+            }
+        },
+    )
+    .size(px(d))
+    .flex_shrink_0()
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Folder,
+    Note,
+    Sidebar,
+    File,
+    Reload,
+    Up,
+    Diff,
+    Copy,
+    Save,
+    Pen,
+    Reveal,
+    Moon,
+    Terminal,
+    Stop,
+    Expand,
+    Down,
+}
+fn icon(which: Icon) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let lines: &[&[(i8, i8)]] = match which {
+                Icon::Terminal => &[
+                    &[(1, 3), (17, 3), (17, 15), (1, 15), (1, 3)],
+                    &[(4, 6), (7, 9), (4, 12)],
+                    &[(9, 12), (14, 12)],
+                ],
+                Icon::Stop => &[&[(4, 4), (14, 4), (14, 14), (4, 14), (4, 4)]],
+                Icon::Expand => &[
+                    &[(2, 8), (2, 3), (7, 3)],
+                    &[(11, 3), (16, 3), (16, 8)],
+                    &[(2, 11), (2, 15), (7, 15)],
+                    &[(11, 15), (16, 15), (16, 11)],
+                ],
+                Icon::Down => &[&[(4, 7), (9, 12), (14, 7)]],
+                Icon::Folder => &[
+                    &[(2, 14), (2, 3), (7, 3), (9, 5), (15, 5), (15, 7)],
+                    &[(2, 14), (4, 7), (16, 7), (14, 14), (2, 14)],
+                ],
+                Icon::Note => &[
+                    &[(9, 3), (3, 3), (3, 15), (15, 15), (15, 9)],
+                    &[(7, 11), (8, 8), (14, 2), (16, 4), (10, 10), (7, 11)],
+                ],
+                Icon::Sidebar => &[
+                    &[(2, 3), (16, 3), (16, 15), (2, 15), (2, 3)],
+                    &[(7, 3), (7, 15)],
+                ],
+                Icon::File => &[
+                    &[(4, 2), (10, 2), (14, 6), (14, 16), (4, 16), (4, 2)],
+                    &[(10, 2), (10, 6), (14, 6)],
+                    &[(6, 9), (12, 9)],
+                    &[(6, 12), (10, 12)],
+                ],
+                Icon::Reload => &[
+                    &[
+                        (15, 7),
+                        (12, 4),
+                        (8, 3),
+                        (5, 4),
+                        (3, 7),
+                        (3, 11),
+                        (6, 14),
+                        (10, 15),
+                        (14, 13),
+                        (15, 11),
+                    ],
+                    &[(15, 3), (15, 7), (11, 7)],
+                ],
+                Icon::Up => &[&[(4, 8), (9, 3), (14, 8)], &[(9, 3), (9, 15)]],
+                Icon::Diff => &[
+                    &[(2, 5), (8, 5)],
+                    &[(5, 2), (5, 8)],
+                    &[(2, 15), (16, 3)],
+                    &[(10, 13), (16, 13)],
+                ],
+                Icon::Copy => &[
+                    &[(6, 6), (15, 6), (15, 16), (6, 16), (6, 6)],
+                    &[(3, 12), (3, 2), (12, 2), (12, 4)],
+                ],
+                Icon::Save => &[
+                    &[(3, 3), (12, 3), (15, 6), (15, 15), (3, 15), (3, 3)],
+                    &[(6, 15), (6, 10), (12, 10), (12, 15)],
+                    &[(6, 3), (6, 7), (11, 7), (11, 3)],
+                ],
+                Icon::Pen => &[
+                    &[(3, 15), (4, 11), (13, 2), (16, 5), (7, 14), (3, 15)],
+                    &[(11, 4), (14, 7)],
+                ],
+                Icon::Reveal => &[
+                    &[(9, 3), (15, 3), (15, 9)],
+                    &[(15, 3), (7, 11)],
+                    &[(6, 4), (3, 4), (3, 15), (14, 15), (14, 12)],
+                ],
+                Icon::Moon => &[&[
+                    (10, 2),
+                    (6, 3),
+                    (3, 6),
+                    (3, 11),
+                    (6, 14),
+                    (10, 15),
+                    (14, 13),
+                    (16, 9),
+                    (13, 10),
+                    (10, 9),
+                    (8, 6),
+                    (10, 2),
+                ]],
+            };
+            let mut path = PathBuilder::stroke(px(1.25));
+            let at = |(x, y): (i8, i8)| bounds.origin + point(px(x as f32), px(y as f32));
+            for line in lines {
+                path.move_to(at(line[0]));
+                for &p in &line[1..] {
+                    path.line_to(at(p));
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(0xc5d3f0))
+            }
+        },
+    )
+    .size(px(18.))
+    .flex_shrink_0()
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    glyph: Icon,
+    cmd: Command,
+    cx: &mut Context<Axio>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let save = matches!(cmd, Command::Save | Command::Ask);
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|s| s.bg(rgb(0x345399)))
+        .gap(px(8.))
+        .h(px(32.))
+        .px(px(9.))
+        .rounded(px(7.))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .hover(move |s| {
+            s.bg(if save {
+                rgb(0x4271e0)
+            } else {
+                rgba(0xffffff18)
+            })
+        })
+        .active(move |s| {
+            s.bg(if save {
+                rgb(0x284da9)
+            } else {
+                rgba(0xffffff26)
+            })
+        })
+        .child(icon(glyph))
+        .when(!label.is_empty(), |d| {
+            d.child(div().min_w_0().truncate().child(label))
+        })
+        .on_click(cx.listener(move |app, _, window, cx| app.act(cmd.clone(), window, cx)))
+}
+fn primary(b: Stateful<Div>) -> Stateful<Div> {
+    b.bg(rgb(0x345fcc))
+        .text_color(rgb(0xffffff))
+        .font_weight(FontWeight::MEDIUM)
+}
+fn name(p: &Path) -> String {
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+fn drag() -> Div {
+    row()
+        .min_w_0()
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag)
+}
+
+impl Axio {
+    fn navigation(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.project();
+        let mut list = column()
+            .id("project-browser")
+            .flex_1()
+            .overflow_y_scroll()
+            .gap(px(2.))
+            .child(
+                button(
+                    "open",
+                    if self.index == 0 && !p.note.is_empty() {
+                        "Move draft…"
+                    } else {
+                        "Open project"
+                    },
+                    Icon::Folder,
+                    Command::Pick,
+                    cx,
+                )
+                .child(div().flex_1())
+                .child(muted("⌘O")),
+            )
+            .child(
+                button(
+                    "note",
+                    if self.index == 0 {
+                        "Scratchpad"
+                    } else {
+                        "Agent"
+                    },
+                    Icon::Note,
+                    Command::Draft,
+                    cx,
+                )
+                .when(p.active.is_none(), |s| s.bg(rgba(0xffffff16)))
+                .when(!p.note.is_empty(), |s| s.child(dot(BLUE)))
+                .child(div().flex_1())
+                .child(muted("⌘N")),
+            )
+            .child(
+                muted("Projects")
+                    .ml(px(10.))
+                    .mt(px(24.))
+                    .mb(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        if self.index != 0 {
+            list = list.child(
+                button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
+                    .when(self.projects[0].dirty(), |s| s.child(dot(BLUE))),
+            );
+        }
+        for (i, project) in self.projects.iter().enumerate().skip(1) {
+            list = list.child(
+                button(
+                    format!("project-{i}"),
+                    name(&project.root),
+                    Icon::Folder,
+                    Command::Project(i),
+                    cx,
+                )
+                .when(self.index == i, |s| {
+                    s.bg(rgba(0x7297ff36)).font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(project.dirty(), |s| s.child(dot(BLUE)))
+                .when(project.work.busy(), |s| s.child(dot(0x83daba))),
+            );
+        }
+        if self
+            .sample
+            .as_ref()
+            .is_some_and(|path| !self.projects.iter().any(|p| p.root == *path))
+        {
+            list = list.child(
+                button("example", "Nocturne", Icon::Moon, Command::Sample, cx)
+                    .child(div().flex_1())
+                    .child(muted("Sample")),
+            );
+        }
+        if self.index != 0 {
+            let unsaved: Vec<_> = p
+                .buffers
+                .iter()
+                .filter(|(key, b)| b.dirty() && !p.entries.iter().any(|e| e.0 == **key))
+                .collect();
+            if !unsaved.is_empty() {
+                list = list.child(muted("Unsaved elsewhere").ml(px(10.)).mt(px(16.)));
+                for (key, _) in unsaved {
+                    list = list.child(
+                        button(
+                            format!("edited-{key}"),
+                            key.clone(),
+                            Icon::File,
+                            Command::File(key.clone()),
+                            cx,
+                        )
+                        .child(dot(BLUE)),
+                    );
+                }
+            }
+            list = list.child(
+                row()
+                    .mt(px(20.))
+                    .pl(px(10.))
+                    .child(muted("Files").font_weight(FontWeight::SEMIBOLD))
+                    .child(div().flex_1())
+                    .child(
+                        button("refresh", "", Icon::Reload, Command::Refresh, cx)
+                            .aria_label("Refresh files"),
+                    ),
+            );
+            if let Some(parent) = p.folder.parent() {
+                list = list.child(button(
+                    "up",
+                    format!("Up from {}", name(&p.folder)),
+                    Icon::Up,
+                    Command::Folder(parent.to_owned()),
+                    cx,
+                ));
+            }
+            for (path, folder) in &p.entries {
+                let (glyph, cmd) = if *folder {
+                    (Icon::Folder, Command::Folder(path.into()))
+                } else {
+                    (Icon::File, Command::File(path.clone()))
+                };
+                list = list.child(
+                    button(
+                        format!("file-{path}"),
+                        name(Path::new(path)),
+                        glyph,
+                        cmd,
+                        cx,
+                    )
+                    .when(p.active.as_ref() == Some(path), |s| s.bg(rgba(0xffffff1d)))
+                    .when(
+                        p.buffers.get(path).is_some_and(project::Buffer::dirty),
+                        |s| s.child(dot(BLUE)),
+                    ),
+                );
+            }
+            if p.entries.is_empty() {
+                list = list.child(muted("No visible files").ml(px(10.)))
+            }
+            if p.truncated {
+                list = list.child(muted("Showing 500 items").ml(px(10.)))
+            }
+        }
+
+        column()
+            .w(width - px(6.))
+            .h_full()
+            .px(px(12.))
+            .flex_shrink_0()
+            .bg(linear_gradient(
+                163.,
+                linear_color_stop(rgb(0x1b429d), 0.),
+                linear_color_stop(rgb(0x151822), 0.66),
+            ))
+            .child(row().h(px(58.)).flex_shrink_0().child(drag()).child(
+                button("hide", "", Icon::Sidebar, Command::Sidebar, cx).aria_label("Hide sidebar"),
+            ))
+            .child(
+                row()
+                    .px(px(9.))
+                    .mb(px(22.))
+                    .gap(px(9.))
+                    .child(mark(25.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(19.))
+                            .child("Axio"),
+                    ),
+            )
+            .child(list)
+            .child(
+                row()
+                    .h(px(50.))
+                    .flex_shrink_0()
+                    .pl(px(10.))
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(rgba(0xffffff19))
+                    .child(dot(0x82d9bd))
+                    .child(muted("On this Mac")),
+            )
+            .into_any_element()
+    }
+    fn draft(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.project();
+        let action = if self.index == 0 {
+            button(
+                "choose",
+                if p.note.is_empty() {
+                    "Open project"
+                } else {
+                    "Move draft to project…"
+                },
+                Icon::Folder,
+                Command::Pick,
+                cx,
+            )
+        } else {
+            button("show", "Show in Finder", Icon::Reveal, Command::Reveal, cx)
+        };
+        column()
+            .flex_1()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .px(px(26.))
+            .child(mark(48.))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mt(px(18.))
+                    .mb(px(32.))
+                    .child(if self.index == 0 {
+                        "What should we work on?"
+                    } else {
+                        "What’s the next change?"
+                    }),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .max_w(px(728.))
+                    .rounded(px(16.))
+                    .bg(rgb(0x1d1f26))
+                    .border_1()
+                    .border_color(rgb(0x424a5e))
+                    .p(px(6.))
+                    .gap(px(4.))
+                    .child(div().w_full().h(px(88.)).child(self.editor.view.clone()))
+                    .child(
+                        row()
+                            .px(px(5.))
+                            .pb(px(4.))
+                            .gap(px(8.))
+                            .child(action)
+                            .child(div().flex_1())
+                            .child(if p.note.is_empty() {
+                                muted("Local draft").mr(px(10.)).into_any_element()
+                            } else {
+                                primary(button(
+                                    "write",
+                                    "Save draft…",
+                                    Icon::Save,
+                                    Command::Save,
+                                    cx,
+                                ))
+                                .into_any_element()
+                            }),
+                    ),
+            )
+            .child(
+                row()
+                    .mt(px(14.))
+                    .gap(px(12.))
+                    .h(px(32.))
+                    .text_color(rgb(0xc1c8d8))
+                    .when(self.index == 0 && self.sample.is_some(), |s| {
+                        s.child(button(
+                            "try",
+                            "Try Nocturne",
+                            Icon::Moon,
+                            Command::Sample,
+                            cx,
+                        ))
+                    })
+                    .when(self.index != 0, |s| {
+                        s.child(muted("Pick a file in the sidebar to edit it."))
+                    }),
+            )
+            .into_any_element()
+    }
+    fn file(&self, cx: &mut Context<Self>) -> AnyElement {
+        let b = self.project().current().unwrap();
+        let info = if self.review {
+            if b.dirty() {
+                "Reviewing edits since opening or saving"
+            } else {
+                "No edits to review"
+            }
+        } else if b.dirty() {
+            "Unsaved edits"
+        } else {
+            "Unmodified"
+        };
+        column()
+            .flex_1()
+            .w_full()
+            .bg(rgb(0x12141a))
+            .child(
+                row()
+                    .h(px(48.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(rgb(RULE))
+                    .child(if self.review {
+                        button("edit", "Back to editor", Icon::Pen, Command::Review, cx)
+                    } else {
+                        button("review", "Review edits", Icon::Diff, Command::Review, cx)
+                    })
+                    .child(div().flex_1())
+                    .child(button(
+                        "reload-file",
+                        "Reload",
+                        Icon::Reload,
+                        Command::Reload,
+                        cx,
+                    ))
+                    .child(button(
+                        "copy",
+                        "Save copy…",
+                        Icon::Copy,
+                        Command::CopyTo,
+                        cx,
+                    ))
+                    .when(b.dirty(), |s| {
+                        s.child(primary(button(
+                            "save",
+                            "Save",
+                            Icon::Save,
+                            Command::Save,
+                            cx,
+                        )))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .mx_0()
+                    .child(self.editor.view.clone()),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .h(px(36.))
+                    .border_t_1()
+                    .border_color(rgb(RULE))
+                    .px(px(18.))
+                    .gap(px(8.))
+                    .child(dot(if b.dirty() { BLUE } else { 0x8390a8 }))
+                    .child(muted(info))
+                    .child(div().flex_1())
+                    .child(muted(format!(
+                        "{} lines   ·   UTF-8",
+                        b.text.lines().count()
+                    ))),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Axio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let width = sidebar_width(self.sidebar_width, viewport.width);
+        let area = viewport.width - if self.sidebar { width } else { px(0.) } - px(46.);
+        let term_height = if self.work().expanded {
+            viewport.height - px(68.)
+        } else {
+            (viewport.height * 0.405).min(px(370.))
+        };
+        if self.work().panel
+            && let Some(t) = self.work_mut().shell.as_mut()
+        {
+            t.resize(
+                ((f32::from(term_height) - 48.) / 18.).clamp(3., 120.) as u16,
+                (f32::from(area) / 7.85).clamp(25., 320.) as u16,
+            );
+        }
+        let p = self.project();
+        let title = if self.index == 0 {
+            "Scratchpad".into()
+        } else {
+            name(&p.root)
+        };
+        let head = row()
+            .flex_shrink_0()
+            .h(px(49.))
+            .px(px(12.))
+            .gap(px(8.))
+            .when(!self.sidebar, |h| {
+                h.pl(px(82.)).child(
+                    button("reopen", "", Icon::Sidebar, Command::Sidebar, cx)
+                        .aria_label("Show sidebar"),
+                )
+            })
+            .child(
+                drag()
+                    .pl(px(6.))
+                    .gap(px(9.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .when_some(p.active.clone(), |r, file| {
+                        r.child(muted("/"))
+                            .child(div().truncate().text_color(rgb(0xc3cbe0)).child(file))
+                    }),
+            )
+            .when(
+                self.index != 0 && (p.active.is_some() || p.work.expanded),
+                |h| {
+                    h.child(button(
+                        "agent",
+                        if p.work.agent.running() {
+                            "Working…"
+                        } else {
+                            "Agent"
+                        },
+                        Icon::Note,
+                        Command::Draft,
+                        cx,
+                    ))
+                },
+            )
+            .child(
+                button(
+                    "terminal",
+                    "Terminal",
+                    Icon::Terminal,
+                    Command::Terminal,
+                    cx,
+                )
+                .when(p.work.panel, |s| s.bg(rgb(0x263352)))
+                .when(
+                    !p.work.panel
+                        && p.work
+                            .shell
+                            .as_ref()
+                            .is_some_and(terminal::Terminal::running),
+                    |s| s.child(dot(0x80ddbb)),
+                ),
+            )
+            .when(self.index != 0, |h| {
+                h.child(
+                    button("finder", "", Icon::Reveal, Command::Reveal, cx)
+                        .aria_label("Show project in Finder"),
+                )
+            });
+        let page = column()
+            .flex_1()
+            .h_full()
+            .bg(rgb(PANEL))
+            .overflow_hidden()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(0x262932))
+            .child(head)
+            .when(!p.work.expanded, |d| {
+                d.child(if p.active.is_some() {
+                    self.file(cx)
+                } else if self.index != 0 {
+                    self.conversation(cx)
+                } else {
+                    self.draft(cx)
+                })
+            })
+            .when(p.work.panel, |d| {
+                d.child(self.terminal_panel(term_height, window, cx))
+            })
+            .when(!self.notice.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(px(18.))
+                        .py(px(10.))
+                        .bg(rgb(0x222a3e))
+                        .child(self.notice.clone()),
+                )
+            });
+        macro_rules! handle {
+            ($action:ty,$cmd:ident) => {
+                cx.listener(|app, _: &$action, window, cx| app.act(Command::$cmd, window, cx))
+            };
+        }
+        row()
+            .size_full()
+            .bg(rgb(0x151822))
+            .text_color(rgb(INK))
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .on_action(handle!(ShowTerminal, Terminal))
+            .on_action(handle!(AskAgent, Ask))
+            .on_action(handle!(StopAgent, Stop))
+            .on_action(handle!(Open, Pick))
+            .on_action(handle!(Save, Save))
+            .on_action(handle!(CopyTo, CopyTo))
+            .on_action(handle!(Review, Review))
+            .on_action(handle!(Reload, Reload))
+            .on_action(handle!(Draft, Draft))
+            .on_action(handle!(Sidebar, Sidebar))
+            .on_action(handle!(Close, Close))
+            .on_action(handle!(Quit, Close))
+            .on_action(handle!(Narrower, Narrower))
+            .on_action(handle!(Wider, Wider))
+            .when(self.sidebar, |s| {
+                s.child(self.navigation(width, cx)).child(
+                    div()
+                        .id("sidebar-divider")
+                        .w(px(6.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .cursor_col_resize()
+                        .hover(|s| s.bg(rgba(0x83aaff66)))
+                        .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+                        .on_drag_move::<ResizeSidebar>(cx.listener(
+                            |app, ev: &gpui::DragMoveEvent<ResizeSidebar>, window, cx| {
+                                app.sidebar_width = sidebar_width(
+                                    ev.event.position.x + px(3.),
+                                    window.viewport_size().width,
+                                );
+                                cx.notify();
+                            },
+                        )),
+                )
+            })
+            .child(
+                row()
+                    .h_full()
+                    .min_w_0()
+                    .flex_1()
+                    .py(px(7.))
+                    .pr(px(7.))
+                    .when(!self.sidebar, |s| s.pl(px(7.)))
+                    .child(page),
+            )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_leaves_space_for_review_at_the_minimum_window_width() {
+    assert_eq!(sidebar_width(px(410.), px(730.)), px(220.));
+    assert_eq!(sidebar_width(px(36.), px(1080.)), px(198.));
+    assert_eq!(sidebar_width(px(310.), px(950.)), px(310.));
+    assert_eq!(sidebar_width(px(720.), px(1600.)), px(420.));
+}
+
+fn ansi_color(color: vt100::Color, base: u32) -> u32 {
+    const PALETTE: [u32; 16] = [
+        0x282c36, 0xff8895, 0x81dcb1, 0xe7c075, 0x78aaff, 0xcba4ff, 0x72d6e3, 0xdadfe8, 0x8590a7,
+        0xffa8a5, 0xa7f2ca, 0xffda89, 0x98c0ff, 0xe1bfff, 0xadf4f5, 0xffffff,
+    ];
+    match color {
+        vt100::Color::Default => base,
+        vt100::Color::Rgb(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        vt100::Color::Idx(n) if n < 16 => PALETTE[n as usize],
+        vt100::Color::Idx(n) if n >= 232 => u32::from(8 + (n - 232) * 10) * 0x010101,
+        vt100::Color::Idx(n) => {
+            let c = |k: u8| if k == 0 { 0 } else { 55 + 40 * u32::from(k) };
+            let v = n - 16;
+            c(v / 36) << 16 | c(v / 6 % 6) << 8 | c(v % 6)
+        }
+    }
+}
+fn terminal_line(screen: &vt100::Screen, y: u16, focused: bool) -> gpui::StyledText {
+    let mut s = String::new();
+    let mut styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    let cursor = screen.cursor_position();
+    for x in 0..screen.size().1.get() {
+        let Some(c) = screen.cell(y, x) else { continue };
+        if c.is_wide_continuation() {
+            continue;
+        }
+        let from = s.len();
+        s.push_str(if c.has_contents() { c.contents() } else { " " });
+        let mut fg = ansi_color(c.fgcolor(), 0xdbe1ef);
+        let mut bg = ansi_color(c.bgcolor(), 0x101217);
+        if c.inverse() {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if focused && screen.scrollback() == 0 && !screen.hide_cursor() && cursor == (y, x) {
+            fg = 0x101217;
+            bg = BLUE;
+        }
+        let style = gpui::HighlightStyle {
+            color: Some(rgb(fg).into()),
+            background_color: Some(rgb(bg).into()),
+            font_weight: c.bold().then_some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        if let Some((range, prev)) = styles.last_mut()
+            && *prev == style
+        {
+            range.end = s.len();
+        } else {
+            styles.push((from..s.len(), style));
+        }
+    }
+    gpui::StyledText::new(s).with_highlights(styles)
+}
+
+impl Axio {
+    fn terminal_panel(
+        &self,
+        height: gpui::Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shell = self.work().shell.as_ref().unwrap();
+        let screen = shell.parser.screen();
+        let focused = self.terminal_focus.is_focused(window) && shell.running();
+        let mut title = row()
+            .px(px(12.))
+            .h(px(40.))
+            .flex_shrink_0()
+            .gap(px(7.))
+            .child(icon(Icon::Terminal))
+            .child(div().font_weight(FontWeight::MEDIUM).child("zsh"))
+            .child(
+                muted(match shell.exit {
+                    Some(code) => format!("Exited {code}"),
+                    None if screen.scrollback() > 0 => format!("{} lines up", screen.scrollback()),
+                    None => name(&self.project().root),
+                })
+                .truncate(),
+            )
+            .child(div().flex_1());
+        title = title
+            .child(if shell.running() {
+                button("int", "Interrupt", Icon::Stop, Command::Interrupt, cx)
+            } else {
+                button("newsh", "Restart", Icon::Reload, Command::Restart, cx)
+            })
+            .child(
+                button("max", "", Icon::Expand, Command::Expand, cx).aria_label(
+                    if self.work().expanded {
+                        "Restore split"
+                    } else {
+                        "Expand terminal"
+                    },
+                ),
+            )
+            .child(
+                button("hide-term", "", Icon::Down, Command::Terminal, cx)
+                    .aria_label("Hide terminal"),
+            );
+        let content = column()
+            .id("terminal-grid")
+            .track_focus(&self.terminal_focus)
+            .role(Role::Terminal)
+            .aria_label("Project shell")
+            .flex_1()
+            .px(px(13.))
+            .overflow_hidden()
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|app, _, window, cx| {
+                    window.focus(&app.terminal_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, window, cx| {
+                if let Some(bytes) = app
+                    .work()
+                    .shell
+                    .as_ref()
+                    .and_then(|t| terminal::key_bytes(&e.keystroke, t.parser.screen()))
+                {
+                    app.send_keys(&bytes, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|app, _: &Paste, window, cx| {
+                if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    if let Some(bytes) = app
+                        .work()
+                        .shell
+                        .as_ref()
+                        .and_then(|t| terminal::paste_bytes(&s, t.parser.screen()))
+                    {
+                        app.send_keys(&bytes, window, cx);
+                    } else {
+                        app.notice =
+                            "Paste a single line or use a program with bracketed paste.".into();
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_action(cx.listener(|app, _: &Copy, _, cx| {
+                if let Some(t) = &app.work().shell {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        t.parser.screen().contents(),
+                    ));
+                }
+            }))
+            .on_scroll(cx.listener(|app, e: &gpui::ScrollEvent, _, cx| {
+                let dy = f32::from(e.delta.pixel_delta(px(18.)).y);
+                if let Some(t) = &mut app.work_mut().shell
+                    && dy.abs() >= 1.
+                {
+                    let screen = t.parser.screen_mut();
+                    let offset = (screen.scrollback() as isize + (dy / 12.).round() as isize).max(0)
+                        as usize;
+                    screen.set_scrollback(offset);
+                    cx.notify();
+                }
+            }))
+            .children((0..screen.size().0.get()).map(|y| {
+                div()
+                    .h(px(18.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(terminal_line(screen, y, focused))
+            }));
+        column()
+            .w_full()
+            .h(height)
+            .flex_shrink_0()
+            .bg(rgb(0x101217))
+            .border_t_1()
+            .border_color(rgb(if focused { 0x476098 } else { RULE }))
+            .child(title)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn conversation(&self, cx: &mut Context<Self>) -> AnyElement {
+        let work = self.work();
+        let a = &work.agent;
+        let mut messages = column()
+            .id(format!("turns-{}", self.index))
+            .track_scroll(&work.scroll)
+            .flex_1()
+            .overflow_y_scroll()
+            .w_full()
+            .gap(px(22.))
+            .pt(px(10.))
+            .pb(px(14.));
+        if a.history.is_empty() {
+            messages = messages
+                .justify_center()
+                .items_center()
+                .when(!work.panel, |s| s.child(mark(42.)))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("What should we work on?"),
+                )
+                .child(muted(
+                    "Axio can read saved project files. You control edits and commands.",
+                ));
+        }
+        for (i, answer) in a.history.iter().enumerate() {
+            messages = messages.child(
+                column()
+                    .gap(px(10.))
+                    .flex_shrink_0()
+                    .child(
+                        row().justify_end().child(
+                            div()
+                                .max_w(gpui::relative(0.9))
+                                .rounded(px(12.))
+                                .bg(rgb(0x202839))
+                                .px(px(14.))
+                                .py(px(10.))
+                                .text_size(px(14.))
+                                .child(answer.prompt.clone()),
+                        ),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(mark(18.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Axio"))
+                            .child(
+                                muted(answer.status)
+                                    .when(answer.complete(), |s| s.text_color(rgb(0x85d7ba))),
+                            )
+                            .child(div().flex_1())
+                            .when(!answer.text.is_empty(), |s| {
+                                s.child(
+                                    button(
+                                        format!("copy-reply-{i}"),
+                                        "",
+                                        Icon::Copy,
+                                        Command::CopyAnswer(i),
+                                        cx,
+                                    )
+                                    .aria_label("Copy reply"),
+                                )
+                            }),
+                    )
+                    .when(
+                        !answer.complete() && !a.running() && self.project().note.is_empty(),
+                        |s| {
+                            s.child(row().child(button(
+                                format!("reuse-{i}"),
+                                "Use prompt again",
+                                Icon::Pen,
+                                Command::ReusePrompt(i),
+                                cx,
+                            )))
+                        },
+                    )
+                    .when(!answer.tools.is_empty(), |s| {
+                        s.child(muted(answer.tools.join("  ·  ")))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(22.))
+                            .child(answer.text.clone()),
+                    ),
+            );
+        }
+        let model = if work::scripted() {
+            "Offline fixture"
+        } else if a.chatgpt {
+            "ChatGPT · gpt-6-luna"
+        } else {
+            "Default model"
+        };
+        let mut controls = row().pb(px(3.)).px(px(4.)).gap(px(3.));
+        if work::scripted() || a.running() {
+            controls = controls.child(muted(model).ml(px(8.)));
+        } else {
+            controls = controls.child(
+                button("model", model, Icon::Down, Command::Model, cx)
+                    .aria_label("Switch between default model and ChatGPT"),
+            );
+        }
+        controls = controls
+            .child(div().flex_1())
+            .when(a.session.is_some(), |s| {
+                s.child(
+                    button("copy-id", "", Icon::Copy, Command::CopySession, cx)
+                        .aria_label("Copy session ID"),
+                )
+            })
+            .when(!a.running() && !a.history.is_empty(), |s| {
+                s.child(button("newchat", "New", Icon::Note, Command::NewChat, cx))
+            })
+            .child(if a.running() {
+                button("stop", "Stop", Icon::Stop, Command::Stop, cx).bg(rgb(0x763d50))
+            } else {
+                primary(button("send", "Send", Icon::Up, Command::Ask, cx))
+            });
+        let composer = column()
+            .bg(rgb(0x1d1f26))
+            .border_1()
+            .border_color(rgb(0x41495b))
+            .rounded(px(13.))
+            .p(px(6.))
+            .gap(px(2.))
+            .flex_shrink_0()
+            .w_full()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(if work.panel { 48. } else { 82. }))
+                    .child(self.editor.view.clone()),
+            )
+            .child(controls);
+        column()
+            .flex_1()
+            .items_center()
+            .px(px(20.))
+            .pb(px(14.))
+            .child(
+                column()
+                    .w_full()
+                    .max_w(px(738.))
+                    .flex_1()
+                    .child(messages)
+                    .child(composer),
+            )
+            .into_any_element()
+    }
+}

@@ -12,10 +12,11 @@ should be made now, which can wait and what evidence would change them.
 One engine runs every conversation. Hosts present it. Everything a host
 can do goes through one command and event protocol, so a feature built
 for the terminal is also available to scripts, editors and future
-graphical or remote clients.
+graphical or remote clients. The [macOS source build](../desktop/README.md)
+already uses the print / JSONL path for single turns.
 
 ```text
-             terminal       print / JSONL      RPC (stdio)      ACP (stdio)     later: socket, desktop, remote
+             terminal       print / JSONL      RPC (stdio)      ACP (stdio)     later: socket, remote
                  │                │                 │                │                       │
                  └────────────────┴──── commands ───┴──── events ────┴───────────────────────┘
                                                     │
