@@ -1,4 +1,6 @@
 /target/
+/desktop/target/
+/desktop/*.app/
 .DS_Store
 Thumbs.db
 __pycache__/
