@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Use Axio Desktop without a pointer. Tab and Shift-Tab reach every control with a visible focus ring, Control-Tab moves between the sidebar, chat, side pane and terminal, and text and focus colours meet contrast minimums. ⌘N now starts a chat, ⌘L focuses the prompt, ⇧⌘E focuses the open file and ⌘W closes the open pane before the window. ([#210](https://github.com/umbral-au/axio/pull/210))
 - Reopen saved chats in Axio Desktop, keep separate drafts and review tracked changes beside a conversation. Undo and redo apply only to the focused editor. ([#206](https://github.com/umbral-au/axio/pull/206))
 - Build [Axio Desktop for macOS](desktop/README.md) from source to ask about saved project files, review manual edits and use a project terminal in one window. ([#204](https://github.com/umbral-au/axio/pull/204))
 - Save terminal preferences for one folder with `/settings workspace` and restore global defaults with `/settings reset-workspace`. ([#202](https://github.com/umbral-au/axio/pull/202))

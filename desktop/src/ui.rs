@@ -1,20 +1,15 @@
 mod dock;
 mod sidebar;
 use super::*;
-const MINT: u32 = 0x87dfbd;
 pub(super) fn dock_width(wanted: gpui::Pixels, available: gpui::Pixels) -> Option<gpui::Pixels> {
     (available >= px(802.)).then(|| wanted.clamp(px(386.), available - px(416.)))
 }
 use gpui::{
     AnyElement, Div, FontWeight, PathBuilder, Render, Role, Stateful, WindowControlArea, canvas,
-    div, linear_color_stop, linear_gradient, rgb, rgba,
+    div, linear_color_stop, linear_gradient, rgb,
 };
 
-const INK: u32 = 0xf0f2f7;
-const MUTED: u32 = 0xa3acbf;
-const PANEL: u32 = 0x101115;
-const RULE: u32 = 0x2b2e37;
-const BLUE: u32 = 0x9ab9ff;
+use theme::*;
 
 // Window padding, the page border and the header above the workspace.
 const CHROME: f32 = 68.;
@@ -47,21 +42,18 @@ fn column() -> Div {
 fn muted(label: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(TEXT_MUTED)
         .child(label.into())
 }
-fn dot(color: u32) -> Div {
-    div()
-        .size(px(7.))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(rgb(color))
+fn dot(color: gpui::Rgba) -> Div {
+    div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)
 }
 fn mark(d: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let at = |x: f32, y: f32| bounds.origin + point(px(x * d / 48.), px(y * d / 48.));
+            // The product mark keeps its own colours on every surface.
             for (color, pts) in [
                 (0xb7d3ff, [(0., 41.), (19., 7.), (29., 7.), (10., 41.)]),
                 (0x507df8, [(19., 7.), (29., 7.), (48., 41.), (38., 41.)]),
@@ -285,7 +277,7 @@ fn icon(which: Icon) -> impl IntoElement {
                 }
             }
             if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(0xc5d3f0))
+                window.paint_path(path, ICON)
             }
         },
     )
@@ -308,25 +300,27 @@ fn button(
         .aria_label(label.clone())
         .focusable()
         .tab_stop(true)
-        .focus_visible(|s| s.bg(rgb(0x345399)))
+        .border_2()
+        .border_color(CLEAR)
+        .focus_visible(|s| s.border_color(FOCUS_RING))
         .gap(px(8.))
         .h(px(32.))
-        .px(px(9.))
+        .px(px(7.))
         .rounded(px(7.))
         .flex_shrink_0()
         .cursor_pointer()
         .hover(move |s| {
             s.bg(if save {
-                rgb(0x4271e0)
+                ACTION_PRIMARY_HOVER
             } else {
-                rgba(0xffffff18)
+                SURFACE_HOVER
             })
         })
         .active(move |s| {
             s.bg(if save {
-                rgb(0x284da9)
+                ACTION_PRIMARY_ACTIVE
             } else {
-                rgba(0xffffff26)
+                SURFACE_ACTIVE
             })
         })
         .child(icon(glyph))
@@ -340,7 +334,7 @@ fn question(text: &str) -> Div {
         div()
             .max_w(gpui::relative(0.9))
             .rounded(px(13.))
-            .bg(rgb(0x20293b))
+            .bg(SURFACE_PROMPT)
             .px(px(14.))
             .py(px(9.))
             .text_size(px(14.))
@@ -348,9 +342,19 @@ fn question(text: &str) -> Div {
             .child(text.to_owned()),
     )
 }
+// The edge of a text input. The ring is a pixel wider than the resting edge
+// and the padding gives that pixel back, so nothing moves when focus arrives.
+fn input(padding: f32, focused: bool) -> Div {
+    let d = column().bg(SURFACE_INPUT);
+    if focused {
+        d.border_2().border_color(FOCUS_RING).p(px(padding - 1.))
+    } else {
+        d.border_1().border_color(BORDER_STRONG).p(px(padding))
+    }
+}
 fn primary(b: Stateful<Div>) -> Stateful<Div> {
-    b.bg(rgb(0x345fcc))
-        .text_color(rgb(0xffffff))
+    b.bg(ACTION_PRIMARY)
+        .text_color(ACTION_PRIMARY_TEXT)
         .font_weight(FontWeight::MEDIUM)
 }
 fn name(p: &Path) -> String {
@@ -384,7 +388,7 @@ fn drag() -> Div {
 }
 
 impl Axio {
-    fn draft(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn draft(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.project();
         let action = if self.index == 0 {
             button(
@@ -421,14 +425,10 @@ impl Axio {
                     }),
             )
             .child(
-                column()
+                input(6., self.editor.focused(window, cx))
                     .w_full()
                     .max_w(px(728.))
                     .rounded(px(16.))
-                    .bg(rgb(0x1b1d23))
-                    .border_1()
-                    .border_color(rgb(0x424a5e))
-                    .p(px(6.))
                     .gap(px(4.))
                     .child(div().w_full().h(px(88.)).child(self.editor.view.clone()))
                     .child(
@@ -457,7 +457,7 @@ impl Axio {
                     .mt(px(14.))
                     .gap(px(12.))
                     .h(px(32.))
-                    .text_color(rgb(0xc1c8d8))
+                    .text_color(TEXT_SECONDARY)
                     .when(self.index == 0 && self.sample.is_some(), |s| {
                         s.child(button(
                             "try",
@@ -473,7 +473,7 @@ impl Axio {
             )
             .into_any_element()
     }
-    fn file(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn file(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let b = self.project().current().unwrap();
         let info = if self.project().review {
             if b.dirty() {
@@ -489,7 +489,7 @@ impl Axio {
         column()
             .flex_1()
             .w_full()
-            .bg(rgb(0x12141a))
+            .bg(SURFACE_SUNKEN)
             .child(
                 row()
                     .h(px(48.))
@@ -497,7 +497,7 @@ impl Axio {
                     .gap(px(3.))
                     .flex_shrink_0()
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(BORDER_DEFAULT)
                     .child(if self.project().review {
                         button("edit", "Edit", Icon::Pen, Command::Review, cx)
                     } else {
@@ -527,7 +527,15 @@ impl Axio {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .mx_0()
+                    // Tab indents a file being edited. A review is read-only,
+                    // so there it moves focus like anywhere else.
+                    .when(!self.project().review, |s| s.key_context("FileEditor"))
+                    .border_2()
+                    .border_color(if self.document.focused(window, cx) {
+                        FOCUS_RING
+                    } else {
+                        CLEAR
+                    })
                     .child(self.document.view.clone()),
             )
             .child(
@@ -535,10 +543,14 @@ impl Axio {
                     .flex_shrink_0()
                     .h(px(36.))
                     .border_t_1()
-                    .border_color(rgb(RULE))
+                    .border_color(BORDER_DEFAULT)
                     .px(px(18.))
                     .gap(px(8.))
-                    .child(dot(if b.dirty() { BLUE } else { 0x8390a8 }))
+                    .child(dot(if b.dirty() {
+                        STATUS_INFO_FG
+                    } else {
+                        STATUS_NEUTRAL_FG
+                    }))
                     .child(muted(info))
                     .child(div().flex_1())
                     .child(muted(format!(
@@ -578,7 +590,7 @@ impl Render for Axio {
             .flex_shrink_0()
             .h(px(49.))
             .border_b_1()
-            .border_color(rgb(0x252831))
+            .border_color(BORDER_SUBTLE)
             .px(px(11.))
             .gap(px(4.))
             .when(!self.sidebar, |h| {
@@ -601,7 +613,7 @@ impl Render for Axio {
                 .child(
                     button("manage", "", Icon::More, Command::Manage, cx)
                         .aria_label("Chat options")
-                        .when(self.manage, |s| s.bg(rgb(0x253453))),
+                        .when(self.manage, |s| s.bg(SURFACE_SELECTED)),
                 )
                 .when(!chat_visible || p.work.expanded, |s| {
                     s.child(
@@ -614,22 +626,22 @@ impl Render for Axio {
                     |s| {
                         s.child(
                             button("stop-head", "Stop", Icon::Stop, Command::Stop, cx)
-                                .bg(rgb(0x763d50)),
+                                .bg(ACTION_DANGER),
                         )
                     },
                 )
                 .child(
                     button("files", "Files", Icon::Folder, Command::Files, cx)
                         .when(matches!(p.dock, Some(Dock::Files | Dock::Editor)), |s| {
-                            s.bg(rgb(0x253453))
+                            s.bg(SURFACE_SELECTED)
                         })
                         .when(p.buffers.values().any(project::Buffer::dirty), |s| {
-                            s.child(dot(BLUE))
+                            s.child(dot(STATUS_INFO_FG))
                         }),
                 )
                 .child(
                     button("changes", "Changes", Icon::Diff, Command::Changes, cx)
-                        .when(p.dock == Some(Dock::Changes), |s| s.bg(rgb(0x253453))),
+                        .when(p.dock == Some(Dock::Changes), |s| s.bg(SURFACE_SELECTED)),
                 );
         }
         head = head.child(
@@ -640,14 +652,14 @@ impl Render for Axio {
                 Command::Terminal,
                 cx,
             )
-            .when(p.work.panel, |s| s.bg(rgb(0x263352)))
+            .when(p.work.panel, |s| s.bg(SURFACE_SELECTED))
             .when(
                 !p.work.panel
                     && p.work
                         .shell
                         .as_ref()
                         .is_some_and(terminal::Terminal::running),
-                |s| s.child(dot(MINT)),
+                |s| s.child(dot(STATUS_SUCCESS_FG)),
             ),
         );
         let tools = row()
@@ -655,7 +667,7 @@ impl Render for Axio {
             .h(px(43.))
             .px(px(12.))
             .gap(px(3.))
-            .bg(rgb(0x171b23))
+            .bg(SURFACE_RAISED)
             .child(button(
                 "pin",
                 if p.chat().pinned { "Unpin" } else { "Pin" },
@@ -694,21 +706,23 @@ impl Render for Axio {
             .overflow_hidden()
             .when(chat_visible, |s| {
                 s.child(if self.index == 0 {
-                    self.draft(cx)
+                    self.draft(window, cx)
                 } else {
-                    self.conversation(cx)
+                    self.conversation(window, cx)
                 })
             })
             .when(split, |s| s.child(dock::divider(cx)))
-            .when(p.dock.is_some(), |s| s.child(self.dock(dock_size, cx)));
+            .when(p.dock.is_some(), |s| {
+                s.child(self.dock(dock_size, window, cx))
+            });
         let page = column()
             .flex_1()
             .h_full()
-            .bg(rgb(PANEL))
+            .bg(SURFACE_PANEL)
             .overflow_hidden()
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(0x262932))
+            .border_color(BORDER_SUBTLE)
             .child(head)
             .when(self.manage && self.index != 0, |s| s.child(tools))
             .when(!p.work.expanded, |d| d.child(content))
@@ -720,7 +734,7 @@ impl Render for Axio {
                     div()
                         .px(px(18.))
                         .py(px(10.))
-                        .bg(rgb(0x222a3e))
+                        .bg(STATUS_INFO_BG)
                         .child(self.notice.clone()),
                 )
             });
@@ -731,8 +745,9 @@ impl Render for Axio {
         }
         row()
             .size_full()
-            .bg(rgb(0x151822))
-            .text_color(rgb(INK))
+            .key_context("Axio")
+            .bg(SURFACE_CANVAS)
+            .text_color(TEXT_PRIMARY)
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_action(|_: &Undo, _, cx| editor::history(false, cx))
@@ -750,10 +765,24 @@ impl Render for Axio {
             .on_action(handle!(CopyTo, CopyTo))
             .on_action(handle!(Review, Review))
             .on_action(handle!(Reload, Reload))
-            .on_action(handle!(Draft, Draft))
+            .on_action(handle!(FocusChat, Draft))
+            .on_action(handle!(FocusFile, FocusFile))
+            .on_action(cx.listener(|app, _: &FocusNext, window, cx| {
+                app.act(Command::Step(true), window, cx)
+            }))
+            .on_action(cx.listener(|app, _: &FocusPrevious, window, cx| {
+                app.act(Command::Step(false), window, cx)
+            }))
+            .on_action(cx.listener(|app, _: &NextRegion, window, cx| {
+                app.act(Command::Region(true), window, cx)
+            }))
+            .on_action(cx.listener(|app, _: &PreviousRegion, window, cx| {
+                app.act(Command::Region(false), window, cx)
+            }))
             .on_action(handle!(Sidebar, Sidebar))
             .on_action(handle!(Close, Close))
-            .on_action(handle!(Quit, Close))
+            .on_action(handle!(CloseWindow, CloseWindow))
+            .on_action(handle!(Quit, CloseWindow))
             .on_action(handle!(Narrower, Narrower))
             .on_action(handle!(Wider, Wider))
             .when(self.sidebar, |s| {
@@ -764,7 +793,7 @@ impl Render for Axio {
                         .h_full()
                         .flex_shrink_0()
                         .cursor_col_resize()
-                        .hover(|s| s.bg(rgba(0x83aaff66)))
+                        .hover(|s| s.bg(SURFACE_GRIP))
                         .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
                         .on_drag_move::<ResizeSidebar>(cx.listener(
                             |app, ev: &gpui::DragMoveEvent<ResizeSidebar>, window, cx| {
@@ -813,13 +842,13 @@ fn terminal_leaves_the_composer_and_some_transcript_visible() {
     assert_eq!(terminal_height(px(774.), true), px(706.));
 }
 
-fn ansi_color(color: vt100::Color, base: u32) -> u32 {
+fn ansi_color(color: vt100::Color, base: gpui::Rgba) -> gpui::Rgba {
     const PALETTE: [u32; 16] = [
         0x282c36, 0xff8895, 0x81dcb1, 0xe7c075, 0x78aaff, 0xcba4ff, 0x72d6e3, 0xdadfe8, 0x8590a7,
         0xffa8a5, 0xa7f2ca, 0xffda89, 0x98c0ff, 0xe1bfff, 0xadf4f5, 0xffffff,
     ];
-    match color {
-        vt100::Color::Default => base,
+    rgb(match color {
+        vt100::Color::Default => return base,
         vt100::Color::Rgb(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
         vt100::Color::Idx(n) if n < 16 => PALETTE[n as usize],
         vt100::Color::Idx(n) if n >= 232 => u32::from(8 + (n - 232) * 10) * 0x010101,
@@ -828,7 +857,7 @@ fn ansi_color(color: vt100::Color, base: u32) -> u32 {
             let v = n - 16;
             c(v / 36) << 16 | c(v / 6 % 6) << 8 | c(v % 6)
         }
-    }
+    })
 }
 fn terminal_line(screen: &vt100::Screen, y: u16, focused: bool) -> gpui::StyledText {
     let mut s = String::new();
@@ -841,18 +870,18 @@ fn terminal_line(screen: &vt100::Screen, y: u16, focused: bool) -> gpui::StyledT
         }
         let from = s.len();
         s.push_str(if c.has_contents() { c.contents() } else { " " });
-        let mut fg = ansi_color(c.fgcolor(), 0xdbe1ef);
-        let mut bg = ansi_color(c.bgcolor(), 0x101217);
+        let mut fg = ansi_color(c.fgcolor(), TEXT_TERMINAL);
+        let mut bg = ansi_color(c.bgcolor(), SURFACE_TERMINAL);
         if c.inverse() {
             std::mem::swap(&mut fg, &mut bg);
         }
         if focused && screen.scrollback() == 0 && !screen.hide_cursor() && cursor == (y, x) {
-            fg = 0x101217;
-            bg = BLUE;
+            fg = SURFACE_TERMINAL;
+            bg = STATUS_INFO_FG;
         }
         let style = gpui::HighlightStyle {
-            color: Some(rgb(fg).into()),
-            background_color: Some(rgb(bg).into()),
+            color: Some(fg.into()),
+            background_color: Some(bg.into()),
             font_weight: c.bold().then_some(FontWeight::BOLD),
             ..Default::default()
         };
@@ -915,6 +944,8 @@ impl Axio {
         let content = column()
             .id("terminal-grid")
             .track_focus(&self.terminal_focus)
+            // Tab goes to the shell here, so ⌃Tab is the way out.
+            .key_context("Terminal")
             .role(Role::Terminal)
             .aria_label("Project shell")
             .flex_1()
@@ -987,15 +1018,19 @@ impl Axio {
             .w_full()
             .h(height)
             .flex_shrink_0()
-            .bg(rgb(0x101217))
-            .border_t_1()
-            .border_color(rgb(if focused { 0x476098 } else { RULE }))
+            .bg(SURFACE_TERMINAL)
+            .border_t_2()
+            .border_color(if self.terminal_focus.is_focused(window) {
+                FOCUS_RING
+            } else {
+                BORDER_DEFAULT
+            })
             .child(title)
             .child(content)
             .into_any_element()
     }
 
-    fn conversation(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn conversation(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let work = self.work();
         let a = &self.project().chat().agent;
         let mut messages = column()
@@ -1020,7 +1055,7 @@ impl Axio {
                     } else {
                         "Earlier in this chat"
                     }))
-                    .child(div().flex_1().h(px(1.)).bg(rgb(RULE))),
+                    .child(div().flex_1().h(px(1.)).bg(BORDER_DEFAULT)),
             );
             for part in &history[start..] {
                 messages = messages.child(match part {
@@ -1046,8 +1081,8 @@ impl Axio {
                         .child(text.clone()),
                     saved::Part::Interrupted => row()
                         .gap(px(7.))
-                        .child(dot(0xe6ae72))
-                        .child(muted("Stopped before finishing").text_color(rgb(0xedc199))),
+                        .child(dot(STATUS_WARNING_FG))
+                        .child(muted("Stopped before finishing").text_color(STATUS_WARNING_FG)),
                 });
             }
         }
@@ -1078,7 +1113,7 @@ impl Axio {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Axio"))
                             .child(
                                 muted(answer.status)
-                                    .when(answer.complete(), |s| s.text_color(rgb(0x85d7ba))),
+                                    .when(answer.complete(), |s| s.text_color(STATUS_SUCCESS_FG)),
                             )
                             .child(div().flex_1())
                             .when(!answer.text.is_empty(), |s| {
@@ -1139,7 +1174,7 @@ impl Axio {
                 s.child(muted("⌘↩").mr(px(4.)))
             })
             .child(if a.running() {
-                button("stop", "Stop", Icon::Stop, Command::Stop, cx).bg(rgb(0x763d50))
+                button("stop", "Stop", Icon::Stop, Command::Stop, cx).bg(ACTION_DANGER)
             } else if let Some(i) = work.chats.iter().position(|chat| chat.agent.running()) {
                 button(
                     "running",
@@ -1148,7 +1183,7 @@ impl Axio {
                     Command::Chat(self.index, i),
                     cx,
                 )
-                .bg(rgb(0x203e3b))
+                .bg(STATUS_SUCCESS_BG)
             } else if p.chat().note.trim().is_empty() {
                 row()
                     .id("send-empty")
@@ -1158,8 +1193,8 @@ impl Axio {
                     .px(px(10.))
                     .gap(px(6.))
                     .rounded(px(8.))
-                    .bg(rgb(0x292e3a))
-                    .text_color(rgb(MUTED))
+                    .bg(SURFACE_DISABLED)
+                    .text_color(TEXT_MUTED)
                     .child(icon(Icon::Up))
                     .child("Send")
             } else {
@@ -1188,19 +1223,11 @@ impl Axio {
             .child(muted("·"))
             .child(
                 muted("Read-only agent")
-                    .text_color(rgb(0xb4caff))
+                    .text_color(STATUS_INFO_FG)
                     .flex_shrink_0(),
             );
-        let composer = column()
-            .bg(rgb(0x1b1d23))
-            .border_1()
-            .border_color(rgb(if p.chat().note.is_empty() {
-                0x3a4050
-            } else {
-                0x5372ae
-            }))
+        let composer = input(6., self.editor.focused(window, cx))
             .rounded(px(13.))
-            .p(px(6.))
             .gap(px(2.))
             .flex_shrink_0()
             .w_full()
