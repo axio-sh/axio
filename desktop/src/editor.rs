@@ -18,8 +18,15 @@ unsafe extern "C" {
         cursor: usize,
     );
     fn axio_text_focus(view: *mut c_void);
+    fn axio_text_history(redo: bool);
     fn axio_cursor(view: *mut c_void) -> usize;
     fn axio_text_get(view: *mut c_void, length: *mut usize) -> *const c_char;
+}
+
+pub fn history(redo: bool, _cx: &mut App) {
+    // SAFETY: GPUI delivers menu actions on the main thread. AppKit chooses
+    // the first responder so a hidden buffer cannot receive an edit.
+    unsafe { axio_text_history(redo) }
 }
 
 // AppKit callbacks can arrive during GPUI dispatch. Wake the foreground

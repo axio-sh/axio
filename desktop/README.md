@@ -124,6 +124,7 @@ aliases and inherited API keys. Hiding or expanding the pane keeps it alive.
 | Interrupt a command or exit an idle shell | Ctrl+C or Ctrl+D |
 | Copy the visible terminal screen or paste plain text | ⌘C or ⌘V |
 | Save or save a separate copy | ⌘S or ⇧⌘S |
+| Undo or redo in the focused editor | ⌘Z or ⇧⌘Z |
 | Toggle edit review or reload from disk | ⇧⌘D or ⇧⌘R |
 | Toggle the sidebar or adjust its width | ⌘B or ⌥⌘← / ⌥⌘→ |
 
@@ -140,7 +141,8 @@ jobs that ignore hangup may survive closing the window.
   4 MiB. There is no draft recovery after closing.
 - The file browser lists up to 500 entries per folder and skips hidden
   paths and symbolic links. The editor handles UTF-8 text up to 1 MiB.
-  Switching documents resets undo history. Disk operations can pause the UI.
+  Switching chats or files resets undo history in the editor being
+  reloaded. Disk operations can pause the UI.
 - Draft review shows one replacement block, which can include unchanged
   lines between edits.
 - Save checks for external changes before replacing a file. If it detects

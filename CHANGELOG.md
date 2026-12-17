@@ -15,7 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
-- Reopen saved chats in Axio Desktop, keep separate drafts and review tracked changes beside a conversation. ([#206](https://github.com/umbral-au/axio/pull/206))
+- Reopen saved chats in Axio Desktop, keep separate drafts and review tracked changes beside a conversation. Undo and redo apply only to the focused editor. ([#206](https://github.com/umbral-au/axio/pull/206))
 - Build [Axio Desktop for macOS](desktop/README.md) from source to ask about saved project files, review manual edits and use a project terminal in one window. ([#204](https://github.com/umbral-au/axio/pull/204))
 - Save terminal preferences for one folder with `/settings workspace` and restore global defaults with `/settings reset-workspace`. ([#202](https://github.com/umbral-au/axio/pull/202))
 - Choose reduced motion to hide live timers and retry countdowns while keeping wait reasons and stop keys visible. ([#200](https://github.com/umbral-au/axio/pull/200))

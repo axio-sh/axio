@@ -146,6 +146,8 @@ impl Axio {
             native.reserve_action::<ShowChanges>();
             native.reserve_action::<FindChat>();
             native.reserve_action::<StartChat>();
+            native.reserve_action::<Undo>();
+            native.reserve_action::<Redo>();
             if std::ptr::eq(view, &field) {
                 native.reserve_action::<CancelField>();
             }

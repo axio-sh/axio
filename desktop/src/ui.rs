@@ -719,6 +719,8 @@ impl Render for Axio {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .track_focus(&self.focus)
+            .on_action(|_: &Undo, _, cx| editor::history(false, cx))
+            .on_action(|_: &Redo, _, cx| editor::history(true, cx))
             .on_action(handle!(ShowTerminal, Terminal))
             .on_action(handle!(ShowFiles, Files))
             .on_action(handle!(ShowChanges, Changes))

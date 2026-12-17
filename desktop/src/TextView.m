@@ -9,7 +9,20 @@ extern void axio_text_changed(void *context);
 @property(nonatomic) BOOL field;
 @end
 
-@implementation AxioTextView
+@implementation AxioTextView {
+    NSUndoManager *_history;
+}
+- (NSUndoManager *)undoManager {
+    // Each editor needs its own history even when the views share a window.
+    if (!_history) _history=[[NSUndoManager alloc] init];
+    return _history;
+}
+- (void)undo:(id)sender {
+    if (self.editable && self.undoManager.canUndo) [self.undoManager undo];
+}
+- (void)redo:(id)sender {
+    if (self.editable && self.undoManager.canRedo) [self.undoManager redo];
+}
 - (void)didChangeText {
     [super didChangeText];
     if (_context) axio_text_changed(_context);
@@ -87,9 +100,15 @@ void axio_text_focus(void *view) {
     AxioTextView *text=textView(view);
     if (text.window && text.window.firstResponder!=text) [text.window makeFirstResponder:text];
 }
+void axio_text_history(bool redo) {
+    NSResponder *target=NSApp.keyWindow.firstResponder;
+    if ([target isKindOfClass:AxioTextView.class])
+        [target tryToPerform:redo ? @selector(redo:) : @selector(undo:) with:nil];
+}
 size_t axio_cursor(void *view) {return textView(view).selectedRange.location;}
 void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor) {
     AxioTextView *text=textView(view);
+    [text breakUndoCoalescing];
     text.agent=mode==3;
     text.field=mode>=4;
     text.textContainerInset=text.field?NSMakeSize(4,7):NSMakeSize(11,12);
@@ -118,7 +137,7 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
         }];
         [text.textStorage endEditing];
     }
-    [text.undoManager removeAllActionsWithTarget:text];
+    [text.undoManager removeAllActions];
 
     text.selectedRange=NSMakeRange(MIN(cursor,text.string.length),0);
     [text scrollRangeToVisible:text.selectedRange];
