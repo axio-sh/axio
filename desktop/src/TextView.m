@@ -2,6 +2,15 @@
 
 extern void axio_text_changed(void *context);
 
+// The undo stack and scroll position of one buffer while another is shown.
+@interface AxioHistory : NSObject
+@property(nonatomic) NSUndoManager *manager;
+@property(nonatomic, copy) NSString *text;
+@property(nonatomic) NSPoint scroll;
+@end
+@implementation AxioHistory
+@end
+
 @interface AxioTextView : NSTextView
 @property(nonatomic) void *context;
 @property(nonatomic) BOOL draft;
@@ -11,6 +20,9 @@ extern void axio_text_changed(void *context);
 
 @implementation AxioTextView {
     NSUndoManager *_history;
+    NSMutableDictionary<NSString *, AxioHistory *> *_histories;
+    NSMutableArray<NSString *> *_recent;
+    NSString *_key;
 }
 - (NSUndoManager *)undoManager {
     // Each editor needs its own history even when the views share a window.
@@ -22,6 +34,53 @@ extern void axio_text_changed(void *context);
 }
 - (void)redo:(id)sender {
     if (self.editable && self.undoManager.canRedo) [self.undoManager redo];
+}
+// Remember the buffer being replaced, then load the next one into a
+// throwaway stack so nothing done while loading is recorded as an edit.
+- (void)setAside {
+    [self breakUndoCoalescing];
+    if (_key) {
+        AxioHistory *saved=_histories[_key];
+        saved.text=self.string;
+        saved.scroll=self.enclosingScrollView.contentView.bounds.origin;
+    }
+    _key=nil;
+    _history=[[NSUndoManager alloc] init];
+}
+// Undo records edits to one exact text. Reuse a buffer's stack only when
+// that text is back unchanged, since it would corrupt any other text.
+- (BOOL)resume:(NSString *)key {
+    if (!key.length) return NO;
+    if (!_histories) {
+        _histories=[NSMutableDictionary dictionary];
+        _recent=[NSMutableArray array];
+    }
+    AxioHistory *saved=_histories[key];
+    BOOL same=saved && [saved.text isEqualToString:self.string];
+    if (!same) {
+        saved=[[AxioHistory alloc] init];
+        saved.manager=_history;
+        _histories[key]=saved;
+    }
+    _history=saved.manager;
+    _key=key;
+    [_recent removeObject:key];
+    [_recent addObject:key];
+    while (_recent.count>64) {
+        [_histories removeObjectForKey:_recent.firstObject];
+        [_recent removeObjectAtIndex:0];
+    }
+    if (same) [self scrollPoint:saved.scroll];
+    return same;
+}
+- (void)forget:(NSString *)key {
+    [_histories removeObjectForKey:key];
+    [_recent removeObject:key];
+    if ([key isEqualToString:_key]) {
+        [self breakUndoCoalescing];
+        _history=[[NSUndoManager alloc] init];
+        [self resume:key];
+    }
 }
 - (void)didChangeText {
     [super didChangeText];
@@ -106,9 +165,12 @@ void axio_text_history(bool redo) {
         [target tryToPerform:redo ? @selector(redo:) : @selector(undo:) with:nil];
 }
 size_t axio_cursor(void *view) {return textView(view).selectedRange.location;}
-void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor) {
+void axio_text_forget(void *view,const char *key) {
+    [textView(view) forget:@(key)];
+}
+void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor,const char *key) {
     AxioTextView *text=textView(view);
-    [text breakUndoCoalescing];
+    [text setAside];
     text.agent=mode==3;
     text.field=mode>=4;
     text.textContainerInset=text.field?NSMakeSize(4,7):NSMakeSize(11,12);
@@ -143,9 +205,8 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
         }];
         [text.textStorage endEditing];
     }
-    [text.undoManager removeAllActions];
-
     text.selectedRange=NSMakeRange(MIN(cursor,text.string.length),0);
     [text scrollRangeToVisible:text.selectedRange];
+    [text resume:@(key)];
     [text setNeedsDisplay:YES];
 }

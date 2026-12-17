@@ -92,6 +92,8 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Keep undo and redo for each file and chat draft in Axio Desktop after reviewing edits, saving or switching files, chats and projects. ([#209](https://github.com/umbral-au/axio/pull/209))
+
 - Keep the header and composer visible in Axio Desktop when the terminal is open, and stop edit review from tinting the whole file. ([#208](https://github.com/umbral-au/axio/pull/208))
 
 - Keep queued prompts in the draft when stopping a turn just as it finishes. ([#155](https://github.com/umbral-au/axio/pull/155))

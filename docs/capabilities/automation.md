@@ -775,7 +775,8 @@ permission modes keep working names until the first terminal release.
   [editor tests](../../desktop/src/project.rs) and
   [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3.
   The [native undo test](../../desktop/tests/TextViewUndo.m) checks that
-  undo and redo stay in the focused editor across chat and file switches.
+  each file and draft keeps its own undo and redo across review and
+  chat and file switches, and that only the focused editor changes.
   The [native review test](../../desktop/tests/TextViewReview.m) checks
   that review colours stay on changed lines, and a
   [layout test](../../desktop/src/ui.rs) keeps room for the composer

@@ -3,7 +3,7 @@
 void axio_text_changed(void *context) {}
 
 static void load(void *view, const char *value, int mode) {
-    axio_text_set(view, value, strlen(value), mode, 0);
+    axio_text_set(view, value, strlen(value), mode, 0, "");
 }
 
 static void expect(BOOL condition, const char *message) {
