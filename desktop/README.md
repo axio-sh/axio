@@ -32,21 +32,45 @@ prints the app path. The ad hoc signature is for local use only.
 1. Choose **Try Nocturne**. The build puts an editable copy of the sample
    beside the app. Rebuilding preserves it. Cleaning the target directory
    deletes that copy, so keep work you care about elsewhere.
-2. In `guide.json`, change `UTC` to `Australia/Perth`. Open the sample
-   README and return. The blue dot marks the unsaved edit.
-3. Press **⇧⌘D** to compare the draft with the last loaded or saved copy.
-   Press it again to return to the editor. Save with **⌘S**.
+2. In `guide.json`, change `UTC` to `Australia/Perth`. Open **Files**,
+   select the sample README and return to the guide. The edit stays open.
+3. Open **Changes** and choose **Review** under **Unsaved edits**.
+   Press **⇧⌘D** to return to the editor. Save with **⌘S**.
 4. Press **⌘J** and run `cat guide.json` to see the saved value. Switch
    projects and return. The terminal keeps its working directory.
 
+## Work beside a chat
+
+Use **Files** or **Changes** to open a pane beside the conversation.
+Drag the divider to resize it. In a narrow window, choose **Chat** to
+return to the conversation. **⌘N** hides the pane and focuses the draft.
+**Terminal** opens below the workspace and stays with the project.
+
+**Changes** separates two comparisons.
+
+- **Unsaved edits** compares each draft with the last loaded or saved
+  copy. You can review drafts even outside a Git repository.
+- In a Git working tree, the first visit also compares tracked files
+  on disk with HEAD. Expand a file to inspect its patch. **Refresh**
+  takes a new snapshot. Refresh after saving, switching branches or
+  changing files elsewhere. External changes can go undetected.
+
+The snapshot combines staged and unstaged changes. It skips hidden and
+untracked paths, submodules and mode-only changes. It compares raw bytes
+without running filters, so line endings and filtered files can differ
+from Git's own diff. Large comparisons may be partial. The view lists up
+to 500 changes and shows up to 400 patch lines per file. Binary files
+and files over 1 MiB have no text preview.
+
 ## Ask about a project
 
-Choose **Agent** after opening a folder, or write on the scratchpad and
+Open a folder and type in the composer, or write on the scratchpad and
 choose **Move draft to project**. If the project already has a draft, the
 scratchpad keeps yours. Opening a folder never sends a prompt.
 
 **Default model** follows the CLI configuration. **ChatGPT** selects
-`chatgpt:gpt-6-luna` for the current project in this window. Availability
+`chatgpt:gpt-6-luna` for this chat. New chats inherit that choice.
+Reopened sessions start with **Default model**. Availability
 depends on the account. The helper uses the CLI's settings, credentials
 and session storage. Run `axio doctor` in the terminal to check setup.
 
@@ -57,11 +81,28 @@ incur charges. Only use folders you trust. Unsaved buffers and terminal
 output are not attached automatically. The app denies shell commands and
 file changes to the agent. This restriction does not apply to you.
 
-**Stop** interrupts a turn and keeps the partial reply visible.
+One turn can run per project. While it runs, type a follow-up and send
+it yourself when ready. **View run** returns to the active chat.
+**Stop** interrupts the turn and keeps the partial reply visible.
 **Use prompt again** fills an empty composer without sending.
-**New** starts a fresh conversation. Copy the session ID before switching
-if you want to continue it later with `axio --session ID` in the same folder.
-The CLI uses its own permission settings when you resume there.
+
+## Return to a chat
+
+Choose **New chat** to keep a separate draft. **Search chats** filters
+by title or project path. Use the title menu to pin, rename or archive
+a chat. Choose a row in **Archived chats** to restore it. These choices
+and unsent drafts last only for this window. Archiving leaves the saved
+session intact.
+
+After restarting, open the same folder and choose **Load saved chats**.
+The bundled CLI lists up to 50 recent sessions for that folder.
+Choose a ready chat to read its redacted history and continue it.
+**Refresh history** updates the list. Chats in use, damaged logs and
+newer formats cannot be opened here. Loading history sends no prompt.
+
+To continue in the CLI, choose **Copy ID** from the title menu and use
+`axio --session ID` in the same folder. The CLI uses its own permission
+settings when you resume there.
 
 ## Terminal and shortcuts
 
@@ -74,7 +115,9 @@ aliases and inherited API keys. Hiding or expanding the pane keeps it alive.
 | Action | Shortcut |
 | --- | --- |
 | Open a project | ⌘O |
-| Return to the agent or scratchpad | ⌘N |
+| Focus the composer or scratchpad | ⌘N |
+| Start a new chat or search chats | ⇧⌘N or ⌘K |
+| Toggle Files or Changes | ⌘1 or ⌘2 |
 | Review a prompt before sending | ⌘Return |
 | Stop the project’s agent turn | ⌘. |
 | Show or hide the terminal | ⌘J |
@@ -92,14 +135,14 @@ jobs that ignore hangup may survive closing the window.
 
 ## Limits
 
-- Each project keeps one active conversation in this window. The view
-  holds 100 turns, with a 4 MiB limit per message or event. There is no
-  saved-session browser or crash recovery. Save drafts before closing.
+- Each chat displays up to 100 new turns, with a 4 MiB limit per message
+  or event. Saved history shows the last 200 parts of an export up to
+  4 MiB. There is no draft recovery after closing.
 - The file browser lists up to 500 entries per folder and skips hidden
   paths and symbolic links. The editor handles UTF-8 text up to 1 MiB.
   Switching documents resets undo history. Disk operations can pause the UI.
-- Review shows one replacement block, which can include unchanged lines
-  between edits. It does not use Git.
+- Draft review shows one replacement block, which can include unchanged
+  lines between edits.
 - Save checks for external changes before replacing a file. If it detects
   a conflict, use **Save copy** before **Reload**. A simultaneous write
   can still race the replacement. Mode bits are preserved, extended

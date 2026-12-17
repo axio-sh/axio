@@ -1,5 +1,5 @@
 use super::*;
-use crate::{agent::Agent, terminal::Terminal};
+use crate::{project::Chat, terminal::Terminal};
 use std::time::Duration;
 
 pub fn shutdown(
@@ -27,17 +27,28 @@ pub fn shutdown(
     let _ = child.wait();
 }
 
-#[derive(Default)]
 pub struct Work {
-    pub agent: Agent,
-    pub scroll: gpui::ScrollHandle,
+    pub chats: Vec<Chat>,
     pub shell: Option<Terminal>,
     pub panel: bool,
     pub expanded: bool,
 }
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            chats: vec![Chat::default()],
+            shell: None,
+            panel: false,
+            expanded: false,
+        }
+    }
+}
 impl Work {
+    pub fn running(&self) -> bool {
+        self.chats.iter().any(|c| c.agent.running())
+    }
     pub fn busy(&self) -> bool {
-        self.agent.running() || self.shell.as_ref().is_some_and(Terminal::running)
+        self.running() || self.shell.as_ref().is_some_and(Terminal::running)
     }
 }
 
@@ -81,11 +92,13 @@ impl Axio {
                     let mut redraw = false;
                     for (i, p) in app.projects.iter_mut().enumerate() {
                         let work = &mut p.work;
-                        if work.agent.pump() {
-                            if work.scroll.max_offset().y + work.scroll.offset().y < px(48.) {
-                                work.scroll.scroll_to_bottom();
+                        for chat in &mut work.chats {
+                            if chat.agent.pump() {
+                                if chat.scroll.max_offset().y + chat.scroll.offset().y < px(48.) {
+                                    chat.scroll.scroll_to_bottom();
+                                }
+                                redraw = true;
                             }
-                            redraw = true;
                         }
                         if let Some(shell) = &mut work.shell
                             && shell.pump()
@@ -136,6 +149,7 @@ impl Axio {
             }
         }
         self.work_mut().panel = true;
+        self.project_mut().stale = true;
         window.focus(&self.terminal_focus, cx);
         self.watch_work(window, cx);
         cx.notify();
@@ -150,6 +164,7 @@ impl Axio {
         }
     }
     pub fn send_keys(&mut self, input: &[u8], window: &mut Window, cx: &mut Context<Self>) {
+        self.project_mut().stale = true;
         if let Some(shell) = self.work_mut().shell.as_mut() {
             if let Err(e) = shell.send(input) {
                 self.notice = e.to_string()
@@ -162,14 +177,15 @@ impl Axio {
         }
     }
     pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.work().agent.running() || scripted() {
+        if self.project().chat().agent.running() || scripted() {
             return;
         }
         let index = self.index;
+        let selected = self.project().selected;
         let answer = window.prompt(
             PromptLevel::Info,
-            "Choose a model for this project",
-            Some("Default uses your Axio configuration. ChatGPT uses your signed-in plan with gpt-6-luna. The selection applies to this window only."),
+            "Choose a model for this chat",
+            Some("Default uses your Axio configuration. ChatGPT uses your signed-in plan with gpt-6-luna. The selection applies to this chat and new chats started from it."),
             &[PromptButton::cancel("Cancel"), PromptButton::new("Default model"), PromptButton::new("ChatGPT")],
             cx,
         );
@@ -177,10 +193,11 @@ impl Axio {
             let choice = answer.await;
             let _ = this.update_in(cx, move |app, window, cx| {
                 if index == app.index
-                    && !app.work().agent.running()
+                    && selected == app.project().selected
+                    && !app.project().chat().agent.running()
                     && let Ok(n @ (1 | 2)) = choice
                 {
-                    app.work_mut().agent.chatgpt = n == 2;
+                    app.project_mut().chat_mut().agent.chatgpt = n == 2;
                     app.focus_editor(window, cx);
                     cx.notify();
                 }
@@ -189,21 +206,17 @@ impl Axio {
         .detach();
     }
     pub fn confirm_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.index == 0
-            || self.project().active.is_some()
-            || self.work().agent.running()
-            || self.confirming
-            || self.work().expanded
-        {
+        if self.index == 0 || self.work().running() || self.confirming || self.work().expanded {
             return;
         }
-        let prompt = self.project().note.clone();
+        let prompt = self.project().chat().note.clone();
         if prompt.trim().is_empty() || prompt.len() > 65536 || prompt.contains('\0') {
             self.notice = "Enter a prompt of up to 64 KiB.".into();
             return;
         }
-        let model = self.work().agent.model();
+        let model = self.project().chat().agent.model();
         let index = self.index;
+        let selected = self.project().selected;
         let detail = consent_detail(&self.project().root);
         let title = format!("Send via {}?", model.unwrap_or("the configured Axio model"));
         let decision = window.prompt(
@@ -226,22 +239,28 @@ impl Axio {
             let send = matches!(decision.await, Ok(1));
             let _ = this.update_in(cx, move |app, window, cx| {
                 app.confirming = false;
-                if !send || app.index != index || app.project().active.is_some() {
+                if !send
+                    || app.index != index
+                    || app.project().selected != selected
+                    || app.work().running()
+                {
                     return;
                 }
                 app.capture();
-                if app.project().note != prompt || app.work().agent.model() != model {
+                if app.project().chat().note != prompt
+                    || app.project().chat().agent.model() != model
+                {
                     return;
                 }
                 let result = executable().and_then(|path| {
                     let cmd = agent::command(&path, &app.project().root, model);
-                    app.work_mut().agent.start(cmd, &prompt)
+                    app.project_mut().chat_mut().agent.start(cmd, &prompt)
                 });
                 match result {
                     Ok(()) => {
-                        app.project_mut().note.clear();
-                        app.work().scroll.scroll_to_bottom();
-                        app.display(window, cx);
+                        app.project_mut().chat_mut().note.clear();
+                        app.project().chat().scroll.scroll_to_bottom();
+                        app.display_chat(window, cx);
                         app.watch_work(window, cx);
                     }
                     Err(e) => {

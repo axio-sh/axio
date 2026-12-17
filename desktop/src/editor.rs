@@ -88,8 +88,8 @@ impl Editor {
     }
     pub fn set(&self, text: &str, mode: i32, cursor: usize, cx: &mut App) {
         self.view.set_background(
-            rgb(if mode == 0 || mode == 3 {
-                0x1d1f26
+            rgb(if mode == 0 || mode >= 3 {
+                0x1b1d23
             } else {
                 0x12141a
             }),
