@@ -58,6 +58,7 @@ pub const STATUS_SUCCESS_BG: Rgba = solid(0x203e3b);
 pub const STATUS_WARNING_FG: Rgba = solid(0xeab77e);
 pub const STATUS_WARNING_BG: Rgba = solid(0x2b2933);
 pub const STATUS_DANGER_FG: Rgba = solid(0xffabb2);
+pub const STATUS_DANGER_BG: Rgba = solid(0x3a1d27);
 pub const STATUS_INFO_FG: Rgba = solid(0x9ab9ff);
 pub const STATUS_INFO_BG: Rgba = solid(0x222a3e);
 pub const STATUS_NEUTRAL_FG: Rgba = solid(0x8390a8);
@@ -114,6 +115,7 @@ mod tests {
             ("sidebar end", SURFACE_SIDEBAR_END),
             ("secondary action", ACTION_SECONDARY),
             ("info", STATUS_INFO_BG),
+            ("error", STATUS_DANGER_BG),
         ];
         let mut all: Vec<_> = opaque.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
         for (state, top) in [
@@ -158,6 +160,16 @@ mod tests {
             ("removed line", STATUS_DANGER_FG, DIFF_REMOVED_BG),
             ("hunk header", STATUS_INFO_FG, DIFF_HUNK_BG),
             ("context line", TEXT_SECONDARY, DIFF_CONTEXT_BG),
+            (
+                "error dismiss hover",
+                TEXT_PRIMARY,
+                over(SURFACE_HOVER, STATUS_DANGER_BG),
+            ),
+            (
+                "error dismiss active",
+                TEXT_PRIMARY,
+                over(SURFACE_ACTIVE, STATUS_DANGER_BG),
+            ),
         ] {
             pairs.push((name.to_owned(), fg, bg));
         }
@@ -194,6 +206,12 @@ mod tests {
         ));
         pairs.push(("neutral mark".into(), STATUS_NEUTRAL_FG, SURFACE_SUNKEN));
         pairs.push(("input edge".into(), BORDER_STRONG, SURFACE_PANEL));
+        pairs.push(("icon on error".into(), ICON, STATUS_DANGER_BG));
+        pairs.push((
+            "ring on hovered dismiss".into(),
+            FOCUS_RING,
+            over(SURFACE_HOVER, STATUS_DANGER_BG),
+        ));
         let failures: Vec<_> = pairs
             .iter()
             .map(|(name, fg, bg)| (name, contrast(*fg, *bg)))

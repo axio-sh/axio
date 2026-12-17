@@ -39,6 +39,46 @@ prints the app path. The ad hoc signature is for local use only.
 4. Press **⌘J** and run `cat guide.json` to see the saved value. Switch
    projects and return. The terminal keeps its working directory.
 
+## Review the interface offline
+
+A development script stands in for the provider, so you can review
+replies, tool steps and failures without signing in. Start the app
+binary from a terminal so it inherits two variables, and pass a project
+folder to open.
+
+```sh
+review=$(mktemp -d)
+cat > "$review/script.json" <<'EOF'
+{"replies": [
+  [{"text": "Reading. "},
+   {"tool_call": {"id": "r1", "name": "read_file", "arguments": {"path": "README.md"}}}],
+  [{"pause_ms": 1500}, {"text": "The README describes the project."}]
+]}
+EOF
+AXIO_DIR="$review" AXIO_DEV_SCRIPT="$review/script.json" \
+  desktop/target/debug/Axio.app/Contents/MacOS/Axio path/to/project
+```
+
+- `AXIO_DEV_SCRIPT` names a JSON file of at most 1 MiB with a `replies`
+  array. Each reply answers one request to the model, in order. A turn
+  that calls tools makes another request after them, so the next reply
+  answers the tool results. Every turn runs a new engine and starts
+  again from the first reply. A request with no reply left fails as a
+  provider error.
+- Each reply is an array of steps. A step is an object with exactly one
+  key: `text` or `reasoning` with a string, `tool_call` with an `id`, a
+  `name` and `arguments` as an object or a JSON string, `pause_ms` with
+  a number of milliseconds, or `fail` with `true` to end the reply with a
+  provider error. Any other step makes the turn fail to start.
+- `AXIO_DIR` must be an absolute path. The bundled engine keeps its
+  settings, credentials and sessions there, so the review leaves yours
+  alone and **Load saved chats** lists only sessions from that folder.
+
+The composer shows **Offline fixture** in place of the model, and each
+send asks **Run the offline fixture?** first. The agent still refuses
+shell commands and file changes. The terminal does not inherit either
+variable, so `axio doctor` there checks your usual setup.
+
 ## Work beside a chat
 
 Use **Files** or **Changes** to open a pane beside the conversation.
@@ -53,8 +93,11 @@ open when the window has room for both. **⌘W** closes the pane.
   copy. You can review drafts even outside a Git repository.
 - In a Git working tree, the first visit also compares tracked files
   on disk with HEAD. Expand a file to inspect its patch. **Refresh**
-  takes a new snapshot. Refresh after saving, switching branches or
-  changing files elsewhere. External changes can go undetected.
+  takes a new snapshot. The snapshot is marked out of date after you
+  save a file, submit a command in the terminal or a turn ends. Typing
+  without pressing Return leaves it alone. Refresh yourself after
+  switching branches or changing files elsewhere, which can go
+  undetected.
 
 The snapshot combines staged and unstaged changes. It skips hidden and
 untracked paths, submodules and mode-only changes. It compares raw bytes
@@ -87,6 +130,15 @@ it yourself when ready. **View run** returns to the active chat.
 **Stop** interrupts the turn and keeps the partial reply visible.
 **Use prompt again** fills an empty composer without sending.
 
+A failed turn says why in one line, such as a missing model, sign-in or
+an unreachable provider. **Show details** reveals the engine's error
+output with credentials, keys, tokens, email addresses and home folder
+paths removed, up to 24 lines or 2,000 bytes. Removal relies on
+patterns, so read the text before you share it. **Check setup in the
+terminal** opens the terminal with `axio doctor` typed but not run.
+Press Return there to run it. If a command is still running, the app
+asks you to type it once the shell is free.
+
 ## Read a reply
 
 Replies render Markdown, including headings, emphasis, lists, quotes,
@@ -95,7 +147,10 @@ tables and code. Select any part of the conversation and copy it with
 Long code lines wrap. Tables are simplified to plain rows of text, and
 HTML in a reply is shown as text.
 
-A link to a file in the project opens it beside the chat. A web link
+Each tool step names what it acted on, such as the file it read or the
+pattern it searched for, up to 80 characters. A file inside the project
+is shown as a link. A link to a file in the project opens it beside the
+chat. A web link
 asks first and shows the full address. Any other link is refused. In
 the conversation, Tab and ⇧Tab walk its links and Return follows the
 selected one. While you read earlier text, a reply that is still
@@ -157,6 +212,10 @@ the sidebar, chat, side pane and terminal. ⌘W closes the terminal when
 it has the keyboard, then the side pane, then a terminal that is still
 open, and only then the window. With no file open, ⇧⌘E opens **Files**.
 
+Errors stay in a red strip below the workspace, above any open
+terminal, until you choose **Dismiss**. VoiceOver announces them. A confirmation clears at your
+next action.
+
 Use **Restart** after shell exit. Refresh **Files** to see new files.
 Multiline paste requires bracketed paste support. The terminal keeps
 2,000 scrollback rows. Resizing can truncate earlier lines. Mouse reporting
@@ -166,7 +225,8 @@ jobs that ignore hangup may survive closing the window.
 ## Limits
 
 - Each chat displays up to 100 new turns, with a 4 MiB limit per message
-  or event. Saved history shows the last 200 parts of an export up to
+  or event, and lists up to 128 tool steps per turn. Failure details
+  read the first 16 KiB of the engine's error output. Saved history shows the last 200 parts of an export up to
   4 MiB. There is no draft recovery after closing.
 - Replies show images as links and never load them. Nested lists stop
   indenting after seven levels.

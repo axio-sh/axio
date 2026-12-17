@@ -761,7 +761,8 @@ permission modes keep working names until the first terminal release.
 - **Need.** Ask about a project and work on it manually in one window.
 - **Behaviour.** Keep a conversation, unsaved edits and a terminal per
   project. Confirm before sending. Use the CLI's session store and show
-  whether a turn completed, stopped or failed.
+  whether a turn completed, stopped or failed, what each tool step acted
+  on and why a turn failed.
 - **Scope.** Local macOS source build. Packaging for distribution is separate.
 - **Depends on.** AUT-007, AUT-008
 - **Acceptance.**
@@ -800,7 +801,16 @@ permission modes keep working names until the first terminal release.
   position alone, that the view follows new text only from the end,
   and that Tab walks links in order and Return follows one. A
   [sidebar test](../../desktop/src/ui/sidebar.rs) gives chats with the
-  same title distinct names for assistive technology.
+  same title distinct names for assistive technology. The agent tests
+  also cover the target each tool step names and which targets link to
+  project files, the cause a failed turn gives, removal of synthetic
+  credentials and home folder paths from engine output, and an engine
+  that can still be interrupted when the app ignores interrupts.
+  [Workspace tests](../../desktop/src/work.rs) cover what marks the
+  changes snapshot out of date and that the setup check is typed
+  without a line ending, and a PTY test that it waits for an idle
+  prompt. A [window test](../../desktop/src/main.rs) keeps errors until
+  dismissed while confirmations clear.
 - **Stage.** 14 · **Status.** Partially implemented. The in-window
   history and workspace changes are tracked in
   [#205](https://github.com/umbral-au/axio/issues/205).

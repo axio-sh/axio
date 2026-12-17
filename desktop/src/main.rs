@@ -95,6 +95,8 @@ enum Command {
     CopyAnswer(usize),
     ReusePrompt(usize),
     CopySession,
+    Doctor,
+    Dismiss,
     Sample,
     Project(usize),
     File(String),
@@ -122,6 +124,22 @@ enum Field {
     Rename,
 }
 
+// The line at the foot of the window.
+#[derive(Default)]
+struct Notice {
+    text: String,
+    error: bool,
+}
+impl Notice {
+    // Typing and each action clear a confirmation. An error stays until the
+    // user dismisses it, so it can still be read.
+    fn settle(&mut self) {
+        if !self.error {
+            self.text.clear();
+        }
+    }
+}
+
 struct Axio {
     projects: Vec<Project>,
     index: usize,
@@ -138,7 +156,7 @@ struct Axio {
     dock_width: gpui::Pixels,
     sidebar: bool,
     sidebar_width: gpui::Pixels,
-    notice: String,
+    notice: Notice,
     closing: bool,
     sample: Option<PathBuf>,
     focus: gpui::FocusHandle,
@@ -203,7 +221,7 @@ impl Axio {
                     if this
                         .update_in(cx, |app, window, cx| {
                             app.capture();
-                            app.notice.clear();
+                            app.notice.settle();
                             window.set_window_edited(app.projects.iter().any(Project::dirty));
                             cx.notify();
                         })
@@ -256,7 +274,7 @@ impl Axio {
             dock_width: px(400.),
             sidebar: true,
             sidebar_width: px(242.),
-            notice: String::new(),
+            notice: Notice::default(),
             closing: false,
             sample,
             focus: cx.focus_handle(),
@@ -275,6 +293,17 @@ impl Axio {
         }
         app.display(window, cx);
         app
+    }
+    // A confirmation never hides an error the user has not dismissed.
+    fn tell(&mut self, text: impl Into<String>) {
+        if !self.notice.error {
+            self.notice.text = text.into();
+        }
+    }
+    fn fail(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        transcript::announce(&text);
+        self.notice = Notice { text, error: true };
     }
     fn capture(&mut self) {
         let cursor = self.editor.cursor();
@@ -429,7 +458,7 @@ impl Axio {
         .detach();
         false
     }
-    fn open(&mut self, path: &Path) {
+    fn open(&mut self, path: &Path) -> bool {
         match Project::open(path) {
             Ok(p) => {
                 self.index = if let Some(i) = self
@@ -444,8 +473,12 @@ impl Axio {
                 };
                 self.project_mut().review = false;
                 self.sidebar = true;
+                true
             }
-            Err(e) => self.notice = e.to_string(),
+            Err(e) => {
+                self.fail(e.to_string());
+                false
+            }
         }
     }
     fn pick(&mut self, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -468,24 +501,25 @@ impl Axio {
             let _ = this.update_in(cx, move |app, window, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     app.capture();
-                    app.open(&paths[0]);
-                    if move_draft && app.index!=0 && app.notice.is_empty(){
+                    let opened = app.open(&paths[0]);
+                    if move_draft && app.index!=0 && opened {
                         let (scratch,rest)=app.projects.split_at_mut(1);
                         let target=&mut rest[app.index-1];
-                        if !target.take_draft(&mut scratch[0]){
-                            app.notice="This project has a draft. Your first draft is still in Scratchpad.".into();
-                        }
+                        let moved=target.take_draft(&mut scratch[0]);
                         target.dock=None;
                         target.work.expanded=false;
+                        if !moved{
+                            app.tell("This project has a draft. Your first draft is still in Scratchpad.");
+                        }
                     }
                     app.display(window, cx);
-                    if terminal && app.index != 0 && app.notice.is_empty() {
+                    if terminal && app.index != 0 && opened {
                         app.show_terminal(window, cx);
                     }
                 }
                 Ok(Ok(_)) => {}
                 _ => {
-                    app.notice = "Could not open the folder picker.".into();
+                    app.fail("Could not open the folder picker.");
                     cx.notify()
                 }
             });
@@ -502,7 +536,7 @@ impl Axio {
             p.current().unwrap().text.clone()
         };
         if text.is_empty() && note {
-            self.notice = "Write a draft first.".into();
+            self.fail("Write a draft first.");
             return;
         }
         let root = if self.index != 0 {
@@ -530,20 +564,19 @@ impl Axio {
                             if target != 0 {
                                 let _ = app.projects[target].browse(&folder);
                             }
-                            app.notice = if note {
+                            app.tell(if note {
                                 "Draft saved to a new file."
                             } else {
                                 "Copy saved. Original buffer kept."
-                            }
-                            .into();
+                            });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                            app.notice = "That name already exists. Choose a new name.".into()
+                            app.fail("That name already exists. Choose a new name.")
                         }
-                        Err(e) => app.notice = e.to_string(),
+                        Err(e) => app.fail(e.to_string()),
                     },
                     Ok(Ok(None)) => {}
-                    _ => app.notice = "Could not open the save panel.".into(),
+                    _ => app.fail("Could not open the save panel."),
                 }
                 cx.notify()
             });
@@ -556,9 +589,9 @@ impl Axio {
                 self.project_mut().review = false;
                 self.document.forget(&self.file_key());
                 self.display(window, cx);
-                self.notice = "Reloaded from disk".into();
+                self.tell("Reloaded from disk");
             }
-            Err(e) => self.notice = format!("Could not reload. Edits kept. {e}"),
+            Err(e) => self.fail(format!("Could not reload. Edits kept. {e}")),
         }
         cx.notify();
     }
@@ -601,7 +634,7 @@ impl Axio {
     }
     fn act(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.capture();
-        self.notice.clear();
+        self.notice.settle();
         let mut reload = false;
         if !matches!(
             cmd,
@@ -709,25 +742,29 @@ impl Axio {
             Command::CopyAnswer(i) => {
                 if let Some(a) = self.project().chat().agent.history.get(i) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(a.text.clone()));
-                    self.notice = "Reply copied".into();
+                    self.tell("Reply copied");
                 }
+            }
+            Command::Doctor => self.check_setup(window, cx),
+            Command::Dismiss => {
+                self.notice = Notice::default();
+                self.focus_surface(window, cx);
             }
             Command::CopySession => {
                 if let Some(id) = &self.project().chat().agent.session {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-                    self.notice = "Session ID copied".into();
+                    self.tell("Session ID copied");
                 }
             }
             Command::Sample => {
-                if let Some(root) = self.sample.clone() {
-                    self.open(&root);
-                    if self.notice.is_empty() {
-                        match self.project_mut().select("guide.json") {
-                            Err(e) => self.notice = e.to_string(),
-                            Ok(()) => self.project_mut().dock = Some(Dock::Editor),
-                        }
-                        reload = true;
+                if let Some(root) = self.sample.clone()
+                    && self.open(&root)
+                {
+                    match self.project_mut().select("guide.json") {
+                        Err(e) => self.fail(e.to_string()),
+                        Ok(()) => self.project_mut().dock = Some(Dock::Editor),
                     }
+                    reload = true;
                 }
             }
             Command::Project(i) => {
@@ -746,11 +783,11 @@ impl Axio {
                     self.project_mut().review = false;
                     reload = true
                 }
-                Err(e) => self.notice = e.to_string(),
+                Err(e) => self.fail(e.to_string()),
             },
             Command::Folder(dir) => {
                 if let Err(e) = self.project_mut().browse(&dir) {
-                    self.notice = e.to_string()
+                    self.fail(e.to_string())
                 }
             }
             Command::Reload => {
@@ -761,7 +798,7 @@ impl Axio {
             Command::Refresh => {
                 let dir = self.project().folder.clone();
                 if let Err(e) = self.project_mut().browse(&dir) {
-                    self.notice = e.to_string()
+                    self.fail(e.to_string())
                 }
             }
             Command::Draft => {
@@ -814,12 +851,12 @@ impl Axio {
             }
             Command::Save if self.project().editing() => match self.project_mut().save() {
                 Ok(()) => {
-                    self.notice = "Saved to disk".into();
+                    self.tell("Saved to disk");
                     reload = self.project().review;
-                    self.project_mut().stale = true;
+                    self.project_mut().stale |= work::outdates(work::Activity::Saved);
                     self.project_mut().review = false
                 }
-                Err(e) => self.notice = e.to_string(),
+                Err(e) => self.fail(e.to_string()),
             },
             Command::CopyTo | Command::Save => self.copy_to(window, cx),
             Command::Sidebar => self.sidebar = !self.sidebar,
@@ -935,4 +972,25 @@ fn main() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Notice;
+
+    #[test]
+    fn errors_stay_until_dismissed_and_confirmations_clear_themselves() {
+        let mut error = Notice {
+            text: "Could not reload.".into(),
+            error: true,
+        };
+        error.settle();
+        assert_eq!(error.text, "Could not reload.");
+        let mut confirmation = Notice {
+            text: "Reply copied".into(),
+            error: false,
+        };
+        confirmation.settle();
+        assert!(confirmation.text.is_empty());
+    }
 }

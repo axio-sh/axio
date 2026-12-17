@@ -112,7 +112,7 @@ impl Block {
 }
 
 // Control characters can hide or reorder what a reply appears to say.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !(c.is_control() && !matches!(c, '\n' | '\t'))

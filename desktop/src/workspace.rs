@@ -29,6 +29,7 @@ impl Axio {
         chat.transcript.as_ref().map(Vec::len).hash(&mut state);
         for answer in &chat.agent.history {
             (answer.prompt.len(), answer.text.len(), answer.status).hash(&mut state);
+            (answer.cause, answer.details).hash(&mut state);
             answer.tools.hash(&mut state);
         }
         let seen = state.finish();
@@ -54,6 +55,14 @@ impl Axio {
                 (Some("reuse"), Some(i), None) => {
                     return self.act(Command::ReusePrompt(i), window, cx);
                 }
+                (Some("doctor"), None, None) => return self.act(Command::Doctor, window, cx),
+                (Some("details"), Some(i), None) => {
+                    if let Some(answer) = self.project_mut().chat_mut().agent.history.get_mut(i) {
+                        answer.details = !answer.details;
+                    }
+                    cx.notify();
+                    return;
+                }
                 (Some("code"), Some(i), Some(n)) => chat
                     .agent
                     .history
@@ -71,7 +80,7 @@ impl Axio {
             };
             if let Some(code) = code {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
-                self.notice = "Code copied".into();
+                self.tell("Code copied");
                 cx.notify();
             }
             return;
@@ -97,7 +106,7 @@ impl Axio {
                 .detach();
             }
             markdown::Target::Refused => {
-                self.notice = "That link does not lead to a project file or a web page.".into();
+                self.fail("That link does not lead to a project file or a web page.");
                 cx.notify();
             }
         }
@@ -150,7 +159,7 @@ impl Axio {
         let text = self.field.text();
         let title = text.trim();
         if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
-            self.notice = "Use a single line of 1–80 characters.".into();
+            self.fail("Use a single line of 1–80 characters.");
             return;
         }
         self.project_mut().chat_mut().title = title.into();
@@ -193,8 +202,7 @@ impl Axio {
         let requested = row.and_then(|n| self.project().catalog.as_ref()?.get(n).cloned());
         if let Some(s) = &requested {
             if s.state != "ready" {
-                self.notice =
-                    "This chat is unavailable. Refresh the list after it becomes ready.".into();
+                self.fail("This chat is unavailable. Refresh the list after it becomes ready.");
                 return;
             }
             if let Some(i) = self
@@ -227,21 +235,20 @@ impl Axio {
                 match result {
                     Err(e) => {
                         if app.index == index {
-                            app.notice = e.into();
+                            app.fail(e);
                         }
                     }
                     Ok(History::List(rows)) => {
-                        if app.index == index
-                            && rows.iter().all(|r| {
-                                p.work
-                                    .chats
-                                    .iter()
-                                    .any(|c| c.agent.session.as_ref() == Some(&r.id))
-                            })
-                        {
-                            app.notice = "No other saved chats in this folder.".into();
-                        }
+                        let known = rows.iter().all(|r| {
+                            p.work
+                                .chats
+                                .iter()
+                                .any(|c| c.agent.session.as_ref() == Some(&r.id))
+                        });
                         p.catalog = Some(rows);
+                        if app.index == index && known {
+                            app.tell("No other saved chats in this folder.");
+                        }
                     }
                     Ok(History::Transcript(row, text)) => {
                         // Keep a slow read with the original project if focus moved.
