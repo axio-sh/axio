@@ -9,8 +9,6 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 unset RUSTUP_TOOLCHAIN
 cargo fmt --all -- --check
 xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewUndo.m -o "$scratch/TextViewUndo"
-xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewReview.m -o "$scratch/TextViewReview"
-"$scratch/TextViewReview"
 "$scratch/TextViewUndo"
 xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewReview.m -o "$scratch/TextViewReview"
 "$scratch/TextViewReview"
