@@ -89,7 +89,7 @@ jobs:
           if git diff --quiet HEAD^1 HEAD -- desktop/ .github/workflows/ci.yml; then
             exit 0
           fi
-          (cd desktop && cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')")
+          ./desktop/fetch.sh
           ./desktop/check.sh
 
   baseline:

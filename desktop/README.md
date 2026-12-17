@@ -6,13 +6,14 @@ It leaves installed commands alone. The alpha archives contain only the CLI.
 
 ## Build and open
 
-Use a Mac with Xcode command line tools, rustup and the toolchains in
+Use a Mac with Xcode command line tools, Python 3, rustup and the toolchains in
 [the CLI](../rust-toolchain.toml) and [desktop](rust-toolchain.toml).
-From the repository root, fetch the locked dependencies once if needed.
+From the repository root, prepare the dependencies while online. Repeat
+this on a fresh machine or after a lockfile change. The script also
+resolves the separate lockfile GPUI reads when building its Apple shaders.
 
 ```sh
-cargo fetch --locked
-(cd desktop && cargo fetch --locked)
+./desktop/fetch.sh
 ```
 
 Then build offline and open the locally signed development bundle.

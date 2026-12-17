@@ -2,6 +2,7 @@
 import os
 import re
 import runpy
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,10 +67,42 @@ class WorkflowTests(unittest.TestCase):
         ci = jobs(workflow("ci.yml"))
         self.assertIn("fetch-depth: 2", ci["macos"])
         self.assertIn("git diff --quiet HEAD^1 HEAD -- desktop/", ci["macos"])
-        self.assertIn("cargo fetch --locked", ci["macos"])
+        self.assertIn("./desktop/fetch.sh", ci["macos"])
         self.assertIn("./desktop/check.sh", ci["macos"])
+        self.assertLess(ci["macos"].index("./desktop/fetch.sh"),
+                        ci["macos"].index("./desktop/check.sh"))
         for other in ("linux", "windows"):
             self.assertNotIn("desktop/check.sh", ci[other])
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix shell scripts")
+    def test_desktop_fetch_prepares_apple_shader_metadata(self):
+        # The shader build looks up GPUI from the published Apple crate.
+        # A host-only fetch of the app misses part of that crate's lockfile.
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp)
+            cargo = tools / "cargo"
+            cargo.write_text("""#!/bin/sh
+echo "$PWD: cargo $*" >> "$CALLS"
+if [ "$1" = metadata ] && [ "$5" = --manifest-path ]; then
+    [ "$#" = 6 ] && [ "$6" = "/test crate/Cargo.toml" ] || exit 1
+fi
+if [ "$1" = metadata ]; then
+    echo '{"packages":[{"name":"gpui"},{"name":"gpui_platform_apple","manifest_path":"/test crate/Cargo.toml"}]}'
+fi
+""")
+            rustc = tools / "rustc"
+            rustc.write_text("#!/bin/sh\necho 'host: aarch64-apple-darwin'\n")
+            for tool in (cargo, rustc):
+                tool.chmod(0o755)
+            calls = tools / "calls"
+            root = WORKFLOWS.parents[1]
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], CALLS=str(calls))
+            subprocess.run(["./desktop/fetch.sh"], cwd=root, check=True, env=env)
+            lines = calls.read_text().splitlines()
+            for folder in (root, root / "desktop"):
+                self.assertIn(f"{folder}: cargo fetch --locked --target aarch64-apple-darwin", lines)
+            self.assertEqual(lines[-1], f"{root}/desktop: cargo metadata --locked --format-version 1 "
+                                        "--manifest-path /test crate/Cargo.toml")
 
     def test_measurements_are_nightly_or_manual_only(self):
         timing = workflow("resume.yml")
