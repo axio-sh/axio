@@ -113,6 +113,12 @@ work remains, including ignored files, before running
 
 ### Local checks
 
+The [macOS desktop app](desktop/README.md) has its own Rust workspace.
+For changes to the app, run `./desktop/check.sh` on macOS as well as the
+root checks. Fetch the locked dependencies in each workspace first.
+The macOS PR job checks the app when the desktop tree or CI workflow
+changes. CLI builds on all platforms remain independent of GPUI.
+
 `just check` runs the formatting, lint and test commands from CI in
 order, with the pinned toolchain, and stops at the first failure:
 

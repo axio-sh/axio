@@ -62,6 +62,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(ci.count("changes.py report"), 1)
         self.assertEqual(ci.count("privacy.py"), 1)
 
+    def test_desktop_is_verified_on_macos_without_changing_cli_builds(self):
+        ci = jobs(workflow("ci.yml"))
+        self.assertIn("fetch-depth: 2", ci["macos"])
+        self.assertIn("git diff --quiet HEAD^1 HEAD -- desktop/", ci["macos"])
+        self.assertIn("cargo fetch --locked", ci["macos"])
+        self.assertIn("./desktop/check.sh", ci["macos"])
+        for other in ("linux", "windows"):
+            self.assertNotIn("desktop/check.sh", ci[other])
+
     def test_measurements_are_nightly_or_manual_only(self):
         timing = workflow("resume.yml")
         self.assertIn("  schedule:", timing)

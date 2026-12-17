@@ -19,6 +19,10 @@ repository does not install it or replace an existing executable.
 Start with [your first task](docs/guides/first-task.md) or
 [troubleshooting](docs/guides/troubleshooting.md).
 
+On macOS, you can also [build Axio Desktop](desktop/README.md) to ask
+about saved code, edit files and use a terminal in one window. This
+experimental app builds separately from the CLI and its release archives.
+
 Run `axio --help` for common tasks or `axio COMMAND --help` for
 examples and options, such as `axio sessions export --help`. You can
 also look up a topic with `axio help auth set`.
