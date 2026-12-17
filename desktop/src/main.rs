@@ -1,9 +1,12 @@
 mod agent;
+mod changes;
 mod editor;
 mod project;
+mod saved;
 mod terminal;
 mod ui;
 mod work;
+mod workspace;
 
 use editor::Editor;
 use gpui::{
@@ -11,7 +14,7 @@ use gpui::{
     PromptButton, PromptLevel, QuitMode, TitlebarOptions, Window, WindowBounds, WindowOptions,
     actions, point, prelude::*, px, size,
 };
-use project::Project;
+use project::{Dock, Project};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -21,6 +24,11 @@ actions!(
     axio,
     [
         ShowTerminal,
+        ShowFiles,
+        ShowChanges,
+        FindChat,
+        StartChat,
+        CancelField,
         AskAgent,
         StopAgent,
         Narrower,
@@ -54,6 +62,25 @@ enum Command {
     Stop,
     Model,
     NewChat,
+    Chat(usize, usize),
+    Pin,
+    Archive,
+    Archived,
+    Rename,
+    ApplyTitle,
+    Search,
+    CancelField,
+    LoadSaved,
+    Restore(usize),
+    Files,
+    Changes,
+    Compare,
+    Patch(usize),
+    ReviewDraft(String),
+    HideDock,
+    Editor,
+    Manage,
+
     CopyAnswer(usize),
     ReusePrompt(usize),
     CopySession,
@@ -74,12 +101,23 @@ enum Command {
     Reload,
 }
 
+#[derive(PartialEq, Copy, Clone)]
+enum Field {
+    Search,
+    Rename,
+}
+
 struct Axio {
     projects: Vec<Project>,
     index: usize,
     editor: Editor,
-    positions: BTreeMap<(usize, Option<String>), usize>,
-    review: bool,
+    document: Editor,
+    field: Editor,
+    input: Option<Field>,
+    archived: bool,
+    manage: bool,
+    positions: BTreeMap<(usize, String), usize>,
+    dock_width: gpui::Pixels,
     sidebar: bool,
     sidebar_width: gpui::Pixels,
     notice: String,
@@ -100,39 +138,52 @@ impl Axio {
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = Editor::new(window, cx);
-        let native = &editor.view;
-        native.reserve_action::<Open>();
-        native.reserve_action::<ShowTerminal>();
-        native.reserve_action::<AskAgent>();
-        native.reserve_action::<StopAgent>();
-        native.reserve_action::<Reload>();
-        native.reserve_action::<Save>();
-        native.reserve_action::<CopyTo>();
-        native.reserve_action::<Draft>();
-        native.reserve_action::<Review>();
-        native.reserve_action::<Sidebar>();
-        native.reserve_action::<Narrower>();
-        native.reserve_action::<Wider>();
-        native.reserve_action::<Close>();
-        native.reserve_action::<Quit>();
-        let changes = editor.changes.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                changes.next().await;
-                if this
-                    .update_in(cx, |app, window, cx| {
-                        app.capture();
-                        app.notice.clear();
-                        window.set_window_edited(app.projects.iter().any(Project::dirty));
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let document = Editor::new(window, cx);
+        let field = Editor::new(window, cx);
+        for view in [&editor, &document, &field] {
+            let native = &view.view;
+            native.reserve_action::<ShowFiles>();
+            native.reserve_action::<ShowChanges>();
+            native.reserve_action::<FindChat>();
+            native.reserve_action::<StartChat>();
+            native.reserve_action::<Undo>();
+            native.reserve_action::<Redo>();
+            if std::ptr::eq(view, &field) {
+                native.reserve_action::<CancelField>();
             }
-        })
-        .detach();
+            native.reserve_action::<Open>();
+            native.reserve_action::<ShowTerminal>();
+            native.reserve_action::<AskAgent>();
+            native.reserve_action::<StopAgent>();
+            native.reserve_action::<Reload>();
+            native.reserve_action::<Save>();
+            native.reserve_action::<CopyTo>();
+            native.reserve_action::<Draft>();
+            native.reserve_action::<Review>();
+            native.reserve_action::<Sidebar>();
+            native.reserve_action::<Narrower>();
+            native.reserve_action::<Wider>();
+            native.reserve_action::<Close>();
+            native.reserve_action::<Quit>();
+            let changes = view.changes.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    changes.next().await;
+                    if this
+                        .update_in(cx, |app, window, cx| {
+                            app.capture();
+                            app.notice.clear();
+                            window.set_window_edited(app.projects.iter().any(Project::dirty));
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |app, cx| app.may_close(window, cx))
@@ -146,9 +197,14 @@ impl Axio {
             projects: vec![Project::default()],
             index: 0,
             editor,
-            review: false,
+            document,
+            field,
+            input: None,
+            archived: false,
+            manage: false,
+            dock_width: px(400.),
             sidebar: true,
-            sidebar_width: px(232.),
+            sidebar_width: px(242.),
             notice: String::new(),
             closing: false,
             sample,
@@ -168,52 +224,67 @@ impl Axio {
         app
     }
     fn capture(&mut self) {
-        if self.review {
-            return;
+        let cursor = self.editor.cursor();
+        let note = self.editor.text();
+        let chat = self.project_mut().chat_mut();
+        chat.note = note;
+        chat.cursor = cursor;
+        if self.project().editing() && !self.project().review {
+            let name = self.project().active.clone().unwrap();
+            self.positions
+                .insert((self.index, name), self.document.cursor());
+            let text = self.document.text();
+            self.project_mut().edit(text);
         }
-        self.positions.insert(
-            (self.index, self.project().active.clone()),
-            self.editor.cursor(),
+    }
+    fn display_chat(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self.project().chat();
+        self.editor.set(
+            &chat.note,
+            if self.index == 0 { 0 } else { 3 },
+            chat.cursor,
+            cx,
         );
-        let text = self.editor.text();
-        self.project_mut().edit(text);
+        self.focus_editor(window, cx);
     }
     fn display(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.project();
-        let cursor = *self
-            .positions
-            .get(&(self.index, project.active.clone()))
-            .unwrap_or(&0);
-        match project.current() {
-            Some(buf) if self.review => {
-                self.editor
-                    .set(&project::diff(&buf.original, &buf.text), 2, 0, cx)
+        let p = self.project();
+        self.display_chat(window, cx);
+        if p.editing() {
+            let buf = p.current().unwrap();
+            if p.review {
+                self.document
+                    .set(&project::diff(&buf.original, &buf.text), 2, 0, cx);
+            } else {
+                let cursor = self
+                    .positions
+                    .get(&(self.index, p.active.clone().unwrap()))
+                    .copied()
+                    .unwrap_or(0);
+                self.document.set(&buf.text, 1, cursor, cx);
             }
-            Some(buf) => self.editor.set(&buf.text, 1, cursor, cx),
-            None => self.editor.set(
-                &project.note,
-                if self.index == 0 { 0 } else { 3 },
-                cursor,
-                cx,
-            ),
         }
-        // Accept a key even if it arrives before the next frame. AppKit can
-        // change first responder again while mounting or finishing a click.
-        if self.work().expanded {
-            window.focus(&self.terminal_focus, cx);
-        } else {
-            self.focus_editor(window, cx);
-        }
+        self.focus_surface(window, cx);
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = this.update(cx, |app, cx| {
                 if !app.terminal_focus.is_focused(window) {
-                    app.focus_editor(window, cx);
+                    app.focus_surface(window, cx);
                 }
             });
         });
         window.set_window_edited(self.projects.iter().any(Project::dirty));
         cx.notify();
+    }
+    fn focus_surface(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work().expanded {
+            window.focus(&self.terminal_focus, cx);
+        } else if self.project().editing() {
+            window.focus(&self.document.view.focus_handle(cx), cx);
+            self.document.focus_text();
+        } else {
+            self.focus_editor(window, cx);
+        }
     }
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.capture();
@@ -241,6 +312,7 @@ impl Axio {
                 if discard {
                     // Finish child cleanup before the platform can terminate the app.
                     for project in &mut app.projects {
+                        project.selected = 0;
                         project.work = Default::default();
                     }
                     window.remove_window()
@@ -263,14 +335,14 @@ impl Axio {
                     self.projects.push(p);
                     self.projects.len() - 1
                 };
-                self.review = false;
+                self.project_mut().review = false;
                 self.sidebar = true;
             }
             Err(e) => self.notice = e.to_string(),
         }
     }
     fn pick(&mut self, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let move_draft = !terminal && self.index == 0 && !self.project().note.is_empty();
+        let move_draft = !terminal && self.index == 0 && !self.project().chat().note.is_empty();
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -296,7 +368,7 @@ impl Axio {
                         if !target.take_draft(&mut scratch[0]){
                             app.notice="This project has a draft. Your first draft is still in Scratchpad.".into();
                         }
-                        target.active=None;
+                        target.dock=None;
                         target.work.expanded=false;
                     }
                     app.display(window, cx);
@@ -315,8 +387,14 @@ impl Axio {
     }
     fn copy_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project();
-        let text = p.current().map(|b| &b.text).unwrap_or(&p.note).clone();
-        if text.is_empty() && p.active.is_none() {
+        let chat = p.selected;
+        let note = !p.editing();
+        let text = if note {
+            p.chat().note.clone()
+        } else {
+            p.current().unwrap().text.clone()
+        };
+        if text.is_empty() && note {
             self.notice = "Write a draft first.".into();
             return;
         }
@@ -325,16 +403,9 @@ impl Axio {
         } else {
             std::env::home_dir().unwrap_or_default()
         };
-        let path = cx.prompt_for_new_path(
-            &root,
-            Some(if p.active.is_some() {
-                "copy.txt"
-            } else {
-                "Notes.md"
-            }),
-        );
+        let path = cx.prompt_for_new_path(&root, Some(if !note { "copy.txt" } else { "Notes.md" }));
         let target = self.index;
-        let note = p.active.is_none();
+
         cx.spawn_in(window, async move |this, cx| {
             let result = path.await;
             let _ = this.update_in(cx, move |app, window, cx| {
@@ -342,10 +413,10 @@ impl Axio {
                 match result {
                     Ok(Ok(Some(path))) => match project::save_copy(&path, &text) {
                         Ok(()) => {
-                            if note && app.projects[target].note == text {
-                                app.projects[target].note.clear();
-                                if target == app.index && app.project().active.is_none() {
-                                    app.display(window, cx);
+                            if note && app.projects[target].work.chats[chat].note == text {
+                                app.projects[target].work.chats[chat].note.clear();
+                                if target == app.index && app.project().selected == chat {
+                                    app.display_chat(window, cx);
                                 }
                             }
                             let folder = app.projects[target].folder.clone();
@@ -375,7 +446,7 @@ impl Axio {
     fn reload_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.project_mut().reload() {
             Ok(()) => {
-                self.review = false;
+                self.project_mut().review = false;
                 self.display(window, cx);
                 self.notice = "Reloaded from disk".into();
             }
@@ -424,6 +495,19 @@ impl Axio {
         self.capture();
         self.notice.clear();
         let mut reload = false;
+        if !matches!(
+            cmd,
+            Command::Ask
+                | Command::ApplyTitle
+                | Command::Search
+                | Command::CancelField
+                | Command::Rename
+        ) {
+            self.input = None;
+        }
+        if !matches!(cmd, Command::Manage | Command::Pin) {
+            self.manage = false;
+        }
         match cmd {
             Command::Pick => self.pick(false, window, cx),
             Command::Terminal => self.toggle_terminal(window, cx),
@@ -438,34 +522,90 @@ impl Axio {
                     self.show_terminal(window, cx);
                 }
             }
+            Command::Ask if self.input == Some(Field::Rename) => self.apply_title(window, cx),
+            Command::Ask if self.input.is_some() => self.cancel_field(window, cx),
             Command::Ask if self.index == 0 => self.pick(false, window, cx),
             Command::Ask => self.confirm_agent(window, cx),
-            Command::Stop => self.work_mut().agent.stop(),
+            Command::Stop => self.project_mut().chat_mut().agent.stop(),
             Command::Model => self.choose_model(window, cx),
             Command::ReusePrompt(i) => {
-                if let Some(a) = self.work().agent.history.get(i)
-                    && self.project().note.is_empty()
+                if let Some(a) = self.project().chat().agent.history.get(i)
+                    && self.project().chat().note.is_empty()
                 {
-                    self.project_mut().note = a.prompt.clone();
+                    self.project_mut().chat_mut().note = a.prompt.clone();
                     reload = true;
                 }
             }
-            Command::NewChat => {
-                if !self.work().agent.running() {
-                    let model = self.work().agent.chatgpt;
-                    self.work_mut().agent = Default::default();
-                    self.work_mut().agent.chatgpt = model;
-                    self.focus_editor(window, cx);
+            Command::Manage => self.manage = !self.manage,
+            Command::Search => self.show_field(Field::Search, window, cx),
+            Command::Rename => self.show_field(Field::Rename, window, cx),
+            Command::ApplyTitle => self.apply_title(window, cx),
+            Command::CancelField => self.cancel_field(window, cx),
+            Command::Pin => {
+                self.project_mut().chat_mut().pinned = !self.project().chat().pinned;
+            }
+            Command::Archive => {
+                self.project_mut().archive_chat();
+                self.switch_to_chat(window, cx);
+            }
+            Command::Archived => self.archived = !self.archived,
+            Command::Chat(i, n) => {
+                let switched = self.index != i;
+                self.index = i;
+                self.project_mut().choose_chat(n);
+                if switched {
+                    self.display(window, cx);
                 }
+                self.switch_to_chat(window, cx);
+            }
+            Command::NewChat if self.index == 0 => self.pick(false, window, cx),
+            Command::NewChat => {
+                self.project_mut().new_chat();
+                self.switch_to_chat(window, cx);
+            }
+            Command::LoadSaved => self.load_saved(None, window, cx),
+            Command::Restore(n) => self.load_saved(Some(n), window, cx),
+            Command::Files | Command::Changes if self.index == 0 => self.pick(false, window, cx),
+            Command::Files | Command::Changes => {
+                let dock = if matches!(cmd, Command::Files) {
+                    Dock::Files
+                } else {
+                    Dock::Changes
+                };
+                let p = self.project_mut();
+                p.work.expanded = false;
+                p.dock = if p.dock == Some(dock) {
+                    None
+                } else {
+                    Some(dock)
+                };
+                if p.dock == Some(Dock::Changes) && p.snapshot.is_none() {
+                    self.compare(window, cx);
+                }
+                self.focus_editor(window, cx);
+            }
+            Command::Compare => self.compare(window, cx),
+            Command::ReviewDraft(path) => reload = self.project_mut().review_draft(&path),
+            Command::Patch(i) => {
+                let p = self.project_mut();
+                p.patch = if p.patch == Some(i) { None } else { Some(i) };
+            }
+            Command::Editor => {
+                self.project_mut().dock = Some(Dock::Editor);
+                reload = true;
+            }
+            Command::HideDock => {
+                self.project_mut().dock = None;
+                self.focus_editor(window, cx);
             }
             Command::CopyAnswer(i) => {
-                if let Some(a) = self.work().agent.history.get(i) {
+                if let Some(a) = self.project().chat().agent.history.get(i) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(a.text.clone()));
                     self.notice = "Reply copied".into();
                 }
             }
             Command::CopySession => {
-                if let Some(id) = &self.work().agent.session {
+                if let Some(id) = &self.project().chat().agent.session {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
                     self.notice = "Session ID copied".into();
                 }
@@ -474,22 +614,28 @@ impl Axio {
                 if let Some(root) = self.sample.clone() {
                     self.open(&root);
                     if self.notice.is_empty() {
-                        if let Err(e) = self.project_mut().select("guide.json") {
-                            self.notice = e.to_string()
+                        match self.project_mut().select("guide.json") {
+                            Err(e) => self.notice = e.to_string(),
+                            Ok(()) => self.project_mut().dock = Some(Dock::Editor),
                         }
                         reload = true;
                     }
                 }
             }
             Command::Project(i) => {
-                self.index = i;
-                self.review = false;
-                reload = true
+                if self.index == i && i != 0 {
+                    self.project_mut().collapsed = !self.project().collapsed;
+                } else {
+                    self.index = i;
+                    self.project_mut().collapsed = false;
+                    reload = true
+                }
             }
             Command::File(name) => match self.project_mut().select(&name) {
                 Ok(()) => {
                     self.work_mut().expanded = false;
-                    self.review = false;
+                    self.project_mut().dock = Some(Dock::Editor);
+                    self.project_mut().review = false;
                     reload = true
                 }
                 Err(e) => self.notice = e.to_string(),
@@ -499,7 +645,11 @@ impl Axio {
                     self.notice = e.to_string()
                 }
             }
-            Command::Reload => self.confirm_reload(window, cx),
+            Command::Reload => {
+                if self.project().editing() {
+                    self.confirm_reload(window, cx)
+                }
+            }
             Command::Refresh => {
                 let dir = self.project().folder.clone();
                 if let Err(e) = self.project_mut().browse(&dir) {
@@ -508,21 +658,23 @@ impl Axio {
             }
             Command::Draft => {
                 self.work_mut().expanded = false;
-                self.project_mut().active = None;
-                self.review = false;
-                reload = true
+                self.project_mut().dock = None;
+                self.focus_editor(window, cx);
             }
             Command::Review => {
                 if self.project().active.is_some() {
-                    self.review = !self.review;
+                    self.project_mut().review = !self.project().review;
+                    self.project_mut().dock = Some(Dock::Editor);
+                    self.work_mut().expanded = false;
                     reload = true
                 }
             }
-            Command::Save if self.project().active.is_some() => match self.project_mut().save() {
+            Command::Save if self.project().editing() => match self.project_mut().save() {
                 Ok(()) => {
                     self.notice = "Saved to disk".into();
-                    reload = self.review;
-                    self.review = false
+                    reload = self.project().review;
+                    self.project_mut().stale = true;
+                    self.project_mut().review = false
                 }
                 Err(e) => self.notice = e.to_string(),
             },
@@ -565,6 +717,11 @@ fn main() {
         .run(|cx: &mut App| {
             cx.bind_keys([
                 KeyBinding::new("cmd-o", Open, None),
+                KeyBinding::new("cmd-k", FindChat, None),
+                KeyBinding::new("cmd-shift-n", StartChat, None),
+                KeyBinding::new("cmd-1", ShowFiles, None),
+                KeyBinding::new("cmd-2", ShowChanges, None),
+                KeyBinding::new("escape", CancelField, Some("ChatField")),
                 KeyBinding::new("cmd-j", ShowTerminal, None),
                 KeyBinding::new("cmd-enter", AskAgent, None),
                 KeyBinding::new("cmd-.", StopAgent, None),
@@ -589,7 +746,9 @@ fn main() {
                 Menu::new("Axio").items([MenuItem::action("Quit Axio", Quit)]),
                 Menu::new("File").items([
                     MenuItem::action("Open Project…", Open),
-                    MenuItem::action("Project Draft", Draft),
+                    MenuItem::action("New Chat", StartChat),
+                    MenuItem::action("Find Chat", FindChat),
+                    MenuItem::action("Focus Chat", Draft),
                     MenuItem::separator(),
                     MenuItem::action("Save", Save),
                     MenuItem::action("Save Copy…", CopyTo),
@@ -611,6 +770,8 @@ fn main() {
                     MenuItem::action("Stop Turn", StopAgent),
                 ]),
                 Menu::new("View").items([
+                    MenuItem::action("Toggle Files", ShowFiles),
+                    MenuItem::action("Toggle Changes", ShowChanges),
                     MenuItem::action("Toggle Terminal", ShowTerminal),
                     MenuItem::action("Toggle Sidebar", Sidebar),
                     MenuItem::action("Narrow Sidebar", Narrower),

@@ -30,6 +30,16 @@ and session storage. The adapter denies `shell`, `write_file` and
 `edit_file` and checks the final result against the turn and process
 outcomes. Stop sends SIGINT before a bounded wait for cleanup.
 
+Each project owns its chats, file buffers and terminal. On request the
+[history reader](../desktop/src/saved.rs) runs the bundled CLI's
+`sessions` and `sessions export` commands in that folder. It checks the
+exact session ID and ready state before export and verifies the returned
+ID before display. The [workspace](../desktop/src/workspace.rs) keeps
+background results with their original project. The read-only
+[change inspector](../desktop/src/changes.rs) compares stored Git blobs
+with files on disk without running project filters. Unsaved edits have
+a separate comparison against the editor's last loaded or saved text.
+
 The [terminal](../desktop/src/terminal.rs) runs a separate user-controlled
 zsh on a pseudoterminal. The app uses libc for the PTY and vt100 for the
 screen. Neither the terminal screen nor unsaved editor buffers enter

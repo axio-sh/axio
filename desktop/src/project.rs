@@ -16,9 +16,52 @@ pub struct Project {
     pub entries: Vec<(String, bool)>,
     pub active: Option<String>,
     pub buffers: BTreeMap<String, Buffer>,
-    pub note: String,
+    pub selected: usize,
+    pub collapsed: bool,
+    pub dock: Option<Dock>,
+    pub review: bool,
+    pub catalog: Option<Vec<crate::saved::Saved>>,
+    pub loading: bool,
+    pub comparing: bool,
+    pub snapshot: Option<Result<crate::changes::Snapshot, &'static str>>,
+    pub patch: Option<usize>,
+    pub stale: bool,
     pub truncated: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dock {
+    Files,
+    Editor,
+    Changes,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    pub agent: crate::agent::Agent,
+    pub scroll: gpui::ScrollHandle,
+    pub cursor: usize,
+    pub note: String,
+    pub title: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub transcript: Option<Vec<crate::saved::Part>>,
+}
+
+impl Chat {
+    pub fn label(&self) -> String {
+        if !self.title.is_empty() {
+            return self.title.clone();
+        }
+        let prompt = self.agent.history.first().map_or(&self.note, |a| &a.prompt);
+        let first = prompt
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("New chat");
+        first.chars().filter(|c| !c.is_control()).take(80).collect()
+    }
+}
+
 pub struct Buffer {
     pub original: String,
     pub text: String,
@@ -65,11 +108,90 @@ fn read_text(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 impl Project {
-    pub fn take_draft(&mut self, scratch: &mut Project) -> bool {
-        if !self.note.is_empty() {
+    pub fn chat(&self) -> &Chat {
+        &self.work.chats[self.selected]
+    }
+    pub fn chat_mut(&mut self) -> &mut Chat {
+        &mut self.work.chats[self.selected]
+    }
+    pub fn choose_chat(&mut self, index: usize) {
+        self.collapsed = false;
+        self.selected = index;
+        self.chat_mut().archived = false;
+        self.work.expanded = false;
+    }
+    pub fn restore(&mut self, row: crate::saved::Saved, text: String) -> usize {
+        if let Some(i) = self
+            .work
+            .chats
+            .iter()
+            .position(|c| c.agent.session.as_ref() == Some(&row.id))
+        {
+            return i;
+        }
+        let mut chat = Chat {
+            title: row.title,
+            transcript: Some(crate::saved::timeline(&text)),
+            ..Default::default()
+        };
+        chat.agent.session = Some(row.id);
+        chat.scroll.scroll_to_bottom();
+        self.work.chats.push(chat);
+        self.work.chats.len() - 1
+    }
+    pub fn new_chat(&mut self) {
+        let mut next = Chat::default();
+        next.agent.chatgpt = self.chat().agent.chatgpt;
+        self.work.chats.push(next);
+        self.choose_chat(self.work.chats.len() - 1);
+    }
+    pub fn archive_chat(&mut self) {
+        if self.chat().agent.running() {
+            return;
+        }
+        self.chat_mut().archived = true;
+        if let Some(&i) = self.matching("", false).first() {
+            self.choose_chat(i);
+        } else {
+            self.new_chat();
+        }
+    }
+    pub fn matching(&self, query: &str, archived: bool) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        let project_match = self.root.to_string_lossy().to_lowercase().contains(&query);
+        let mut rows: Vec<_> = self
+            .work
+            .chats
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, chat)| {
+                chat.archived == archived
+                    && (project_match || chat.label().to_lowercase().contains(&query))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        rows.sort_by_key(|&i| !self.work.chats[i].pinned);
+        rows
+    }
+    pub fn review_draft(&mut self, path: &str) -> bool {
+        if !self.buffers.get(path).is_some_and(Buffer::dirty) {
             return false;
         }
-        self.note = std::mem::take(&mut scratch.note);
+        self.active = Some(path.into());
+        self.dock = Some(Dock::Editor);
+        self.review = true;
+        self.work.expanded = false;
+        true
+    }
+    pub fn editing(&self) -> bool {
+        self.dock == Some(Dock::Editor) && self.active.is_some()
+    }
+    pub fn take_draft(&mut self, scratch: &mut Project) -> bool {
+        if !self.chat().note.is_empty() {
+            return false;
+        }
+        self.chat_mut().note = std::mem::take(&mut scratch.chat_mut().note);
         true
     }
     pub fn open(root: &Path) -> io::Result<Self> {
@@ -144,11 +266,12 @@ impl Project {
     pub fn edit(&mut self, text: String) {
         match &self.active {
             Some(name) => self.buffers.get_mut(name).unwrap().text = text,
-            None => self.note = text,
+            None => self.chat_mut().note = text,
         }
     }
     pub fn dirty(&self) -> bool {
-        !self.note.is_empty() || self.buffers.values().any(Buffer::dirty)
+        self.work.chats.iter().any(|c| !c.note.is_empty())
+            || self.buffers.values().any(Buffer::dirty)
     }
     pub fn save(&mut self) -> io::Result<()> {
         let name = self
@@ -386,19 +509,95 @@ fn reloading_after_conflict_is_explicit_and_local_to_one_file() {
 #[cfg(test)]
 #[test]
 fn moving_the_scratch_draft_into_a_project_never_overwrites_another_draft() {
-    let mut scratch = Project {
-        note: "question".into(),
-        ..Default::default()
-    };
-    let mut target = Project {
-        note: "other".into(),
-        ..Default::default()
-    };
+    let mut scratch = Project::default();
+    scratch.chat_mut().note = "question".into();
+    let mut target = Project::default();
+    target.chat_mut().note = "other".into();
     assert!(!target.take_draft(&mut scratch));
-    assert_eq!(target.note, "other");
-    assert_eq!(scratch.note, "question");
-    target.note.clear();
+    assert_eq!(target.chat().note, "other");
+    assert_eq!(scratch.chat().note, "question");
+    target.chat_mut().note.clear();
     assert!(target.take_draft(&mut scratch));
-    assert_eq!(target.note, "question");
-    assert!(scratch.note.is_empty());
+    assert_eq!(target.chat().note, "question");
+    assert!(scratch.chat().note.is_empty());
+}
+
+#[test]
+fn new_chat_preserves_both_the_previous_draft_and_loaded_file() {
+    let root = fixture();
+    let mut p = Project::open(&root).unwrap();
+    p.select("README.md").unwrap();
+    p.edit("unsaved".into());
+    p.chat_mut().note = "unfinished".into();
+    p.new_chat();
+    assert_eq!(p.chat().note, "");
+    assert_eq!(p.current().unwrap().text, "unsaved");
+    assert!(p.dirty());
+    p.chat_mut().note = "second".into();
+    p.choose_chat(0);
+    assert_eq!(p.chat().note, "unfinished");
+    p.choose_chat(1);
+    assert_eq!(p.chat().note, "second");
+}
+
+#[test]
+fn sidebar_search_and_archive_do_not_delete_drafts() {
+    let mut p = Project::default();
+    p.chat_mut().note = "initial".into();
+    p.new_chat();
+    p.chat_mut().title = "Review time zones".into();
+    p.chat_mut().pinned = true;
+    assert_eq!(p.matching("", false), [1, 0]);
+    assert_eq!(p.matching("TIME", false), [1]);
+    p.archive_chat();
+    assert_ne!(p.selected, 1);
+    assert!(p.matching("time", false).is_empty());
+    assert_eq!(p.matching("time", true), [1]);
+    p.choose_chat(1);
+    assert!(!p.chat().archived);
+    assert!(p.dirty());
+}
+
+#[test]
+fn reopening_a_saved_chat_leaves_a_draft_in_its_original_chat() {
+    let mut p = Project::default();
+    p.chat_mut().note = "not sent".into();
+    let row = crate::saved::Saved {
+        id: "local-01".into(),
+        title: "Night shift".into(),
+        state: "ready",
+        turns: 2,
+    };
+    let i = p.restore(row.clone(), "first export".into());
+    assert_eq!(p.selected, 0);
+    assert_eq!(p.chat().note, "not sent");
+    p.choose_chat(i);
+    assert_eq!(p.chat().agent.session.as_deref(), Some("local-01"));
+    assert_eq!(
+        p.chat().transcript.as_ref().unwrap(),
+        &[crate::saved::Part::Text("first export".into())]
+    );
+    assert_eq!(p.chat().label(), "Night shift");
+    p.chat_mut().note = "follow-up".into();
+    assert_eq!(p.restore(row, "second export".into()), i);
+    assert_eq!(p.chat().note, "follow-up");
+    assert_eq!(p.work.chats.len(), 2);
+}
+
+#[test]
+fn review_from_changes_is_scoped_to_a_dirty_buffer_and_preserves_disk() {
+    let root = fixture();
+    let mut p = Project::open(&root).unwrap();
+    p.select("README.md").unwrap();
+    p.edit("local".into());
+    p.select("src/clock.rs").unwrap();
+    assert!(!p.review_draft("src/clock.rs"));
+    assert!(p.review_draft("README.md"));
+    assert!(p.editing() && p.review);
+    assert_eq!(p.current().unwrap().text, "local");
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "read me"
+    );
+    assert!(!p.review_draft("../outside"));
 }

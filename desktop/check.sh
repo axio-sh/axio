@@ -8,6 +8,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 unset RUSTUP_TOOLCHAIN
 cargo fmt --all -- --check
+xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewUndo.m -o "$scratch/TextViewUndo"
+"$scratch/TextViewUndo"
 cargo clippy --locked --offline --all-targets --no-deps -- -D warnings
 ./build.sh
 export AXIO_TEST_ENGINE="$CARGO_TARGET_DIR/debug/Axio.app/Contents/Helpers/axio"

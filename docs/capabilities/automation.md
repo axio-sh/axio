@@ -773,10 +773,17 @@ permission modes keep working names until the first terminal release.
 - **Verification.** Run `./desktop/check.sh` on macOS. The
   [scripted agent tests](../../desktop/src/agent/tests.rs),
   [editor tests](../../desktop/src/project.rs) and
-  [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3. Use the
-  Nocturne walkthrough for a manual check of the window.
-- **Stage.** 14 · **Status.** Partially implemented. Reopening saved
-  sessions after restart still requires the CLI.
+  [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3.
+  The [native undo test](../../desktop/tests/TextViewUndo.m) checks that
+  undo and redo stay in the focused editor across chat and file switches.
+  [Saved chat tests](../../desktop/src/saved.rs) cover listing, exact
+  identity, stopped turns and folder boundaries for 4. Check restart by
+  reopening the same folder, loading saved chats and continuing a ready
+  one. [Snapshot tests](../../desktop/src/changes.rs) cover tracked
+  changes separately from unsaved drafts.
+- **Stage.** 14 · **Status.** Partially implemented. The in-window
+  history and workspace changes are tracked in
+  [#205](https://github.com/umbral-au/axio/issues/205).
   **Docs.** [Desktop guide](../../desktop/README.md)
 
 ## AUT-038 · Declared client capabilities

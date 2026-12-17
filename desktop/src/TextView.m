@@ -6,9 +6,23 @@ extern void axio_text_changed(void *context);
 @property(nonatomic) void *context;
 @property(nonatomic) BOOL draft;
 @property(nonatomic) BOOL agent;
+@property(nonatomic) BOOL field;
 @end
 
-@implementation AxioTextView
+@implementation AxioTextView {
+    NSUndoManager *_history;
+}
+- (NSUndoManager *)undoManager {
+    // Each editor needs its own history even when the views share a window.
+    if (!_history) _history=[[NSUndoManager alloc] init];
+    return _history;
+}
+- (void)undo:(id)sender {
+    if (self.editable && self.undoManager.canUndo) [self.undoManager undo];
+}
+- (void)redo:(id)sender {
+    if (self.editable && self.undoManager.canRedo) [self.undoManager redo];
+}
 - (void)didChangeText {
     [super didChangeText];
     if (_context) axio_text_changed(_context);
@@ -17,8 +31,8 @@ extern void axio_text_changed(void *context);
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
     if (_draft && !self.string.length) {
-        NSString *placeholder=_agent?@"Ask Axio about this project…":@"Write a note or start a prompt…";
-        [placeholder drawAtPoint:NSMakePoint(16, 12)
+        NSString *placeholder=_field?self.accessibilityLabel:_agent?@"Ask Axio about this project…":@"Write a note or start a prompt…";
+        [placeholder drawAtPoint:NSMakePoint(_field?9:16, _field?7:12)
             withAttributes:@{NSFontAttributeName:self.font,
                NSForegroundColorAttributeName:[NSColor colorWithWhite:.62 alpha:1]}];
     }
@@ -86,19 +100,27 @@ void axio_text_focus(void *view) {
     AxioTextView *text=textView(view);
     if (text.window && text.window.firstResponder!=text) [text.window makeFirstResponder:text];
 }
+void axio_text_history(bool redo) {
+    NSResponder *target=NSApp.keyWindow.firstResponder;
+    if ([target isKindOfClass:AxioTextView.class])
+        [target tryToPerform:redo ? @selector(redo:) : @selector(undo:) with:nil];
+}
 size_t axio_cursor(void *view) {return textView(view).selectedRange.location;}
 void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor) {
     AxioTextView *text=textView(view);
+    [text breakUndoCoalescing];
     text.agent=mode==3;
-    text.draft=mode==0||text.agent;
+    text.field=mode>=4;
+    text.textContainerInset=text.field?NSMakeSize(4,7):NSMakeSize(11,12);
+    text.draft=mode==0||text.agent||text.field;
     text.editable=mode!=2;
-    text.accessibilityLabel=text.agent?@"Agent prompt":mode==0?@"Draft":(mode==1?@"File editor":@"Review edits");
-    NSColor *bg=text.draft?[NSColor colorWithSRGBRed:29/255. green:31/255. blue:38/255. alpha:1]:
+    text.accessibilityLabel=mode==4?@"Search chats":mode==5?@"Chat name":text.agent?@"Agent prompt":mode==0?@"Draft":(mode==1?@"File editor":@"Review edits");
+    NSColor *bg=text.draft?[NSColor colorWithSRGBRed:27/255. green:29/255. blue:35/255. alpha:1]:
         [NSColor colorWithSRGBRed:18/255. green:20/255. blue:26/255. alpha:1];
     text.backgroundColor=bg;
     text.enclosingScrollView.backgroundColor=bg;
     text.string=[[NSString alloc] initWithBytes:s length:length encoding:NSUTF8StringEncoding];
-    text.font=text.draft?[NSFont systemFontOfSize:15]:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
+    text.font=text.field?[NSFont systemFontOfSize:13]:text.draft?[NSFont systemFontOfSize:15]:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
     text.textColor=[NSColor colorWithSRGBRed:.88 green:.90 blue:.95 alpha:1];
     if (mode==2) {
         NSString *source=text.string;
@@ -115,8 +137,8 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
         }];
         [text.textStorage endEditing];
     }
-    [text.undoManager removeAllActionsWithTarget:text];
     [text.undoManager removeAllActions];
+
     text.selectedRange=NSMakeRange(MIN(cursor,text.string.length),0);
     [text scrollRangeToVisible:text.selectedRange];
     [text setNeedsDisplay:YES];
