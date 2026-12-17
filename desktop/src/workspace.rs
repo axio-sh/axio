@@ -19,6 +19,89 @@ impl Axio {
             let _ = this.update(cx, |app, cx| app.focus_editor(window, cx));
         });
     }
+    // Hand the chat on screen to the conversation view when it has changed.
+    pub fn sync_transcript(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let chat = self.project().chat();
+        let reusable = !chat.agent.running() && chat.note.is_empty();
+        let mut state = std::collections::hash_map::DefaultHasher::new();
+        (self.index, self.project().selected, reusable).hash(&mut state);
+        chat.transcript.as_ref().map(Vec::len).hash(&mut state);
+        for answer in &chat.agent.history {
+            (answer.prompt.len(), answer.text.len(), answer.status).hash(&mut state);
+            answer.tools.hash(&mut state);
+        }
+        let seen = state.finish();
+        if seen != self.shown {
+            let key = format!("chat {} {}", self.index, self.project().selected);
+            self.transcript
+                .set(&key, &transcript::blocks(chat, reusable));
+            self.shown = seen;
+        }
+    }
+    // Act on a link from the conversation. A reply chooses the link's text,
+    // so nothing opens outside the project without showing where it leads.
+    pub fn follow(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let number = |s: Option<&str>| s.and_then(|s| s.parse::<usize>().ok());
+        if let Some(action) = href.strip_prefix("axio:") {
+            let mut parts = action.split('/');
+            let (name, a, b) = (parts.next(), number(parts.next()), number(parts.next()));
+            let chat = self.project().chat();
+            let code = match (name, a, b) {
+                (Some("copy"), Some(i), None) => {
+                    return self.act(Command::CopyAnswer(i), window, cx);
+                }
+                (Some("reuse"), Some(i), None) => {
+                    return self.act(Command::ReusePrompt(i), window, cx);
+                }
+                (Some("code"), Some(i), Some(n)) => chat
+                    .agent
+                    .history
+                    .get(i)
+                    .and_then(|answer| transcript::code(&answer.text, n)),
+                (Some("saved-code"), Some(i), Some(n)) => {
+                    match chat.transcript.as_ref().and_then(|parts| parts.get(i)) {
+                        Some(saved::Part::Reply(text) | saved::Part::Text(text)) => {
+                            transcript::code(text, n)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(code) = code {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
+                self.notice = "Code copied".into();
+                cx.notify();
+            }
+            return;
+        }
+        match markdown::target(&self.project().root, href) {
+            markdown::Target::File(path) => self.act(Command::File(path), window, cx),
+            markdown::Target::Web(address) => {
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    "Open this link in your browser?",
+                    Some(&address),
+                    &[
+                        PromptButton::cancel("Cancel"),
+                        PromptButton::new("Open link"),
+                    ],
+                    cx,
+                );
+                cx.spawn_in(window, async move |_, cx| {
+                    if matches!(answer.await, Ok(1)) {
+                        let _ = cx.update(|_, cx| cx.open_url(&address));
+                    }
+                })
+                .detach();
+            }
+            markdown::Target::Refused => {
+                self.notice = "That link does not lead to a project file or a web page.".into();
+                cx.notify();
+            }
+        }
+    }
     pub fn compact(&self, window: &Window) -> bool {
         let width = window.viewport_size().width;
         let available = width

@@ -93,11 +93,19 @@ impl Axio {
                     for (i, p) in app.projects.iter_mut().enumerate() {
                         let work = &mut p.work;
                         for chat in &mut work.chats {
+                            let running = chat.agent.running();
                             if chat.agent.pump() {
-                                if chat.scroll.max_offset().y + chat.scroll.offset().y < px(48.) {
-                                    chat.scroll.scroll_to_bottom();
-                                }
                                 redraw = true;
+                            }
+                            if running
+                                && !chat.agent.running()
+                                && let Some(answer) = chat.agent.history.last()
+                            {
+                                transcript::announce(&format!(
+                                    "{}: reply {}",
+                                    chat.label(),
+                                    answer.status.to_lowercase()
+                                ));
                             }
                         }
                         if let Some(shell) = &mut work.shell
@@ -259,7 +267,7 @@ impl Axio {
                 match result {
                     Ok(()) => {
                         app.project_mut().chat_mut().note.clear();
-                        app.project().chat().scroll.scroll_to_bottom();
+                        app.transcript.follow();
                         app.display_chat(window, cx);
                         app.watch_work(window, cx);
                     }

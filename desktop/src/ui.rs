@@ -5,8 +5,8 @@ pub(super) fn dock_width(wanted: gpui::Pixels, available: gpui::Pixels) -> Optio
     (available >= px(802.)).then(|| wanted.clamp(px(386.), available - px(416.)))
 }
 use gpui::{
-    AnyElement, Div, FontWeight, PathBuilder, Render, Role, Stateful, WindowControlArea, canvas,
-    div, linear_color_stop, linear_gradient, rgb,
+    AnyElement, Div, FontWeight, PathBuilder, Render, Role, Stateful, Toggled, WindowControlArea,
+    canvas, div, linear_color_stop, linear_gradient, rgb,
 };
 
 use theme::*;
@@ -329,19 +329,6 @@ fn button(
         })
         .on_click(cx.listener(move |app, _, window, cx| app.act(cmd.clone(), window, cx)))
 }
-fn question(text: &str) -> Div {
-    row().justify_end().flex_shrink_0().child(
-        div()
-            .max_w(gpui::relative(0.9))
-            .rounded(px(13.))
-            .bg(SURFACE_PROMPT)
-            .px(px(14.))
-            .py(px(9.))
-            .text_size(px(14.))
-            .line_height(px(21.))
-            .child(text.to_owned()),
-    )
-}
 // The edge of a text input. The ring is a pixel wider than the resting edge
 // and the padding gives that pixel back, so nothing moves when focus arrives.
 fn input(padding: f32, focused: bool) -> Div {
@@ -564,6 +551,7 @@ impl Axio {
 
 impl Render for Axio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_transcript();
         let viewport = window.viewport_size();
         let width = sidebar_width(self.sidebar_width, viewport.width);
         let area = viewport.width - if self.sidebar { width } else { px(0.) } - px(46.);
@@ -581,6 +569,7 @@ impl Render for Axio {
         let dock_size = dock_width(self.dock_width, space);
         let split = p.dock.is_some() && dock_size.is_some();
         let chat_visible = p.dock.is_none() || split;
+        let on = |on: bool| if on { Toggled::True } else { Toggled::False };
         let title = if self.index == 0 {
             "Scratchpad".into()
         } else {
@@ -613,6 +602,8 @@ impl Render for Axio {
                 .child(
                     button("manage", "", Icon::More, Command::Manage, cx)
                         .aria_label("Chat options")
+                        .aria_expanded(self.manage)
+                        .aria_toggled(on(self.manage))
                         .when(self.manage, |s| s.bg(SURFACE_SELECTED)),
                 )
                 .when(!chat_visible || p.work.expanded, |s| {
@@ -632,6 +623,7 @@ impl Render for Axio {
                 )
                 .child(
                     button("files", "Files", Icon::Folder, Command::Files, cx)
+                        .aria_toggled(on(matches!(p.dock, Some(Dock::Files | Dock::Editor))))
                         .when(matches!(p.dock, Some(Dock::Files | Dock::Editor)), |s| {
                             s.bg(SURFACE_SELECTED)
                         })
@@ -641,6 +633,7 @@ impl Render for Axio {
                 )
                 .child(
                     button("changes", "Changes", Icon::Diff, Command::Changes, cx)
+                        .aria_toggled(on(p.dock == Some(Dock::Changes)))
                         .when(p.dock == Some(Dock::Changes), |s| s.bg(SURFACE_SELECTED)),
                 );
         }
@@ -652,6 +645,7 @@ impl Render for Axio {
                 Command::Terminal,
                 cx,
             )
+            .aria_toggled(on(p.work.panel))
             .when(p.work.panel, |s| s.bg(SURFACE_SELECTED))
             .when(
                 !p.work.panel
@@ -1033,64 +1027,16 @@ impl Axio {
     fn conversation(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let work = self.work();
         let a = &self.project().chat().agent;
-        let mut messages = column()
-            .id(format!("turns-{}-{}", self.index, self.project().selected))
-            .track_scroll(&self.project().chat().scroll)
-            .flex_1()
-            .overflow_y_scroll()
-            .w_full()
-            .gap(px(19.))
-            .pt(px(20.))
-            .pb(px(14.));
         let p = self.project();
         let empty = a.history.is_empty() && p.chat().transcript.is_none();
-        if let Some(history) = &p.chat().transcript {
-            let start = history.len().saturating_sub(200);
-            messages = messages.child(
-                row()
-                    .gap(px(10.))
-                    .child(icon(Icon::History))
-                    .child(muted(if start > 0 {
-                        "Recent saved messages"
-                    } else {
-                        "Earlier in this chat"
-                    }))
-                    .child(div().flex_1().h(px(1.)).bg(BORDER_DEFAULT)),
-            );
-            for part in &history[start..] {
-                messages = messages.child(match part {
-                    saved::Part::Question(text) => question(text),
-                    saved::Part::Reply(text) => column()
-                        .flex_shrink_0()
-                        .gap(px(7.))
-                        .child(
-                            row()
-                                .gap(px(8.))
-                                .child(mark(18.))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Axio")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(22.))
-                                .child(text.clone()),
-                        ),
-                    saved::Part::Text(text) => div()
-                        .text_size(px(14.))
-                        .line_height(px(22.))
-                        .child(text.clone()),
-                    saved::Part::Interrupted => row()
-                        .gap(px(7.))
-                        .child(dot(STATUS_WARNING_FG))
-                        .child(muted("Stopped before finishing").text_color(STATUS_WARNING_FG)),
-                });
-            }
-        }
-        if empty {
-            messages = messages
+        let messages = if empty {
+            column()
+                .w_full()
                 .justify_center()
                 .items_center()
                 .gap(px(14.))
+                .pt(px(20.))
+                .pb(px(14.))
                 .when(!work.panel, |s| s.child(mark(40.)))
                 .child(
                     div()
@@ -1098,60 +1044,24 @@ impl Axio {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("What should we work on?"),
                 )
-                .child(muted("Ask about your code or open a file to edit it."));
-        }
-        for (i, answer) in a.history.iter().enumerate() {
-            messages = messages.child(
-                column()
-                    .gap(px(10.))
-                    .flex_shrink_0()
-                    .child(question(&answer.prompt))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .child(mark(18.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Axio"))
-                            .child(
-                                muted(answer.status)
-                                    .when(answer.complete(), |s| s.text_color(STATUS_SUCCESS_FG)),
-                            )
-                            .child(div().flex_1())
-                            .when(!answer.text.is_empty(), |s| {
-                                s.child(
-                                    button(
-                                        format!("copy-reply-{i}"),
-                                        "",
-                                        Icon::Copy,
-                                        Command::CopyAnswer(i),
-                                        cx,
-                                    )
-                                    .aria_label("Copy reply"),
-                                )
-                            }),
-                    )
-                    .when(
-                        !answer.complete() && !a.running() && self.project().chat().note.is_empty(),
-                        |s| {
-                            s.child(row().child(button(
-                                format!("reuse-{i}"),
-                                "Use prompt again",
-                                Icon::Pen,
-                                Command::ReusePrompt(i),
-                                cx,
-                            )))
-                        },
-                    )
-                    .when(!answer.tools.is_empty(), |s| {
-                        s.child(muted(answer.tools.join("  ·  ")))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(22.))
-                            .child(answer.text.clone()),
-                    ),
-            );
-        }
+                .child(muted("Ask about your code or open a file to edit it."))
+        } else {
+            // Return follows the link that Tab has selected in here.
+            column()
+                .key_context("Transcript")
+                .w_full()
+                .mb(px(8.))
+                .border_2()
+                .border_color(if self.transcript.focused(window, cx) {
+                    FOCUS_RING
+                } else {
+                    CLEAR
+                })
+                .on_action(cx.listener(|app, _: &ActivateLink, _, _| {
+                    app.transcript.activate();
+                }))
+                .child(self.transcript.view.clone())
+        };
         let model = if work::scripted() {
             "Offline fixture"
         } else if a.chatgpt {
@@ -1247,21 +1157,25 @@ impl Axio {
                 s.child(muted("Draft only · send when the turn ends").ml(px(8.)))
             })
             .child(controls);
+        // The conversation spans the pane so its scroller sits at the edge.
+        // It keeps its own text in the same column as the composer.
+        let column_width = |d: Div| d.w_full().max_w(px(736.)).flex_shrink_0();
         column()
             .flex_1()
             .items_center()
-            .px(px(20.))
             .pb(px(14.))
-            .child(
-                column()
-                    .w_full()
-                    .max_w(px(736.))
-                    .flex_1()
-                    .when(empty && !work.panel, |s| s.justify_center())
-                    .child(messages.when(empty && !work.panel, |s| s.flex_none().h(px(162.))))
-                    .child(composer)
-                    .child(context),
-            )
+            .when(empty && !work.panel, |s| s.justify_center())
+            .child(if empty {
+                column_width(messages)
+                    .px(px(20.))
+                    .when(work.panel, |s| s.flex_1())
+                    .when(!work.panel, |s| s.h(px(162.)))
+            } else {
+                messages.flex_1()
+            })
+            .child(column_width(
+                column().px(px(20.)).child(composer).child(context),
+            ))
             .into_any_element()
     }
 }

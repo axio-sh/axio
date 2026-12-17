@@ -1,0 +1,153 @@
+#import "../src/Transcript.m"
+
+static NSMutableArray<NSString *> *followed;
+void axio_transcript_link(void *context, const char *href) {
+    [followed addObject:@(href)];
+}
+
+static void expect(BOOL condition, const char *message) {
+    if (!condition) {
+        fprintf(stderr, "TranscriptView: %s\n", message);
+        exit(1);
+    }
+}
+
+static NSString *block(NSString *kind, NSArray *runs, NSString *action) {
+    NSDictionary *value = @{@"k": kind, @"n": @1, @"q": @NO, @"r": runs, @"l": @"sh",
+        @"a": action ?: NSNull.null};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:NULL];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+static NSArray *run(NSString *text, int style, NSString *href) {
+    return @[text, @(style), href ?: NSNull.null];
+}
+static void show(void *view, const char *key, NSArray<NSString *> *lines) {
+    const char *joined = [lines componentsJoinedByString:@"\n"].UTF8String;
+    axio_transcript_set(view, key, joined, strlen(joined));
+}
+static NSFont *fontAt(void *view, NSString *needle) {
+    NSTextStorage *storage = transcript(view).textStorage;
+    NSRange range = [storage.string rangeOfString:needle];
+    expect(range.location != NSNotFound, "expected text is missing");
+    return [storage attribute:NSFontAttributeName atIndex:range.location effectiveRange:NULL];
+}
+static CGFloat top(void *view) {
+    return ((__bridge NSScrollView *)view).contentView.bounds.origin.y;
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        followed = [NSMutableArray array];
+        const char *palette = "{\"text\":4042455295,\"secondary\":3251165439,\"muted\":2847065343,"
+            "\"link\":2595880959,\"success\":2279718399,\"warning\":3937894143,\"panel\":269554175,"
+            "\"prompt\":539573247,\"code\":303307519,\"rule\":724449279,\"selection\":2360279864}";
+        void *view = axio_transcript_create((void *)1, palette);
+        AxioTranscript *text = transcript(view);
+
+        NSString *prompt = block(@"prompt", @[run(@"Where is the tide set?", 0, nil)], nil);
+        NSString *head = block(@"head", @[run(@"Axio", 1, nil), run(@"  Responding", 16, nil),
+            run(@"Copy", 0, @"axio:copy/0")], nil);
+        NSString *heading = block(@"h", @[run(@"Findings", 0, nil)], nil);
+        NSString *body = block(@"p", @[run(@"See ", 0, nil), run(@"tide.rs", 0, @"src/tide.rs"),
+            run(@" and ", 0, nil), run(@"height", 4, nil)], nil);
+        NSString *code = block(@"code", @[run(@"cargo test\n  --locked", 0, nil)], @"axio:code/0/0");
+        show(view, "chat 1 0", @[prompt, head, heading, body, code]);
+
+        NSString *shown = text.string;
+        NSUInteger order[] = {
+            [shown rangeOfString:@"Where is the tide set?"].location,
+            [shown rangeOfString:@"Axio"].location,
+            [shown rangeOfString:@"Findings"].location,
+            [shown rangeOfString:@"See tide.rs and height"].location,
+            [shown rangeOfString:@"cargo test\n  --locked"].location,
+        };
+        for (int i = 0; i < 5; i++) {
+            expect(order[i] != NSNotFound, "a block is missing or its text was altered");
+            expect(i == 0 || order[i - 1] < order[i], "blocks are out of order");
+        }
+        expect(!text.editable && text.selectable, "the conversation must be selectable and read-only");
+        expect(fontAt(view, @"Findings").pointSize > fontAt(view, @"See ").pointSize,
+            "a heading is no larger than body text");
+        expect(fontAt(view, @"cargo test").fixedPitch && fontAt(view, @"height").fixedPitch,
+            "code is not in a fixed-width font");
+        expect(!fontAt(view, @"See ").fixedPitch, "body text is in the code font");
+        NSRange link = [shown rangeOfString:@"tide.rs"];
+        expect([[text.textStorage attribute:NSLinkAttributeName atIndex:link.location effectiveRange:NULL]
+            isEqual:@"src/tide.rs"], "a link lost its destination");
+
+        // A reply that grows must leave everything above it alone.
+        NSRange picked = [shown rangeOfString:@"tide set"];
+        text.selectedRange = picked;
+        // Everything up to the end of the paragraph before the code block.
+        NSUInteger kept = NSMaxRange([shown rangeOfString:@"See tide.rs and height\n"]);
+        NSAttributedString *before = [text.textStorage attributedSubstringFromRange:NSMakeRange(0, kept)];
+        NSString *grown = block(@"code", @[run(@"cargo test\n  --locked\n  --offline", 0, nil)], @"axio:code/0/0");
+        NSString *after = block(@"p", @[run(@"Done.", 0, nil)], nil);
+        show(view, "chat 1 0", @[prompt, head, heading, body, grown, after]);
+        expect([[text.textStorage attributedSubstringFromRange:NSMakeRange(0, kept)] isEqualToAttributedString:before],
+            "text above a growing reply changed");
+        expect(NSEqualRanges(text.selectedRange, picked), "a selection above a growing reply was lost");
+        expect([text.string containsString:@"--offline"] && [text.string containsString:@"Done."],
+            "new text did not appear");
+
+        // Tab walks links in order and Return follows the one selected.
+        axio_transcript_enter(view, true);
+        expect(!axio_transcript_activate(view), "activated with no link selected");
+        NSArray *wanted = @[@"axio:copy/0", @"src/tide.rs", @"axio:code/0/0"];
+        for (NSString *href in wanted) {
+            expect(axio_transcript_step(view, true), "a link was skipped going forward");
+            expect(axio_transcript_activate(view), "the selected link did not activate");
+            expect([followed.lastObject isEqualToString:href], "links were visited out of order");
+        }
+        expect(!axio_transcript_step(view, true), "stepped past the last link");
+        axio_transcript_enter(view, false);
+        expect(axio_transcript_step(view, false) && axio_transcript_activate(view)
+            && [followed.lastObject isEqualToString:@"axio:code/0/0"], "walking back did not start at the last link");
+        expect(followed.count == 4, "a link fired more than once");
+
+        // While reading earlier text the view stays put. At the end it follows.
+        NSScrollView *scroll = (__bridge NSScrollView *)view;
+        NSMutableArray *many = [NSMutableArray arrayWithArray:@[prompt, head]];
+        for (int i = 0; i < 80; i++)
+            [many addObject:block(@"p", @[run([NSString stringWithFormat:@"Line %d of the reply.", i], 0, nil)], nil)];
+        show(view, "chat 1 1", many);
+        expect(top(view) > 0, "a newly shown conversation did not open at its end");
+        [text scrollPoint:NSZeroPoint];
+        [scroll reflectScrolledClipView:scroll.contentView];
+        expect(top(view) == 0, "could not scroll to the start");
+        [many addObject:block(@"p", @[run(@"More arrives.", 0, nil)], nil)];
+        show(view, "chat 1 1", many);
+        expect(top(view) == 0, "the view jumped while earlier text was being read");
+        [text scrollPoint:NSMakePoint(0, NSHeight(text.frame))];
+        CGFloat end = top(view);
+        [many addObject:block(@"p", @[run(@"And more.", 0, nil)], nil)];
+        show(view, "chat 1 1", many);
+        expect(top(view) > end, "the view did not follow new text at the end");
+
+        // Reading inside the block that is still growing holds the view too.
+        NSMutableString *paragraph = [NSMutableString string];
+        for (int i = 0; i < 120; i++) [paragraph appendFormat:@"Sentence %d of one long paragraph. ", i];
+        NSMutableArray *growing = [NSMutableArray arrayWithArray:@[prompt, head,
+            block(@"p", @[run(paragraph, 0, nil)], nil)]];
+        show(view, "chat 1 3", growing);
+        [text scrollPoint:NSMakePoint(0, NSHeight(text.frame) / 2)];
+        [scroll reflectScrolledClipView:scroll.contentView];
+        CGFloat reading = top(view);
+        expect(reading > 0, "could not scroll into the paragraph");
+        [paragraph appendString:@"One more sentence arrives."];
+        growing[2] = block(@"p", @[run(paragraph, 0, nil)], nil);
+        show(view, "chat 1 3", growing);
+        expect(top(view) == reading, "the view moved while the growing block was being read");
+
+        // Another conversation replaces the text outright.
+        show(view, "chat 1 2", @[prompt]);
+        expect(![text.string containsString:@"Line 3"], "an earlier conversation was left on screen");
+        show(view, "chat 1 2", @[]);
+        expect(text.string.length == 0, "an emptied conversation still shows text");
+
+        axio_transcript_release(view);
+    }
+    puts("TranscriptView passed");
+    return 0;
+}

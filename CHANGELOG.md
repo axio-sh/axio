@@ -15,6 +15,7 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Read formatted replies in Axio Desktop. Headings, lists, quotes, tables and code render as Markdown, any part of the conversation can be selected and copied, and a reply that is still arriving keeps your place. Links to project files open beside the chat, web links ask first, and Tab and Return walk and follow links from the keyboard. Screen readers also hear which chat and file are selected, which projects and changes are expanded and which panes are open. ([#211](https://github.com/umbral-au/axio/pull/211))
 - Use Axio Desktop without a pointer. Tab and Shift-Tab reach every control with a visible focus ring, Control-Tab moves between the sidebar, chat, side pane and terminal, and text and focus colours meet contrast minimums. ⌘N now starts a chat, ⌘L focuses the prompt, ⇧⌘E focuses the open file and ⌘W closes the open pane before the window. ([#210](https://github.com/umbral-au/axio/pull/210))
 - Reopen saved chats in Axio Desktop, keep separate drafts and review tracked changes beside a conversation. Undo and redo apply only to the focused editor. ([#206](https://github.com/umbral-au/axio/pull/206))
 - Build [Axio Desktop for macOS](desktop/README.md) from source to ask about saved project files, review manual edits and use a project terminal in one window. ([#204](https://github.com/umbral-au/axio/pull/204))

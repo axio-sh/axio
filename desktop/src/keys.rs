@@ -30,6 +30,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("tab", FocusNext, Some(MOVES_FOCUS)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(MOVES_FOCUS)),
+        KeyBinding::new("enter", ActivateLink, Some("Transcript")),
         KeyBinding::new("ctrl-tab", NextRegion, None),
         KeyBinding::new("ctrl-shift-tab", PreviousRegion, None),
         KeyBinding::new("cmd-q", Quit, None),
@@ -124,6 +125,16 @@ mod tests {
             assert_eq!(bound("tab", place), None);
             assert_eq!(bound("shift-tab", place), None);
         }
+    }
+
+    #[test]
+    fn return_follows_a_link_only_in_the_conversation() {
+        assert_eq!(
+            bound("enter", &["Axio", "Transcript"]),
+            action("ActivateLink")
+        );
+        assert_eq!(bound("enter", &["Axio"]), None);
+        assert_eq!(bound("tab", &["Axio", "Transcript"]), action("FocusNext"));
     }
 
     #[test]

@@ -12,6 +12,8 @@ xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewUndo.m -o "
 "$scratch/TextViewUndo"
 xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TextViewReview.m -o "$scratch/TextViewReview"
 "$scratch/TextViewReview"
+xcrun clang -fobjc-arc -Wall -Werror -framework AppKit tests/TranscriptView.m -o "$scratch/TranscriptView"
+"$scratch/TranscriptView"
 cargo clippy --locked --offline --all-targets --no-deps -- -D warnings
 ./build.sh
 export AXIO_TEST_ENGINE="$CARGO_TARGET_DIR/debug/Axio.app/Contents/Helpers/axio"

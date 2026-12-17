@@ -130,6 +130,12 @@ impl Axio {
                     Command::Project(i),
                     cx,
                 )
+                .aria_label(format!(
+                    "{} · {}",
+                    project_label(&self.projects, i),
+                    if collapsed { "collapsed" } else { "expanded" }
+                ))
+                .aria_expanded(!collapsed)
                 .mt(px(3.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().flex_1())
@@ -161,6 +167,21 @@ impl Axio {
                     })
                 };
                 let title = c.label();
+                let selected = i == self.index && n == p.selected;
+                // The macOS adapter drops the selected state of a button, so
+                // the name carries it too.
+                let heard = format!(
+                    "{} {}{}{}",
+                    if self.archived { "Restore" } else { "Open" },
+                    chat_name(&p.work.chats, n),
+                    match state {
+                        Some(("Done", _)) => " · completed".into(),
+                        Some((label, _)) if !self.archived =>
+                            format!(" · {}", label.to_lowercase()),
+                        _ => String::new(),
+                    },
+                    if selected { " · selected" } else { "" }
+                );
                 let mut r = row()
                     .id(format!("session-{i}-{n}"))
                     .h(px(32.))
@@ -174,16 +195,12 @@ impl Axio {
                     .role(Role::Button)
                     .tab_stop(true)
                     .focusable()
-                    .aria_label(format!(
-                        "{} {title}",
-                        if self.archived { "Restore" } else { "Open" }
-                    ))
+                    .aria_label(heard)
+                    .aria_selected(selected)
                     .cursor_pointer()
                     .hover(|s| s.bg(SURFACE_HOVER))
                     .focus_visible(|s| s.border_color(FOCUS_RING))
-                    .when(i == self.index && n == p.selected, |s| {
-                        s.bg(SURFACE_SELECTED)
-                    })
+                    .when(selected, |s| s.bg(SURFACE_SELECTED))
                     .when(c.pinned, |r| r.child(icon(Icon::Pin)))
                     .when(!c.pinned, |r| r.child(icon(Icon::Chat)))
                     .child(div().flex_1().min_w_0().truncate().child(title))
@@ -193,7 +210,6 @@ impl Axio {
                 } else if let Some((label, color)) = state {
                     r = if label == "Done" {
                         r.child(dot(color))
-                            .aria_label(format!("Open {} · completed", c.label()))
                     } else {
                         r.child(muted(label).text_color(color).flex_shrink_0())
                     };
@@ -320,10 +336,35 @@ impl Axio {
                     })
                     .child(
                         button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
+                            .when(self.index == 0, |s| s.aria_label("Scratchpad · selected"))
+                            .aria_selected(self.index == 0)
                             .when(self.index == 0, |s| s.bg(SURFACE_SELECTED))
                             .when(self.projects[0].dirty(), |s| s.child(dot(STATUS_INFO_FG))),
                     ),
             )
             .into_any_element()
     }
+}
+
+// Chats can share a title, so a number tells them apart when read aloud.
+fn chat_name(chats: &[project::Chat], n: usize) -> String {
+    let title = chats[n].label();
+    let same = |c: &&project::Chat| c.label() == title;
+    if chats.iter().filter(same).count() < 2 {
+        return title;
+    }
+    let k = chats[..=n].iter().filter(same).count();
+    format!("{title} {k}")
+}
+
+#[cfg(test)]
+#[test]
+fn chats_with_the_same_title_get_distinct_names() {
+    let chat = |title: &str| project::Chat {
+        title: title.into(),
+        ..Default::default()
+    };
+    let chats = [chat(""), chat("Tide"), chat(""), chat("Notes")];
+    let names: Vec<_> = (0..chats.len()).map(|n| chat_name(&chats, n)).collect();
+    assert_eq!(names, ["New chat 1", "Tide", "New chat 2", "Notes"]);
 }
