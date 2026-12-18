@@ -87,6 +87,21 @@ it yourself when ready. **View run** returns to the active chat.
 **Stop** interrupts the turn and keeps the partial reply visible.
 **Use prompt again** fills an empty composer without sending.
 
+## Read a reply
+
+Replies render Markdown, including headings, emphasis, lists, quotes,
+tables and code. Select any part of the conversation and copy it with
+**⌘C**. **Copy** beside a reply or a code block copies just that text.
+Long code lines wrap. Tables are simplified to plain rows of text, and
+HTML in a reply is shown as text.
+
+A link to a file in the project opens it beside the chat. A web link
+asks first and shows the full address. Any other link is refused. In
+the conversation, Tab and ⇧Tab walk its links and Return follows the
+selected one. While you read earlier text, a reply that is still
+arriving leaves your place alone. The view follows new text only when
+you are at the end. VoiceOver announces when a reply finishes.
+
 ## Return to a chat
 
 Choose **New chat** to keep a separate draft. **Search chats** filters
@@ -119,6 +134,7 @@ aliases and inherited API keys. Hiding or expanding the pane keeps it alive.
 | Start a new chat or search chats | ⌘N or ⌘K |
 | Focus the prompt or the open file | ⌘L or ⇧⌘E |
 | Move to the next or previous control | Tab or ⇧Tab |
+| Follow the link selected in the conversation | Return |
 | Move to the next or previous region | ⌃Tab or ⌃⇧Tab |
 | Close the open pane, or the window | ⌘W or ⇧⌘W |
 | Toggle Files or Changes | ⌘1 or ⌘2 |
@@ -152,6 +168,8 @@ jobs that ignore hangup may survive closing the window.
 - Each chat displays up to 100 new turns, with a 4 MiB limit per message
   or event. Saved history shows the last 200 parts of an export up to
   4 MiB. There is no draft recovery after closing.
+- Replies show images as links and never load them. Nested lists stop
+  indenting after seven levels.
 - The file browser lists up to 500 entries per folder and skips hidden
   paths and symbolic links. The editor handles UTF-8 text up to 1 MiB.
   Disk operations can pause the UI.

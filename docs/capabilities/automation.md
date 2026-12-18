@@ -790,6 +790,17 @@ permission modes keep working names until the first terminal release.
   reopening the same folder, loading saved chats and continuing a ready
   one. [Snapshot tests](../../desktop/src/changes.rs) cover tracked
   changes separately from unsaved drafts.
+  [Markdown tests](../../desktop/src/markdown.rs) cover rendering,
+  replies that are still arriving, hostile input, markup shown as text
+  and which links may lead where, and
+  [conversation tests](../../desktop/src/transcript.rs) cover the blocks
+  each chat shows. The [native conversation test](../../desktop/tests/TranscriptView.m)
+  checks that the conversation is selectable and read-only, that a
+  growing reply leaves earlier text, a selection and the reading
+  position alone, that the view follows new text only from the end,
+  and that Tab walks links in order and Return follows one. A
+  [sidebar test](../../desktop/src/ui/sidebar.rs) gives chats with the
+  same title distinct names for assistive technology.
 - **Stage.** 14 · **Status.** Partially implemented. The in-window
   history and workspace changes are tracked in
   [#205](https://github.com/umbral-au/axio/issues/205).

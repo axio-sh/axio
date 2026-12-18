@@ -2,10 +2,12 @@ mod agent;
 mod changes;
 mod editor;
 mod keys;
+mod markdown;
 mod project;
 mod saved;
 mod terminal;
 mod theme;
+mod transcript;
 mod ui;
 mod work;
 mod workspace;
@@ -42,6 +44,7 @@ actions!(
         FocusFile,
         FocusNext,
         FocusPrevious,
+        ActivateLink,
         NextRegion,
         PreviousRegion,
         Reload,
@@ -125,6 +128,9 @@ struct Axio {
     editor: Editor,
     document: Editor,
     field: Editor,
+    transcript: transcript::Transcript,
+    // What the conversation view last showed, to skip unchanged redraws.
+    shown: u64,
     input: Option<Field>,
     archived: bool,
     manage: bool,
@@ -150,42 +156,46 @@ impl Axio {
     fn project_mut(&mut self) -> &mut Project {
         &mut self.projects[self.index]
     }
+    // Keys the app answers itself wherever a native view has the keyboard.
+    // The key context decides whether Tab is bound where the view sits.
+    fn reserve(native: &gpui::NativeView) {
+        native.reserve_action::<ShowFiles>();
+        native.reserve_action::<ShowChanges>();
+        native.reserve_action::<FindChat>();
+        native.reserve_action::<StartChat>();
+        native.reserve_action::<Undo>();
+        native.reserve_action::<Redo>();
+        native.reserve_action::<Open>();
+        native.reserve_action::<ShowTerminal>();
+        native.reserve_action::<AskAgent>();
+        native.reserve_action::<StopAgent>();
+        native.reserve_action::<Reload>();
+        native.reserve_action::<Save>();
+        native.reserve_action::<CopyTo>();
+        native.reserve_action::<FocusChat>();
+        native.reserve_action::<FocusFile>();
+        native.reserve_action::<FocusNext>();
+        native.reserve_action::<FocusPrevious>();
+        native.reserve_action::<NextRegion>();
+        native.reserve_action::<PreviousRegion>();
+        native.reserve_action::<Review>();
+        native.reserve_action::<Sidebar>();
+        native.reserve_action::<Narrower>();
+        native.reserve_action::<Wider>();
+        native.reserve_action::<Close>();
+        native.reserve_action::<CloseWindow>();
+        native.reserve_action::<Quit>();
+    }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = Editor::new(window, cx);
         let document = Editor::new(window, cx);
         let field = Editor::new(window, cx);
         for view in [&editor, &document, &field] {
             let native = &view.view;
-            native.reserve_action::<ShowFiles>();
-            native.reserve_action::<ShowChanges>();
-            native.reserve_action::<FindChat>();
-            native.reserve_action::<StartChat>();
-            native.reserve_action::<Undo>();
-            native.reserve_action::<Redo>();
+            Self::reserve(native);
             if std::ptr::eq(view, &field) {
                 native.reserve_action::<CancelField>();
             }
-            native.reserve_action::<Open>();
-            native.reserve_action::<ShowTerminal>();
-            native.reserve_action::<AskAgent>();
-            native.reserve_action::<StopAgent>();
-            native.reserve_action::<Reload>();
-            native.reserve_action::<Save>();
-            native.reserve_action::<CopyTo>();
-            native.reserve_action::<FocusChat>();
-            native.reserve_action::<FocusFile>();
-            // The key context decides whether Tab is bound where the view sits.
-            native.reserve_action::<FocusNext>();
-            native.reserve_action::<FocusPrevious>();
-            native.reserve_action::<NextRegion>();
-            native.reserve_action::<PreviousRegion>();
-            native.reserve_action::<Review>();
-            native.reserve_action::<Sidebar>();
-            native.reserve_action::<Narrower>();
-            native.reserve_action::<Wider>();
-            native.reserve_action::<Close>();
-            native.reserve_action::<CloseWindow>();
-            native.reserve_action::<Quit>();
             let changes = view.changes.clone();
             cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -205,6 +215,24 @@ impl Axio {
             })
             .detach();
         }
+        let transcript = transcript::Transcript::new(window, cx);
+        Self::reserve(&transcript.view);
+        transcript.view.reserve_action::<ActivateLink>();
+        let links = transcript.links.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let followed = links.next().await;
+                let alive = this.update_in(cx, |app, window, cx| {
+                    for href in followed {
+                        app.follow(&href, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |app, cx| app.may_close(window, cx))
@@ -220,6 +248,8 @@ impl Axio {
             editor,
             document,
             field,
+            transcript,
+            shown: 0,
             input: None,
             archived: false,
             manage: false,
@@ -754,11 +784,17 @@ impl Axio {
                     window.focus(&self.dock_focus, cx);
                 }
             }
+            // Inside the conversation Tab walks its links before moving on.
+            Command::Step(forward)
+                if self.transcript.focused(window, cx) && self.transcript.step(forward) => {}
             Command::Step(forward) => {
                 if forward {
                     window.focus_next(cx)
                 } else {
                     window.focus_prev(cx)
+                }
+                if self.transcript.focused(window, cx) {
+                    self.transcript.enter(forward);
                 }
             }
             Command::Region(forward) => {

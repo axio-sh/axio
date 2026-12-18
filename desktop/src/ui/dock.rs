@@ -46,7 +46,10 @@ impl Axio {
             });
         if dock == Dock::Editor {
             title = title
-                .child(button("browse", "Files", Icon::Folder, Command::Files, cx))
+                .child(
+                    button("browse", "Files", Icon::Folder, Command::Files, cx)
+                        .aria_label("Browse files"),
+                )
                 .child(muted("/"))
                 .child(div().min_w_0().truncate().child(p.active.clone().unwrap()));
         } else {
@@ -66,6 +69,7 @@ impl Axio {
                         Command::Editor,
                         cx,
                     )
+                    .aria_label(format!("Return to {}", name(Path::new(file))))
                     .min_w_0()
                     .max_w(px(154.))
                     .bg(ACTION_SECONDARY)
@@ -158,6 +162,10 @@ impl Axio {
                     cmd,
                     cx,
                 )
+                .when(p.active.as_ref() == Some(path), |s| {
+                    s.aria_label(format!("{} · selected", name(Path::new(path))))
+                })
+                .aria_selected(p.active.as_ref() == Some(path))
                 .when(p.active.as_ref() == Some(path), |s| s.bg(SURFACE_SELECTED))
                 .when(
                     p.buffers.get(path).is_some_and(project::Buffer::dirty),
@@ -194,6 +202,7 @@ impl Axio {
                         Command::ReviewDraft(path.clone()),
                         cx,
                     )
+                    .aria_label(format!("Review unsaved edits in {path}"))
                     .bg(SURFACE_RAISED)
                     .child(div().flex_1())
                     .child(muted("Review").text_color(STATUS_INFO_FG)),
@@ -344,6 +353,12 @@ impl Axio {
                     Command::Patch(i),
                     cx,
                 )
+                .aria_label(format!(
+                    "{} · {}",
+                    file.path,
+                    if open { "expanded" } else { "collapsed" }
+                ))
+                .aria_expanded(open)
                 .bg(if open {
                     SURFACE_SELECTED
                 } else {

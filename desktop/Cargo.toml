@@ -9,6 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 libc = "0.2"
 serde_json = "1"
+pulldown-cmark = { version = "=0.13.4", default-features = false }
 vt100 = "=0.18.1"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }

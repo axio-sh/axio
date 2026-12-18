@@ -41,6 +41,7 @@ evidence behind them.
 | 26 | [Re-runs after runner shortages](#26--re-runs-after-runner-shortages) | See [decision 27](#27--pull-request-and-release-checks) | macOS results without a re-run by hand |
 | 27 | [Pull request and release checks](#27--pull-request-and-release-checks) | Decided | CI and release rehearsal |
 | 28 | [Stage 07 acceptance and the unsigned alpha](#28--stage-07-acceptance-and-the-unsigned-alpha) | Decided | Stage 07 acceptance, `v0.1.0-alpha.1` |
+| 29 | [Markdown in Axio Desktop](#29--markdown-in-axio-desktop) | Decided | Rendered replies in Axio Desktop |
 
 ## 1 · Foundation dependencies and size budget
 
@@ -465,3 +466,26 @@ platforms in release rehearsal on the exact candidate commit.
 
 **Changes.** This amends decisions 18 and 20 as above. The
 [alpha checklist](alpha.md) and the [roadmap](roadmap.md) follow it.
+
+## 29 · Markdown in Axio Desktop
+
+Recorded 17 December 2026.
+
+**Decision.** Axio Desktop reads Markdown in a reply with
+`pulldown-cmark`, so the conversation can show headings, emphasis,
+lists, quotes, links, tables and fenced code.
+
+- **Pinned and small.** The `desktop` workspace pins `pulldown-cmark`
+  to exactly 0.13.4 with default features off, which leaves out its
+  command-line tool and its HTML renderer. It adds two crates to the
+  lockfile, `pulldown-cmark` and `unicase`. Its other dependencies,
+  `bitflags` and `memchr`, were already there.
+- **Parser only.** The app uses the parser's events and draws the text
+  itself. HTML in a reply is never interpreted and is shown as the text
+  it is. A link leads only to a file inside the project or, after the
+  user confirms the address, to a web page.
+- **Scope.** The approval covers Axio Desktop. The CLI and its crates
+  do not use `pulldown-cmark`.
+
+**Changes.** [AUT-037](capabilities/automation.md#aut-037--native-desktop-application)
+lists the tests that cover rendering and links.

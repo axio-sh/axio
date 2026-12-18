@@ -38,7 +38,6 @@ pub enum Dock {
 #[derive(Default)]
 pub struct Chat {
     pub agent: crate::agent::Agent,
-    pub scroll: gpui::ScrollHandle,
     pub cursor: usize,
     pub note: String,
     pub title: String,
@@ -135,7 +134,6 @@ impl Project {
             ..Default::default()
         };
         chat.agent.session = Some(row.id);
-        chat.scroll.scroll_to_bottom();
         self.work.chats.push(chat);
         self.work.chats.len() - 1
     }
