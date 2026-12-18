@@ -91,6 +91,7 @@ impl Terminal {
                 Ok(())
             });
         }
+        crate::work::default_interrupt(&mut cmd);
         let child = cmd.spawn()?;
         Ok(Self {
             child,
@@ -106,6 +107,13 @@ impl Terminal {
     }
     pub fn running(&self) -> bool {
         self.exit.is_none()
+    }
+    /// Whether the shell is waiting at its prompt rather than running a command.
+    pub fn idle(&self) -> bool {
+        // The shell leads its own process group, which holds the terminal
+        // only while no job runs.
+        self.running()
+            && unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) } == self.child.id() as i32
     }
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let size = dimensions(rows, cols);

@@ -32,6 +32,7 @@ pub fn transcript(exe: &Path, root: &Path, id: &str) -> Result<String, &'static 
 fn base(exe: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(root);
+    crate::work::default_interrupt(&mut cmd);
     cmd
 }
 
@@ -312,6 +313,8 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // As Agent::start does; another test may be ignoring SIGINT meanwhile.
+        crate::work::default_interrupt(&mut turn);
         let mut child = turn.spawn().unwrap();
         child
             .stdin

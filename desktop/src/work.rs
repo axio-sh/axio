@@ -27,6 +27,18 @@ pub fn shutdown(
     let _ = child.wait();
 }
 
+// Runs `start` while this process ignores SIGINT, as it does when a script
+// starts the app as a background job. Tests that change it take turns.
+#[cfg(test)]
+pub fn ignoring_interrupts<T>(start: impl FnOnce() -> T) -> T {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let result = start();
+    unsafe { libc::signal(libc::SIGINT, previous) };
+    result
+}
+
 pub struct Work {
     pub chats: Vec<Chat>,
     pub shell: Option<Terminal>,
@@ -49,6 +61,42 @@ impl Work {
     }
     pub fn busy(&self) -> bool {
         self.running() || self.shell.as_ref().is_some_and(Terminal::running)
+    }
+}
+
+/// Something that happened in a project after its Changes snapshot.
+pub enum Activity<'a> {
+    Saved,
+    Typed(&'a [u8]),
+    TurnEnded,
+}
+
+/// Whether the activity could have changed files, so the snapshot is out of date.
+pub fn outdates(activity: Activity) -> bool {
+    match activity {
+        Activity::Saved | Activity::TurnEnded => true,
+        // Return submits a line to the shell or the program reading it.
+        Activity::Typed(keys) => keys.iter().any(|&b| b == b'\r' || b == b'\n'),
+    }
+}
+
+/// Typed at the shell prompt for the user to read and run. It ends without
+/// Return, so nothing runs until they press it.
+pub const DOCTOR: &[u8] = b"axio doctor";
+
+/// Gives a child the default SIGINT. An ignored signal stays ignored across
+/// exec, and a script's background job starts the app that way. The engine
+/// then cannot install its interrupt handler and refuses to run.
+pub fn default_interrupt(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: signal is async-signal-safe, as code between fork and exec must be.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 
@@ -101,11 +149,16 @@ impl Axio {
                                 && !chat.agent.running()
                                 && let Some(answer) = chat.agent.history.last()
                             {
-                                transcript::announce(&format!(
-                                    "{}: reply {}",
-                                    chat.label(),
-                                    answer.status.to_lowercase()
-                                ));
+                                p.stale |= outdates(Activity::TurnEnded);
+                                transcript::announce(
+                                    format!(
+                                        "{}: reply {}. {}",
+                                        chat.label(),
+                                        answer.status.to_lowercase(),
+                                        answer.cause
+                                    )
+                                    .trim_end_matches(['.', ' ']),
+                                );
                             }
                         }
                         if let Some(shell) = &mut work.shell
@@ -150,14 +203,13 @@ impl Axio {
             match Terminal::launch(root, &home, 12, 80) {
                 Ok(shell) => self.work_mut().shell = Some(shell),
                 Err(e) => {
-                    self.notice = format!("Could not start zsh. {e}");
+                    self.fail(format!("Could not start zsh. {e}"));
                     cx.notify();
                     return;
                 }
             }
         }
         self.work_mut().panel = true;
-        self.project_mut().stale = true;
         window.focus(&self.terminal_focus, cx);
         self.watch_work(window, cx);
         cx.notify();
@@ -172,16 +224,28 @@ impl Axio {
         }
     }
     pub fn send_keys(&mut self, input: &[u8], window: &mut Window, cx: &mut Context<Self>) {
-        self.project_mut().stale = true;
+        self.project_mut().stale |= outdates(Activity::Typed(input));
         if let Some(shell) = self.work_mut().shell.as_mut() {
             if let Err(e) = shell.send(input) {
-                self.notice = e.to_string()
+                self.fail(e.to_string())
             } else {
                 shell.pump();
-                self.notice.clear();
+                self.notice.settle();
             }
             window.focus(&self.terminal_focus, cx);
             cx.notify();
+        }
+    }
+    // Opens the terminal with the setup check typed at an idle prompt.
+    pub fn check_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work().shell.as_ref().is_some_and(|t| !t.running()) {
+            self.work_mut().shell = None;
+        }
+        self.show_terminal(window, cx);
+        match &self.work().shell {
+            Some(shell) if shell.idle() => self.send_keys(DOCTOR, window, cx),
+            Some(_) => self.fail("The terminal is busy. Type axio doctor there once it is free."),
+            None => {}
         }
     }
     pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,7 +283,7 @@ impl Axio {
         }
         let prompt = self.project().chat().note.clone();
         if prompt.trim().is_empty() || prompt.len() > 65536 || prompt.contains('\0') {
-            self.notice = "Enter a prompt of up to 64 KiB.".into();
+            self.fail("Enter a prompt of up to 64 KiB.");
             return;
         }
         let model = self.project().chat().agent.model();
@@ -272,7 +336,7 @@ impl Axio {
                         app.watch_work(window, cx);
                     }
                     Err(e) => {
-                        app.notice = format!("Could not start the bundled Axio engine. {e}");
+                        app.fail(format!("Could not start the bundled Axio engine. {e}"));
                         cx.notify()
                     }
                 }
@@ -287,6 +351,25 @@ fn consent_detail(root: &std::path::Path) -> String {
         "Project on this Mac\n{}\n\nThe provider may receive your prompt, conversation, project instructions and saved files, including hidden files such as .env. Usage may incur charges.\n\nAxio saves the session locally. The agent cannot edit files or run shell commands.",
         root.display()
     )
+}
+
+#[test]
+fn the_setup_check_is_typed_but_never_submitted() {
+    assert_eq!(DOCTOR, b"axio doctor");
+    assert!(!DOCTOR.iter().any(|b| b.is_ascii_control()));
+    assert!(!outdates(Activity::Typed(DOCTOR)));
+}
+
+#[test]
+fn only_a_save_a_submitted_command_or_a_finished_turn_outdates_changes() {
+    assert!(outdates(Activity::Saved));
+    assert!(outdates(Activity::TurnEnded));
+    for line in [&b"\r"[..], b"make\r", b"\n", b"\x1b[200~a\nb\x1b[201~"] {
+        assert!(outdates(Activity::Typed(line)), "{line:?}");
+    }
+    for keys in [&b"l"[..], b"ls -la", &[3], &[4], b"\x1b[A", b"\t", b"\x7f"] {
+        assert!(!outdates(Activity::Typed(keys)), "{keys:?}");
+    }
 }
 
 #[test]

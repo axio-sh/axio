@@ -720,16 +720,43 @@ impl Render for Axio {
             .child(head)
             .when(self.manage && self.index != 0, |s| s.child(tools))
             .when(!p.work.expanded, |d| d.child(content))
+            // Above the terminal, because the shell keeps Tab once it has focus.
+            .when(self.notice.error, |d| {
+                d.child(
+                    row()
+                        .id("error")
+                        .role(Role::Alert)
+                        .flex_shrink_0()
+                        .pl(px(18.))
+                        .pr(px(8.))
+                        .py(px(4.))
+                        .gap(px(10.))
+                        .bg(STATUS_DANGER_BG)
+                        .border_t_1()
+                        .border_color(STATUS_DANGER_FG)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(STATUS_DANGER_FG)
+                                .child(self.notice.text.clone()),
+                        )
+                        .child(
+                            button("dismiss", "Dismiss", Icon::Close, Command::Dismiss, cx)
+                                .aria_label("Dismiss error"),
+                        ),
+                )
+            })
             .when(p.work.panel, |d| {
                 d.child(self.terminal_panel(term_height, window, cx))
             })
-            .when(!self.notice.is_empty(), |d| {
+            .when(!self.notice.text.is_empty() && !self.notice.error, |d| {
                 d.child(
                     div()
                         .px(px(18.))
                         .py(px(10.))
                         .bg(STATUS_INFO_BG)
-                        .child(self.notice.clone()),
+                        .child(self.notice.text.clone()),
                 )
             });
         macro_rules! handle {
@@ -976,8 +1003,7 @@ impl Axio {
                     {
                         app.send_keys(&bytes, window, cx);
                     } else {
-                        app.notice =
-                            "Paste a single line or use a program with bracketed paste.".into();
+                        app.fail("Paste a single line or use a program with bracketed paste.");
                         cx.notify();
                     }
                 }

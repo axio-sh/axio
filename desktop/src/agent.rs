@@ -1,9 +1,10 @@
 // The shipped Axio executable owns credentials, project policy, tools and
 // session storage. Desktop consumes the versioned stream, never a TUI screen.
+use crate::markdown;
 use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
@@ -32,15 +33,34 @@ pub fn command(exe: &Path, root: &Path, model: Option<&str>) -> Command {
     cmd
 }
 
+/// One tool call of a turn: what it was and what it acted on.
+#[derive(Default, Debug, Clone, Hash)]
+pub struct Step {
+    pub name: &'static str,
+    // Untrusted text from the model, cleaned to one short line.
+    pub target: String,
+    // The project file it names, as `markdown::target` classified it.
+    pub file: Option<String>,
+    pub(crate) id: u64,
+}
+
 #[derive(Default)]
 pub struct Answer {
     pub prompt: String,
     pub text: String,
     pub status: &'static str,
-    pub tools: Vec<String>,
+    pub tools: Vec<Step>,
+    // Why a turn that did not complete ended, in one plain line.
+    pub cause: &'static str,
+    // The engine's error output after `redact`.
+    pub diagnostic: String,
+    // Whether the conversation shows the diagnostic.
+    pub details: bool,
+    root: PathBuf,
     session: Option<String>,
     outcome: Option<&'static str>,
     ended: Option<String>,
+    stop: Option<&'static str>,
 }
 impl Answer {
     pub fn complete(&self) -> bool {
@@ -91,8 +111,45 @@ impl Answer {
                 };
                 self.status = name;
                 if self.tools.len() < 128 {
-                    self.tools.push(name.into());
+                    self.tools.push(Step {
+                        name,
+                        id: v["id"].as_u64().ok_or(())?,
+                        ..Default::default()
+                    });
                 }
+            }
+            // The arguments are complete only once the call is.
+            "item.completed" if v["item"]["type"] == "tool_call" => {
+                let id = v["id"].as_u64().ok_or(())?;
+                let name = v["item"]["name"].as_str().unwrap_or_default();
+                let arguments: Value =
+                    serde_json::from_str(v["item"]["arguments"].as_str().unwrap_or_default())
+                        .unwrap_or_default();
+                let field = |key: &str| arguments[key].as_str().unwrap_or_default();
+                let (target, path) = match name {
+                    "read_file" | "edit_file" | "write_file" => {
+                        (field("path").into(), field("path"))
+                    }
+                    "find_files" | "search_files" if !field("path").is_empty() => {
+                        (format!("{} in {}", field("pattern"), field("path")), "")
+                    }
+                    "find_files" | "search_files" => (field("pattern").into(), ""),
+                    "shell" => (field("command").into(), ""),
+                    _ => (String::new(), ""),
+                };
+                if let Some(step) = self.tools.iter_mut().find(|s| s.id == id) {
+                    step.target = one_line(&target, 80);
+                    step.file = match markdown::target(&self.root, path) {
+                        markdown::Target::File(file) if !path.is_empty() => Some(file),
+                        _ => None,
+                    };
+                }
+            }
+            // Calls from a reply that is sent again never ran.
+            "step.retrying" => {
+                let void = v["discarded"].as_array().ok_or(())?;
+                self.tools
+                    .retain(|s| !void.iter().any(|id| id.as_u64() == Some(s.id)));
             }
             "turn.ended" => {
                 if self.ended.is_some() || self.session.is_none() {
@@ -100,6 +157,7 @@ impl Answer {
                 }
                 let outcome = v["outcome"].as_str().ok_or(())?;
                 self.ended = Some(outcome.to_owned());
+                self.stop = stop(&v["stop"]);
             }
             "result" => {
                 if v["version"] != 1
@@ -109,6 +167,7 @@ impl Answer {
                 {
                     return Err(());
                 }
+                self.stop = stop(&v["stop"]).or(self.stop);
                 self.outcome = Some(
                     if v["refusals"]
                         .as_array()
@@ -134,15 +193,199 @@ impl Answer {
     }
 }
 
+fn stop(value: &Value) -> Option<&'static str> {
+    ["provider", "tool", "step_limit", "output", "input"]
+        .into_iter()
+        .find(|s| value == s)
+}
+
+// Untrusted text as one line of at most `limit` characters, with nothing
+// that could hide, reorder or restyle it.
+fn one_line(text: &str, limit: usize) -> String {
+    let flat = markdown::clean(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match flat.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", &flat[..end]),
+        None => flat,
+    }
+}
+
+/// Why a turn that did not complete ended, in plain language.
+fn cause(status: &str, stop: Option<&str>, hint: Option<&'static str>) -> &'static str {
+    if matches!(status, "Complete" | "Stopped") {
+        return "";
+    }
+    if let Some(hint) = hint {
+        return hint;
+    }
+    match (status, stop) {
+        ("Tool refused", _) => {
+            "The agent asked to run a command or change a file, which this app does not allow."
+        }
+        ("Invalid engine stream", _) => "The engine sent output that this app could not read.",
+        (_, Some("provider")) => "The model provider returned an error or could not be reached.",
+        (_, Some("step_limit")) => {
+            "The turn reached its step limit while the model was still using tools."
+        }
+        (_, Some("tool")) => "A tool stopped before it answered.",
+        (_, Some("output")) => "The engine could not write its reply.",
+        (_, Some("input")) => "The engine could not read the prompt.",
+        ("Could not start", _) => "The engine stopped before the turn began.",
+        ("Engine failed", _) => "The engine reported a result but exited with an error.",
+        _ => "The engine ended without a complete reply.",
+    }
+}
+
+// Setup problems the engine reports on stderr, said plainly.
+fn hint(stderr: &str) -> Option<&'static str> {
+    if stderr.contains("No model is configured") {
+        Some("No model is configured. Choose ChatGPT or set a default model for Axio.")
+    } else if stderr.contains("auth login") || stderr.contains("sign in") {
+        Some("You are not signed in. Run axio auth login chatgpt in the terminal.")
+    } else if stderr.contains("API key") || stderr.contains("auth set") {
+        Some("The provider has no usable API key. Run axio auth set in the terminal.")
+    } else {
+        None
+    }
+}
+
+const SHOWN_LINES: usize = 24;
+const SHOWN_BYTES: usize = 2000;
+
+/// The engine's error output, safe to show: no control characters, nothing
+/// that looks like a credential, token, key, email or URL with a user, and
+/// home folders as `~`, cut to a few lines. A secret this cannot recognise,
+/// such as a short password with no name before it, would still show, so
+/// only the engine's own diagnostics are passed here.
+pub fn redact(text: &str, home: Option<&Path>) -> String {
+    const NAMES: [&str; 10] = [
+        "key",
+        "token",
+        "secret",
+        "passw",
+        "pwd",
+        "auth",
+        "credential",
+        "cookie",
+        "signature",
+        "private",
+    ];
+    let home = home
+        .and_then(Path::to_str)
+        .filter(|h| h.len() > 1)
+        .map(|h| h.trim_end_matches('/'));
+    let mut out = String::new();
+    let mut lines = 0;
+    for line in text.lines() {
+        let mut line = markdown::clean(line).replace('\t', " ");
+        if let Some(home) = home {
+            let mut from = 0;
+            while let Some(at) = line[from..].find(home).map(|at| at + from) {
+                let end = at + home.len();
+                if line[end..].starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c)) {
+                    from = end;
+                } else {
+                    line.replace_range(at..end, "~");
+                    from = at + 1;
+                }
+            }
+        }
+        for base in ["/Users/", "/home/"] {
+            while let Some(at) = line.find(base) {
+                let rest = &line[at + base.len()..];
+                let end = rest.find(['/', ' ', '"', '\'', ')']).unwrap_or(rest.len());
+                line.replace_range(at..at + base.len() + end, "~");
+            }
+        }
+        let mut shown = Vec::new();
+        let mut previous = String::new();
+        for word in line.split_whitespace() {
+            // A named value, as in `token=…`, `"api_key": …` or `?key=…`.
+            let named = word.match_indices(['=', ':']).find(|(at, _)| {
+                let name = word[..*at]
+                    .rsplit(|c: char| !(c.is_alphanumeric() || "_-.\"'".contains(c)))
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                NAMES.iter().any(|s| name.contains(s))
+            });
+            if let Some((at, _)) = named {
+                // The value may run on, as in `Authorization: Bearer …`.
+                let gap = if at + 1 == word.len() { " " } else { "" };
+                shown.push(format!("{}{gap}[redacted]", &word[..=at]));
+                break;
+            }
+            if matches!(previous.as_str(), "bearer" | "basic") || word.contains('@') {
+                shown.push("[redacted]".into());
+            } else {
+                shown.push(tokens(word));
+            }
+            previous = word.to_ascii_lowercase();
+        }
+        let line = shown.join(" ");
+        if line.is_empty() {
+            continue;
+        }
+        if lines == SHOWN_LINES || out.len() + line.len() > SHOWN_BYTES {
+            let room = SHOWN_BYTES.saturating_sub(out.len());
+            if lines < SHOWN_LINES && room > 0 {
+                out.extend(line.chars().scan(0, |n, c| {
+                    *n += c.len_utf8();
+                    (*n <= room).then_some(c)
+                }));
+            }
+            out.push('…');
+            break;
+        }
+        out.push_str(&line);
+        out.push('\n');
+        lines += 1;
+    }
+    out.trim_end_matches('\n').to_owned()
+}
+
+// Replaces each long run of key-like characters that mixes letters and
+// digits, or is long enough to be a key without digits.
+fn tokens(word: &str) -> String {
+    let keyish = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '/' | '=');
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        let digits = run.chars().any(|c| c.is_ascii_digit());
+        let letters = run.chars().any(|c| c.is_ascii_alphabetic());
+        if run.len() >= 32 || run.len() >= 20 && digits && letters {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in word.chars() {
+        if keyish(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 enum Output {
     Line(Vec<u8>),
     Problem(&'static str),
+    Diagnostic(Option<&'static str>, String),
 }
 struct Flight {
     child: Child,
     events: Receiver<Output>,
     stopped: Option<Instant>,
     error: Option<&'static str>,
+    hint: Option<&'static str>,
+    diagnostic: String,
 }
 impl Drop for Flight {
     fn drop(&mut self) {
@@ -187,6 +430,11 @@ impl Agent {
         if let Some(id) = &self.session {
             cmd.args(["--session", id]);
         }
+        crate::work::default_interrupt(&mut cmd);
+        let root = cmd
+            .get_current_dir()
+            .map(Path::to_owned)
+            .unwrap_or_default();
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -201,6 +449,8 @@ impl Agent {
             events,
             stopped: None,
             error: None,
+            hint: None,
+            diagnostic: String::new(),
         };
         let text = prompt.to_owned();
         let err = tx.clone();
@@ -213,21 +463,17 @@ impl Agent {
         std::thread::Builder::new()
             .name("axio-status".into())
             .spawn(move || {
-                // Classify setup errors without retaining or presenting raw stderr.
+                // Raw stderr is classified and redacted here and never kept.
                 let mut buf = Vec::new();
                 let _ = diagnostic.by_ref().take(16384).read_to_end(&mut buf);
-                let _ = io::copy(&mut diagnostic, &mut io::sink());
+                if io::copy(&mut diagnostic, &mut io::sink()).is_ok_and(|n| n > 0) {
+                    // The cut can fall inside a secret, so drop the partial line.
+                    let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
+                    buf.truncate(whole);
+                }
                 let s = String::from_utf8_lossy(&buf);
-                let hint = if s.contains("No model is configured") {
-                    "Choose ChatGPT or configure an Axio default model"
-                } else if s.contains("auth login") || s.contains("sign in") {
-                    "Sign in with axio auth login chatgpt"
-                } else if s.contains("API key") || s.contains("auth set") {
-                    "Configure the provider in Axio"
-                } else {
-                    return;
-                };
-                let _ = err.send(Output::Problem(hint));
+                let shown = redact(&s, std::env::home_dir().as_deref());
+                let _ = err.send(Output::Diagnostic(hint(&s), shown));
             })?;
         std::thread::Builder::new()
             .name("axio-stream".into())
@@ -256,6 +502,7 @@ impl Agent {
         self.history.push(Answer {
             prompt: prompt.to_owned(),
             status: "Starting",
+            root,
             ..Default::default()
         });
         if self.history.len() > 100 {
@@ -304,6 +551,10 @@ impl Agent {
                     f.error = Some(e);
                     let _ = f.child.kill();
                 }
+                Ok(Output::Diagnostic(hint, text)) => {
+                    f.hint = hint;
+                    f.diagnostic = text;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     let status = match f.child.try_wait() {
@@ -319,12 +570,14 @@ impl Agent {
                         match answer.outcome {
                             Some("Complete") if !status => "Engine failed",
                             Some(s) => s,
-                            None if answer.session.is_none() => {
-                                "Could not start · check axio doctor"
-                            }
+                            None if answer.session.is_none() => "Could not start",
                             None => "Incomplete reply",
                         }
                     };
+                    answer.cause = cause(answer.status, answer.stop, f.hint);
+                    if !answer.cause.is_empty() {
+                        answer.diagnostic = std::mem::take(&mut f.diagnostic);
+                    }
                     self.flight = None;
                     return true;
                 }

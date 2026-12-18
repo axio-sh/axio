@@ -44,6 +44,54 @@ fn real_shell_owns_a_tty_in_project_and_handles_resize_interrupt_and_exit() {
 }
 
 #[test]
+fn a_shell_started_while_the_app_ignores_interrupts_can_interrupt_its_commands() {
+    let dir = fixture();
+    let mut t = crate::work::ignoring_interrupts(|| Terminal::launch(&dir, &dir, 16, 86)).unwrap();
+    until(&mut t, "❯");
+    // Only the shell itself runs this loop, so only its own handler can end
+    // it. The quotes keep the echoed command line from matching the output.
+    t.send(b"echo sta\"\"rted; while :; do :; done; echo un\"\"reached\r")
+        .unwrap();
+    until(&mut t, "started");
+    t.send(&[3]).unwrap();
+    t.send(b"echo al\"\"ive\r").unwrap();
+    until(&mut t, "alive");
+    assert!(!t.parser.screen().contents().contains("unreached"));
+}
+
+#[test]
+fn setup_check_is_typed_at_an_idle_prompt_and_left_for_the_user_to_run() {
+    let dir = fixture();
+    let mut t = Terminal::launch(&dir, &dir, 16, 86).unwrap();
+    until(&mut t, "❯");
+    assert!(t.idle());
+    t.send(b"sleep 1\r").unwrap();
+    until_idle(&mut t, false);
+    until_idle(&mut t, true);
+    t.send(crate::work::DOCTOR).unwrap();
+    until(&mut t, "❯ axio doctor");
+    // Long enough for anything that ran to print or end the prompt.
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        t.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let screen = t.parser.screen().contents();
+    assert!(screen.trim_end().ends_with("❯ axio doctor"), "{screen}");
+    assert!(t.idle());
+}
+
+// The shell only reads on while its output is read, so wait by pumping.
+fn until_idle(t: &mut Terminal, idle: bool) {
+    let end = Instant::now() + Duration::from_secs(4);
+    while t.idle() != idle {
+        assert!(Instant::now() < end, "the shell never became idle={idle}");
+        t.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn terminal_key_translation_respects_modes_and_does_not_swallow_app_shortcuts() {
     let mut term = vt100::Parser::default();
     let key = |k: &'static str| gpui::Keystroke::parse(k).unwrap();

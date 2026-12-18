@@ -225,7 +225,49 @@ pub fn blocks(chat: &Chat, reusable: bool) -> Vec<Block> {
         };
         out.push(head(answer.status, style, actions));
         if !answer.tools.is_empty() {
-            out.push(label(answer.tools.join("  ·  "), 0));
+            let mut runs = Vec::new();
+            for step in &answer.tools {
+                if !runs.is_empty() {
+                    runs.push(Run::new("  ·  ", 0));
+                }
+                runs.push(Run::new(step.name, 0));
+                if !step.target.is_empty() {
+                    runs.push(Run::new(" ", 0));
+                    // The leading `./` keeps a file name from reading as an action.
+                    let href = step.file.as_ref().map(|file| format!("./{file}"));
+                    runs.push(Run {
+                        text: step.target.clone(),
+                        style: markdown::CODE,
+                        href,
+                    });
+                }
+            }
+            out.push(Block::new(Kind::Label, runs));
+        }
+        if !answer.cause.is_empty() {
+            let mut runs = vec![Run::new(answer.cause, markdown::WARNING)];
+            if !answer.diagnostic.is_empty() {
+                runs.push(Run::new("   ", 0));
+                runs.push(Run::link(
+                    if answer.details {
+                        "Hide details"
+                    } else {
+                        "Show details"
+                    },
+                    format!("axio:details/{i}"),
+                ));
+            }
+            if answer.status != "Tool refused" {
+                runs.push(Run::new("   ", 0));
+                runs.push(Run::link("Check setup in the terminal", "axio:doctor"));
+            }
+            out.push(Block::new(Kind::Label, runs));
+            if answer.details && !answer.diagnostic.is_empty() {
+                let mut details =
+                    Block::new(Kind::Code, vec![Run::new(answer.diagnostic.clone(), 0)]);
+                details.label = "Engine output, redacted".into();
+                out.push(details);
+            }
         }
         out.extend(reply(&answer.text, |n| format!("axio:code/{i}/{n}")));
     }
@@ -244,7 +286,7 @@ pub fn code(text: &str, n: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::Answer;
+    use crate::agent::{Answer, Step};
 
     #[test]
     fn a_chat_becomes_prompts_headers_and_rendered_replies() {
@@ -260,7 +302,11 @@ mod tests {
         first.prompt = "Where?".into();
         first.text = "In **src**:\n\n```rust\nfn a() {}\n```\n\n```\nb\n```".into();
         first.status = "Complete";
-        first.tools = vec!["Read src/a.rs".into()];
+        first.tools = vec![Step {
+            name: "Read file",
+            target: "src/a.rs".into(),
+            ..Default::default()
+        }];
         let mut second = Answer::default();
         second.prompt = "Again".into();
         second.status = "Stopped";
@@ -292,5 +338,68 @@ mod tests {
         assert_eq!(blocks[8].runs[1].style, markdown::SUCCESS);
         assert_eq!(code(&chat.agent.history[0].text, 1).as_deref(), Some("b"));
         assert_eq!(code(&chat.agent.history[0].text, 2), None);
+    }
+
+    #[test]
+    fn tool_steps_show_their_targets_and_link_project_files() {
+        let mut chat = Chat::default();
+        let mut answer = Answer::default();
+        answer.status = "Complete";
+        answer.tools = vec![
+            Step {
+                name: "Read file",
+                target: "src/a.rs".into(),
+                file: Some("src/a.rs".into()),
+                ..Default::default()
+            },
+            Step {
+                name: "Find files",
+                target: "**/*.rs".into(),
+                ..Default::default()
+            },
+            Step {
+                name: "Tool requested",
+                ..Default::default()
+            },
+        ];
+        chat.agent.history.push(answer);
+        let blocks = blocks(&chat, false);
+        let steps = &blocks[2];
+        assert_eq!(steps.kind, Kind::Label);
+        assert_eq!(
+            steps.text(),
+            "Read file src/a.rs  ·  Find files **/*.rs  ·  Tool requested"
+        );
+        let links: Vec<_> = steps
+            .runs
+            .iter()
+            .filter_map(|r| r.href.as_deref())
+            .collect();
+        // The link names the file relative to the project, never an action.
+        assert_eq!(links, ["./src/a.rs"]);
+    }
+
+    #[test]
+    fn a_failed_turn_says_why_and_offers_details_and_a_setup_check() {
+        let mut chat = Chat::default();
+        let mut answer = Answer::default();
+        answer.status = "Could not start";
+        answer.cause = "No model is configured.";
+        answer.diagnostic = "No model is configured. Choose one with --model.".into();
+        chat.agent.history.push(answer);
+        let hidden = blocks(&chat, false);
+        let why = &hidden[2];
+        assert!(why.text().starts_with("No model is configured."));
+        let actions: Vec<_> = why.runs.iter().filter_map(|r| r.href.clone()).collect();
+        assert_eq!(actions, ["axio:details/0", "axio:doctor"]);
+        assert_eq!(hidden.len(), 3);
+        chat.agent.history[0].details = true;
+        let shown = blocks(&chat, false);
+        assert_eq!(shown[3].kind, Kind::Code);
+        assert_eq!(shown[3].text(), chat.agent.history[0].diagnostic);
+        // A stopped turn needs no explanation.
+        chat.agent.history[0].status = "Stopped";
+        chat.agent.history[0].cause = "";
+        assert_eq!(blocks(&chat, false).len(), 2);
     }
 }
