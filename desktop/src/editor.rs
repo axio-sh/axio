@@ -1,4 +1,5 @@
-use gpui::{App, NativeView, Window, rgb};
+use super::theme;
+use gpui::{App, Focusable, NativeView, Window};
 use std::{
     cell::RefCell,
     ffi::{c_char, c_void},
@@ -78,6 +79,8 @@ impl Editor {
         let raw = NonNull::new(unsafe { axio_text_create(Rc::as_ptr(&changes).cast_mut().cast()) })
             .unwrap();
         let view = unsafe { NativeView::new(raw, window, cx) }.expect("Attach macOS editor");
+        // A native view is left out of the tab order unless its handle asks.
+        let _ = view.focus_handle(cx).tab_stop(true);
         Self { view, raw, changes }
     }
     pub fn text(&self) -> String {
@@ -87,6 +90,9 @@ impl Editor {
         assert!(!bytes.is_null());
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes.cast(), size) })
             .into_owned()
+    }
+    pub fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.view.focus_handle(cx).is_focused(window)
     }
     pub fn focus_text(&self) {
         // The scroll view stays attached while the editor owns it.
@@ -100,11 +106,11 @@ impl Editor {
     pub fn set(&self, text: &str, mode: i32, cursor: usize, key: &str, cx: &mut App) {
         let key = history_key(key);
         self.view.set_background(
-            rgb(if mode == 0 || mode >= 3 {
-                0x1b1d23
+            if mode == 0 || mode >= 3 {
+                theme::SURFACE_INPUT
             } else {
-                0x12141a
-            }),
+                theme::SURFACE_SUNKEN
+            },
             cx,
         );
 

@@ -29,9 +29,9 @@ impl Axio {
         if self.index != 0 {
             top = top.child(
                 button("new", "New chat", Icon::Note, Command::NewChat, cx)
-                    .bg(rgba(0xffffff12))
+                    .bg(SURFACE_TINT)
                     .child(div().flex_1())
-                    .child(muted("⇧⌘N")),
+                    .child(muted("⌘N")),
             );
         }
         top = top.child(
@@ -59,11 +59,11 @@ impl Axio {
                         div()
                             .w_full()
                             .h(px(35.))
-                            .p(px(2.))
+                            .p(px(1.))
                             .rounded(px(7.))
-                            .border_1()
-                            .border_color(rgb(BLUE))
-                            .bg(rgb(0x1d1f26))
+                            .border_2()
+                            .border_color(FOCUS_RING)
+                            .bg(SURFACE_INPUT)
                             .child(self.field.view.clone()),
                     )
                     .child(
@@ -134,10 +134,10 @@ impl Axio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().flex_1())
                 .when(collapsed && p.work.running(), |r| {
-                    r.child(muted("Running").text_color(rgb(MINT)))
+                    r.child(muted("Running").text_color(STATUS_SUCCESS_FG))
                 })
                 .when(p.buffers.values().any(project::Buffer::dirty), |s| {
-                    s.child(dot(BLUE))
+                    s.child(dot(STATUS_INFO_FG))
                 }),
             );
             if collapsed {
@@ -146,17 +146,17 @@ impl Axio {
             for n in rows {
                 let c = &p.work.chats[n];
                 let state = if c.agent.running() {
-                    Some(("Running", MINT))
+                    Some(("Running", STATUS_SUCCESS_FG))
                 } else if !c.note.is_empty() {
-                    Some(("Draft", BLUE))
+                    Some(("Draft", STATUS_INFO_FG))
                 } else {
                     c.agent.history.last().map(|answer| {
                         if answer.complete() {
-                            ("Done", MINT)
+                            ("Done", STATUS_SUCCESS_FG)
                         } else if answer.status == "Stopped" {
-                            ("Stopped", MUTED)
+                            ("Stopped", TEXT_MUTED)
                         } else {
-                            ("Failed", 0xffbc96)
+                            ("Failed", STATUS_DANGER_FG)
                         }
                     })
                 };
@@ -165,7 +165,9 @@ impl Axio {
                     .id(format!("session-{i}-{n}"))
                     .h(px(32.))
                     .ml(px(12.))
-                    .px(px(9.))
+                    .px(px(7.))
+                    .border_2()
+                    .border_color(CLEAR)
                     .gap(px(7.))
                     .flex_shrink_0()
                     .rounded(px(7.))
@@ -177,10 +179,10 @@ impl Axio {
                         if self.archived { "Restore" } else { "Open" }
                     ))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgba(0xffffff15)))
-                    .focus_visible(|s| s.bg(rgb(0x345399)))
+                    .hover(|s| s.bg(SURFACE_HOVER))
+                    .focus_visible(|s| s.border_color(FOCUS_RING))
                     .when(i == self.index && n == p.selected, |s| {
-                        s.bg(rgba(0x8caeff38))
+                        s.bg(SURFACE_SELECTED)
                     })
                     .when(c.pinned, |r| r.child(icon(Icon::Pin)))
                     .when(!c.pinned, |r| r.child(icon(Icon::Chat)))
@@ -193,7 +195,7 @@ impl Axio {
                         r.child(dot(color))
                             .aria_label(format!("Open {} · completed", c.label()))
                     } else {
-                        r.child(muted(label).text_color(rgb(color)).flex_shrink_0())
+                        r.child(muted(label).text_color(color).flex_shrink_0())
                     };
                 }
                 list = list.child(r);
@@ -217,7 +219,7 @@ impl Axio {
                         cx,
                     )
                     .ml(px(10.))
-                    .text_color(rgb(0xaebedc))
+                    .text_color(TEXT_SECONDARY)
                     .text_size(px(12.))
                     .into_any_element()
                 });
@@ -269,14 +271,15 @@ impl Axio {
             );
         }
         column()
+            .track_focus(&self.sidebar_focus)
             .w(width - px(6.))
             .h_full()
             .px(px(12.))
             .flex_shrink_0()
             .bg(linear_gradient(
                 166.,
-                linear_color_stop(rgb(0x1b3366), 0.),
-                linear_color_stop(rgb(0x131925), 0.72),
+                linear_color_stop(SURFACE_SIDEBAR_START, 0.),
+                linear_color_stop(SURFACE_SIDEBAR_END, 0.72),
             ))
             .child(top)
             .child(
@@ -298,7 +301,7 @@ impl Axio {
             .child(
                 column()
                     .border_t_1()
-                    .border_color(rgba(0xffffff19))
+                    .border_color(BORDER_ON_TINT)
                     .py(px(10.))
                     .gap(px(4.))
                     .flex_shrink_0()
@@ -317,8 +320,8 @@ impl Axio {
                     })
                     .child(
                         button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
-                            .when(self.index == 0, |s| s.bg(rgba(0xffffff18)))
-                            .when(self.projects[0].dirty(), |s| s.child(dot(BLUE))),
+                            .when(self.index == 0, |s| s.bg(SURFACE_SELECTED))
+                            .when(self.projects[0].dirty(), |s| s.child(dot(STATUS_INFO_FG))),
                     ),
             )
             .into_any_element()

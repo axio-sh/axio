@@ -8,9 +8,9 @@ pub(super) fn divider(cx: &mut Context<Axio>) -> impl IntoElement {
         .h_full()
         .flex_shrink_0()
         .border_r_1()
-        .border_color(rgb(RULE))
+        .border_color(BORDER_DEFAULT)
         .cursor_col_resize()
-        .hover(|s| s.bg(rgba(0x83aaff66)))
+        .hover(|s| s.bg(SURFACE_GRIP))
         .on_drag(ResizeDock, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
         .on_drag_move::<ResizeDock>(cx.listener(
             |app, ev: &gpui::DragMoveEvent<ResizeDock>, window, cx| {
@@ -20,7 +20,12 @@ pub(super) fn divider(cx: &mut Context<Axio>) -> impl IntoElement {
         ))
 }
 impl Axio {
-    pub(super) fn dock(&self, width: Option<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn dock(
+        &self,
+        width: Option<gpui::Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.project();
         let dock = p.dock.unwrap();
         let mut title = row()
@@ -29,7 +34,7 @@ impl Axio {
             .gap(px(5.))
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(BORDER_DEFAULT)
             .when(width.is_none(), |r| {
                 r.child(button(
                     "back-chat",
@@ -63,9 +68,9 @@ impl Axio {
                     )
                     .min_w_0()
                     .max_w(px(154.))
-                    .bg(rgb(0x222632))
+                    .bg(ACTION_SECONDARY)
                     .when(p.current().is_some_and(project::Buffer::dirty), |s| {
-                        s.child(dot(BLUE))
+                        s.child(dot(STATUS_INFO_FG))
                     }),
                 );
             }
@@ -86,7 +91,11 @@ impl Axio {
             );
         }
         column()
-            .bg(rgb(0x12141a))
+            .track_focus(&self.dock_focus)
+            .border_2()
+            .border_color(CLEAR)
+            .focus_visible(|s| s.border_color(FOCUS_RING))
+            .bg(SURFACE_SUNKEN)
             .h_full()
             .overflow_hidden()
             .when_some(width, |s, w| s.w(w).flex_shrink_0())
@@ -98,7 +107,7 @@ impl Axio {
                 ),
             )
             .child(match dock {
-                Dock::Editor => self.file(cx),
+                Dock::Editor => self.file(window, cx),
                 Dock::Changes => self.changes(cx),
                 Dock::Files => self.files(cx),
             })
@@ -122,7 +131,7 @@ impl Axio {
                         Command::File(key.clone()),
                         cx,
                     )
-                    .child(dot(BLUE)),
+                    .child(dot(STATUS_INFO_FG)),
                 );
             }
         }
@@ -149,10 +158,10 @@ impl Axio {
                     cmd,
                     cx,
                 )
-                .when(p.active.as_ref() == Some(path), |s| s.bg(rgba(0xffffff15)))
+                .when(p.active.as_ref() == Some(path), |s| s.bg(SURFACE_SELECTED))
                 .when(
                     p.buffers.get(path).is_some_and(project::Buffer::dirty),
-                    |s| s.child(dot(BLUE)),
+                    |s| s.child(dot(STATUS_INFO_FG)),
                 ),
             );
         }
@@ -185,12 +194,18 @@ impl Axio {
                         Command::ReviewDraft(path.clone()),
                         cx,
                     )
-                    .bg(rgb(0x1d2739))
+                    .bg(SURFACE_RAISED)
                     .child(div().flex_1())
-                    .child(muted("Review").text_color(rgb(BLUE))),
+                    .child(muted("Review").text_color(STATUS_INFO_FG)),
                 );
             }
-            list = list.child(div().h(px(1.)).bg(rgb(RULE)).my(px(8.)).flex_shrink_0());
+            list = list.child(
+                div()
+                    .h(px(1.))
+                    .bg(BORDER_DEFAULT)
+                    .my(px(8.))
+                    .flex_shrink_0(),
+            );
         }
         if p.comparing {
             return list
@@ -217,7 +232,7 @@ impl Axio {
                                     Command::Files,
                                     cx,
                                 )
-                                .bg(rgb(0x242932)),
+                                .bg(ACTION_SECONDARY),
                             ),
                     )
                     .into_any_element();
@@ -260,12 +275,13 @@ impl Axio {
             .when(p.stale && !clean, |s| {
                 s.child(
                     muted("Snapshot may be out of date. Refresh to compare again.")
-                        .text_color(rgb(0xeab77e)),
+                        .text_color(STATUS_WARNING_FG),
                 )
             })
             .when(snapshot.truncated, |s| {
                 s.child(
-                    muted("Partial result · comparison limit reached").text_color(rgb(0xeab77e)),
+                    muted("Partial result · comparison limit reached")
+                        .text_color(STATUS_WARNING_FG),
                 )
             });
         if clean {
@@ -282,7 +298,11 @@ impl Axio {
                                 .size(px(42.))
                                 .justify_center()
                                 .rounded_full()
-                                .bg(rgb(if p.stale { 0x2b2933 } else { 0x1a302c }))
+                                .bg(if p.stale {
+                                    STATUS_WARNING_BG
+                                } else {
+                                    STATUS_SUCCESS_BG
+                                })
                                 .child(icon(if p.stale { Icon::Reload } else { Icon::Check })),
                         )
                         .child(
@@ -302,7 +322,7 @@ impl Axio {
                         }))
                         .child(
                             button("recheck", "Refresh", Icon::Reload, Command::Compare, cx)
-                                .bg(rgb(0x242932))
+                                .bg(ACTION_SECONDARY)
                                 .mt(px(6.)),
                         ),
                 )
@@ -324,7 +344,11 @@ impl Axio {
                     Command::Patch(i),
                     cx,
                 )
-                .bg(rgb(if open { 0x253453 } else { 0x1c202a }))
+                .bg(if open {
+                    SURFACE_SELECTED
+                } else {
+                    SURFACE_RAISED
+                })
                 .child(div().flex_1())
                 .child(counts(file.added, file.removed)),
             );
@@ -346,23 +370,17 @@ impl Axio {
                 let mut lines = file.patch.lines();
                 for line in lines.by_ref().take(400) {
                     let (fg, bg) = match line.as_bytes().first() {
-                        Some(b'+') => (MINT, 0x142923),
-                        Some(b'-') => (0xffabb2, 0x351e27),
-                        Some(b'@') => (BLUE, 0x192239),
-                        _ => (0xbac2d5, 0x11141b),
+                        Some(b'+') => (STATUS_SUCCESS_FG, DIFF_ADDED_BG),
+                        Some(b'-') => (STATUS_DANGER_FG, DIFF_REMOVED_BG),
+                        Some(b'@') => (STATUS_INFO_FG, DIFF_HUNK_BG),
+                        _ => (TEXT_SECONDARY, DIFF_CONTEXT_BG),
                     };
                     let shown = if line.len() > 1000 {
                         format!("{}…", line.chars().take(250).collect::<String>())
                     } else {
                         line.into()
                     };
-                    patch = patch.child(
-                        div()
-                            .px(px(6.))
-                            .bg(rgb(bg))
-                            .text_color(rgb(fg))
-                            .child(shown),
-                    );
+                    patch = patch.child(div().px(px(6.)).bg(bg).text_color(fg).child(shown));
                 }
                 if lines.next().is_some() {
                     patch = patch.child(muted("Showing the first 400 lines."));
@@ -377,6 +395,6 @@ fn counts(added: usize, removed: usize) -> Div {
     row()
         .gap(px(6.))
         .flex_shrink_0()
-        .child(muted(format!("+{added}")).text_color(rgb(MINT)))
-        .child(muted(format!("−{removed}")).text_color(rgb(0xff9da8)))
+        .child(muted(format!("+{added}")).text_color(STATUS_SUCCESS_FG))
+        .child(muted(format!("−{removed}")).text_color(STATUS_DANGER_FG))
 }

@@ -43,7 +43,8 @@ prints the app path. The ad hoc signature is for local use only.
 
 Use **Files** or **Changes** to open a pane beside the conversation.
 Drag the divider to resize it. In a narrow window, choose **Chat** to
-return to the conversation. **⌘N** hides the pane and focuses the draft.
+return to the conversation. **⌘L** focuses the prompt and keeps the pane
+open when the window has room for both. **⌘W** closes the pane.
 **Terminal** opens below the workspace and stays with the project.
 
 **Changes** separates two comparisons.
@@ -115,8 +116,11 @@ aliases and inherited API keys. Hiding or expanding the pane keeps it alive.
 | Action | Shortcut |
 | --- | --- |
 | Open a project | ⌘O |
-| Focus the composer or scratchpad | ⌘N |
-| Start a new chat or search chats | ⇧⌘N or ⌘K |
+| Start a new chat or search chats | ⌘N or ⌘K |
+| Focus the prompt or the open file | ⌘L or ⇧⌘E |
+| Move to the next or previous control | Tab or ⇧Tab |
+| Move to the next or previous region | ⌃Tab or ⌃⇧Tab |
+| Close the open pane, or the window | ⌘W or ⇧⌘W |
 | Toggle Files or Changes | ⌘1 or ⌘2 |
 | Review a prompt before sending | ⌘Return |
 | Stop the project’s agent turn | ⌘. |
@@ -127,6 +131,15 @@ aliases and inherited API keys. Hiding or expanding the pane keeps it alive.
 | Undo or redo in the focused editor | ⌘Z or ⇧⌘Z |
 | Toggle edit review or reload from disk | ⇧⌘D or ⇧⌘R |
 | Toggle the sidebar or adjust its width | ⌘B or ⌥⌘← / ⌥⌘→ |
+
+Every control can be reached and used without a pointer. Tab follows
+reading order through the sidebar, header, conversation, prompt, side
+pane and terminal, and Return or Space activates the focused control.
+A light ring marks it. Tab indents in a file you are editing and goes to
+the shell in the terminal, so use ⌃Tab to leave either. The regions are
+the sidebar, chat, side pane and terminal. ⌘W closes the terminal when
+it has the keyboard, then the side pane, then a terminal that is still
+open, and only then the window. With no file open, ⇧⌘E opens **Files**.
 
 Use **Restart** after shell exit. Refresh **Files** to see new files.
 Multiline paste requires bracketed paste support. The terminal keeps

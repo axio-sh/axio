@@ -1,9 +1,11 @@
 mod agent;
 mod changes;
 mod editor;
+mod keys;
 mod project;
 mod saved;
 mod terminal;
+mod theme;
 mod ui;
 mod work;
 mod workspace;
@@ -36,11 +38,17 @@ actions!(
         Open,
         Save,
         CopyTo,
-        Draft,
+        FocusChat,
+        FocusFile,
+        FocusNext,
+        FocusPrevious,
+        NextRegion,
+        PreviousRegion,
         Reload,
         Review,
         Sidebar,
         Close,
+        CloseWindow,
         Quit,
         Cut,
         Copy,
@@ -96,6 +104,10 @@ enum Command {
     Narrower,
     Wider,
     Close,
+    CloseWindow,
+    FocusFile,
+    Step(bool),
+    Region(bool),
     Reveal,
     Refresh,
     Reload,
@@ -125,6 +137,8 @@ struct Axio {
     sample: Option<PathBuf>,
     focus: gpui::FocusHandle,
     terminal_focus: gpui::FocusHandle,
+    sidebar_focus: gpui::FocusHandle,
+    dock_focus: gpui::FocusHandle,
     confirming: bool,
     watching: bool,
 }
@@ -158,12 +172,19 @@ impl Axio {
             native.reserve_action::<Reload>();
             native.reserve_action::<Save>();
             native.reserve_action::<CopyTo>();
-            native.reserve_action::<Draft>();
+            native.reserve_action::<FocusChat>();
+            native.reserve_action::<FocusFile>();
+            // The key context decides whether Tab is bound where the view sits.
+            native.reserve_action::<FocusNext>();
+            native.reserve_action::<FocusPrevious>();
+            native.reserve_action::<NextRegion>();
+            native.reserve_action::<PreviousRegion>();
             native.reserve_action::<Review>();
             native.reserve_action::<Sidebar>();
             native.reserve_action::<Narrower>();
             native.reserve_action::<Wider>();
             native.reserve_action::<Close>();
+            native.reserve_action::<CloseWindow>();
             native.reserve_action::<Quit>();
             let changes = view.changes.clone();
             cx.spawn_in(window, async move |this, cx| {
@@ -209,7 +230,9 @@ impl Axio {
             closing: false,
             sample,
             focus: cx.focus_handle(),
-            terminal_focus: cx.focus_handle(),
+            terminal_focus: cx.focus_handle().tab_stop(true),
+            sidebar_focus: cx.focus_handle(),
+            dock_focus: cx.focus_handle(),
             confirming: false,
             watching: false,
             positions: BTreeMap::new(),
@@ -290,6 +313,54 @@ impl Axio {
             self.document.focus_text();
         } else {
             self.focus_editor(window, cx);
+        }
+    }
+    // The regions on screen, in reading order.
+    fn regions(&self, window: &Window) -> Vec<keys::Region> {
+        use keys::Region::*;
+        let expanded = self.work().expanded;
+        let dock = self.project().dock.is_some();
+        let mut shown = Vec::new();
+        if self.sidebar {
+            shown.push(Sidebar);
+        }
+        if !expanded && (!dock || !self.compact(window)) {
+            shown.push(Chat);
+        }
+        if !expanded && dock {
+            shown.push(Dock);
+        }
+        if self.work().panel {
+            shown.push(Terminal);
+        }
+        shown
+    }
+    fn region(&self, window: &Window, cx: &App) -> keys::Region {
+        if self.terminal_focus.is_focused(window) {
+            keys::Region::Terminal
+        } else if self.sidebar_focus.contains_focused(window, cx) {
+            keys::Region::Sidebar
+        } else if self.dock_focus.contains_focused(window, cx) {
+            keys::Region::Dock
+        } else {
+            keys::Region::Chat
+        }
+    }
+    fn focus_region(&self, region: keys::Region, window: &mut Window, cx: &mut Context<Self>) {
+        let first_control = |handle: &gpui::FocusHandle, window: &mut Window, cx: &mut App| {
+            // A region's own handle comes just before its controls in tab order.
+            window.focus(handle, cx);
+            window.focus_next(cx);
+        };
+        match region {
+            keys::Region::Sidebar => first_control(&self.sidebar_focus, window, cx),
+            keys::Region::Chat => self.focus_editor(window, cx),
+            keys::Region::Dock if self.project().editing() => {
+                window.focus(&self.document.view.focus_handle(cx), cx);
+                self.document.focus_text();
+            }
+            keys::Region::Dock => first_control(&self.dock_focus, window, cx),
+            keys::Region::Terminal => window.focus(&self.terminal_focus, cx),
         }
     }
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -665,8 +736,37 @@ impl Axio {
             }
             Command::Draft => {
                 self.work_mut().expanded = false;
-                self.project_mut().dock = None;
+                if self.compact(window) {
+                    self.project_mut().dock = None;
+                }
                 self.focus_editor(window, cx);
+            }
+            Command::FocusFile if self.index == 0 => self.pick(false, window, cx),
+            Command::FocusFile => {
+                self.work_mut().expanded = false;
+                if self.project().active.is_some() {
+                    self.project_mut().dock = Some(Dock::Editor);
+                    reload = true;
+                } else {
+                    // Its controls join the tab order once the dock is drawn, so
+                    // focus waits on the dock itself and Tab enters from there.
+                    self.project_mut().dock = Some(Dock::Files);
+                    window.focus(&self.dock_focus, cx);
+                }
+            }
+            Command::Step(forward) => {
+                if forward {
+                    window.focus_next(cx)
+                } else {
+                    window.focus_prev(cx)
+                }
+            }
+            Command::Region(forward) => {
+                let shown = self.regions(window);
+                let current = self.region(window, cx);
+                if let Some(next) = keys::next_region(current, &shown, forward) {
+                    self.focus_region(next, window, cx);
+                }
             }
             Command::Review => {
                 if self.project().active.is_some() {
@@ -704,6 +804,23 @@ impl Axio {
                 }
             }
             Command::Close => {
+                let terminal = self.work().panel;
+                let focused = self.terminal_focus.is_focused(window) || self.work().expanded;
+                match keys::closes(focused, self.project().dock.is_some(), terminal) {
+                    keys::Closes::Terminal => self.toggle_terminal(window, cx),
+                    keys::Closes::Dock => {
+                        self.project_mut().dock = None;
+                        self.focus_surface(window, cx);
+                    }
+                    keys::Closes::Window => {
+                        if self.may_close(window, cx) {
+                            window.remove_window();
+                            return;
+                        }
+                    }
+                }
+            }
+            Command::CloseWindow => {
                 if self.may_close(window, cx) {
                     window.remove_window();
                     return;
@@ -722,46 +839,22 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
-            cx.bind_keys([
-                KeyBinding::new("cmd-o", Open, None),
-                KeyBinding::new("cmd-k", FindChat, None),
-                KeyBinding::new("cmd-shift-n", StartChat, None),
-                KeyBinding::new("cmd-1", ShowFiles, None),
-                KeyBinding::new("cmd-2", ShowChanges, None),
-                KeyBinding::new("escape", CancelField, Some("ChatField")),
-                KeyBinding::new("cmd-j", ShowTerminal, None),
-                KeyBinding::new("cmd-enter", AskAgent, None),
-                KeyBinding::new("cmd-.", StopAgent, None),
-                KeyBinding::new("cmd-shift-r", Reload, None),
-                KeyBinding::new("cmd-s", Save, None),
-                KeyBinding::new("cmd-shift-s", CopyTo, None),
-                KeyBinding::new("cmd-n", Draft, None),
-                KeyBinding::new("cmd-shift-d", Review, None),
-                KeyBinding::new("cmd-b", Sidebar, None),
-                KeyBinding::new("cmd-alt-left", Narrower, None),
-                KeyBinding::new("cmd-alt-right", Wider, None),
-                KeyBinding::new("cmd-w", Close, None),
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-x", Cut, None),
-                KeyBinding::new("cmd-c", Copy, None),
-                KeyBinding::new("cmd-v", Paste, None),
-                KeyBinding::new("cmd-a", SelectAll, None),
-                KeyBinding::new("cmd-z", Undo, None),
-                KeyBinding::new("cmd-shift-z", Redo, None),
-            ]);
+            cx.bind_keys(keys::bindings());
             cx.set_menus([
                 Menu::new("Axio").items([MenuItem::action("Quit Axio", Quit)]),
                 Menu::new("File").items([
                     MenuItem::action("Open Project…", Open),
                     MenuItem::action("New Chat", StartChat),
                     MenuItem::action("Find Chat", FindChat),
-                    MenuItem::action("Focus Chat", Draft),
+                    MenuItem::action("Focus Chat", FocusChat),
+                    MenuItem::action("Focus File", FocusFile),
                     MenuItem::separator(),
                     MenuItem::action("Save", Save),
                     MenuItem::action("Save Copy…", CopyTo),
                     MenuItem::action("Reload from Disk…", Reload),
                     MenuItem::separator(),
-                    MenuItem::action("Close Window", Close),
+                    MenuItem::action("Close Pane", Close),
+                    MenuItem::action("Close Window", CloseWindow),
                 ]),
                 Menu::new("Edit").items([
                     MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -784,6 +877,9 @@ fn main() {
                     MenuItem::action("Narrow Sidebar", Narrower),
                     MenuItem::action("Widen Sidebar", Wider),
                     MenuItem::action("Review Edits", Review),
+                    MenuItem::separator(),
+                    MenuItem::action("Next Region", NextRegion),
+                    MenuItem::action("Previous Region", PreviousRegion),
                 ]),
             ]);
             let bounds = Bounds::centered(None, size(px(1180.), px(774.)), cx);

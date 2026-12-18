@@ -781,6 +781,10 @@ permission modes keep working names until the first terminal release.
   that review colours stay on changed lines, and a
   [layout test](../../desktop/src/ui.rs) keeps room for the composer
   beside an open terminal.
+  [Shortcut tests](../../desktop/src/keys.rs) cover the key table, where
+  Tab moves focus instead of being typed, region order and what ⌘W
+  closes. [Colour tests](../../desktop/src/theme.rs) hold each text and
+  focus ring pairing to a contrast minimum.
   [Saved chat tests](../../desktop/src/saved.rs) cover listing, exact
   identity, stopped turns and folder boundaries for 4. Check restart by
   reopening the same folder, loading saved chats and continuing a ready
