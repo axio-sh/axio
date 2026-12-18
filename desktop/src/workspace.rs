@@ -46,6 +46,7 @@ impl Axio {
             &text,
             if field == Field::Rename { 5 } else { 4 },
             text.encode_utf16().count(),
+            "",
             cx,
         );
         let this = cx.weak_entity();

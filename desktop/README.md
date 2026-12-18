@@ -141,8 +141,11 @@ jobs that ignore hangup may survive closing the window.
   4 MiB. There is no draft recovery after closing.
 - The file browser lists up to 500 entries per folder and skips hidden
   paths and symbolic links. The editor handles UTF-8 text up to 1 MiB.
-  Switching chats or files resets undo history in the editor being
-  reloaded. Disk operations can pause the UI.
+  Disk operations can pause the UI.
+- Each file and each chat draft keeps its own undo history while the
+  window is open, for the 64 most recent files and the 64 most recent
+  drafts. Reloading a file from disk, sending a draft or replacing it
+  with **Use prompt again** starts a new history.
 - Draft review shows one replacement block, which can include unchanged
   lines between edits.
 - Save checks for external changes before replacing a file. If it detects

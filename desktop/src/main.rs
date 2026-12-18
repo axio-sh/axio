@@ -243,9 +243,14 @@ impl Axio {
             &chat.note,
             if self.index == 0 { 0 } else { 3 },
             chat.cursor,
+            &format!("chat {} {}", self.index, self.project().selected),
             cx,
         );
         self.focus_editor(window, cx);
+    }
+    fn file_key(&self) -> String {
+        let name = self.project().active.as_deref().unwrap_or_default();
+        format!("file {} {name}", self.index)
     }
     fn display(&self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project();
@@ -254,14 +259,15 @@ impl Axio {
             let buf = p.current().unwrap();
             if p.review {
                 self.document
-                    .set(&project::diff(&buf.original, &buf.text), 2, 0, cx);
+                    .set(&project::diff(&buf.original, &buf.text), 2, 0, "", cx);
             } else {
                 let cursor = self
                     .positions
                     .get(&(self.index, p.active.clone().unwrap()))
                     .copied()
                     .unwrap_or(0);
-                self.document.set(&buf.text, 1, cursor, cx);
+                self.document
+                    .set(&buf.text, 1, cursor, &self.file_key(), cx);
             }
         }
         self.focus_surface(window, cx);
@@ -447,6 +453,7 @@ impl Axio {
         match self.project_mut().reload() {
             Ok(()) => {
                 self.project_mut().review = false;
+                self.document.forget(&self.file_key());
                 self.display(window, cx);
                 self.notice = "Reloaded from disk".into();
             }

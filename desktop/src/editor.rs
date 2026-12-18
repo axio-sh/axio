@@ -16,7 +16,9 @@ unsafe extern "C" {
         length: usize,
         mode: i32,
         cursor: usize,
+        key: *const c_char,
     );
+    fn axio_text_forget(view: *mut c_void, key: *const c_char);
     fn axio_text_focus(view: *mut c_void);
     fn axio_text_history(redo: bool);
     fn axio_cursor(view: *mut c_void) -> usize;
@@ -93,7 +95,10 @@ impl Editor {
     pub fn cursor(&self) -> usize {
         unsafe { axio_cursor(self.raw.as_ptr()) }
     }
-    pub fn set(&self, text: &str, mode: i32, cursor: usize, cx: &mut App) {
+    // `key` names the buffer whose undo history this text continues. An
+    // empty key starts a history that is dropped when the text is replaced.
+    pub fn set(&self, text: &str, mode: i32, cursor: usize, key: &str, cx: &mut App) {
+        let key = history_key(key);
         self.view.set_background(
             rgb(if mode == 0 || mode >= 3 {
                 0x1b1d23
@@ -111,9 +116,19 @@ impl Editor {
                 text.len(),
                 mode,
                 cursor,
+                key.as_ptr(),
             )
         }
     }
+    // Drop a buffer's undo history, for example after reloading it from disk.
+    pub fn forget(&self, key: &str) {
+        let key = history_key(key);
+        // SAFETY: The native side copies the key before returning.
+        unsafe { axio_text_forget(self.raw.as_ptr(), key.as_ptr()) }
+    }
+}
+fn history_key(key: &str) -> std::ffi::CString {
+    std::ffi::CString::new(key.replace('\0', "")).unwrap_or_default()
 }
 impl Drop for Editor {
     fn drop(&mut self) {
