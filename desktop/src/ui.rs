@@ -16,6 +16,22 @@ const PANEL: u32 = 0x101115;
 const RULE: u32 = 0x2b2e37;
 const BLUE: u32 = 0x9ab9ff;
 
+// Window padding, the page border and the header above the workspace.
+const CHROME: f32 = 68.;
+// The composer, its context row and four lines of transcript.
+const CHAT_MINIMUM: f32 = 216.;
+pub(super) fn terminal_height(viewport: gpui::Pixels, expanded: bool) -> gpui::Pixels {
+    let room = viewport - px(CHROME);
+    if expanded {
+        return room;
+    }
+    // On a short window the terminal yields before the composer is hidden.
+    (viewport * 0.405)
+        .min(px(370.))
+        .min(room - px(CHAT_MINIMUM))
+        .max(px(102.))
+}
+
 struct ResizeSidebar;
 pub(super) fn sidebar_width(wanted: gpui::Pixels, viewport: gpui::Pixels) -> gpui::Pixels {
     let minimum = px(198.);
@@ -539,11 +555,7 @@ impl Render for Axio {
         let viewport = window.viewport_size();
         let width = sidebar_width(self.sidebar_width, viewport.width);
         let area = viewport.width - if self.sidebar { width } else { px(0.) } - px(46.);
-        let term_height = if self.work().expanded {
-            viewport.height - px(68.)
-        } else {
-            (viewport.height * 0.405).min(px(370.))
-        };
+        let term_height = terminal_height(viewport.height, self.work().expanded);
         if self.work().panel
             && let Some(t) = self.work_mut().shell.as_mut()
         {
@@ -671,11 +683,15 @@ impl Render for Axio {
             .when(p.chat().agent.session.is_none(), |s| {
                 s.child(muted("This window").truncate())
             });
-        let content = row()
+        // Stretch the columns to the row and clip them. Centring let a tall
+        // transcript grow past both edges, over the header and the terminal.
+        let content = div()
+            .flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .w_full()
+            .overflow_hidden()
             .when(chat_visible, |s| {
                 s.child(if self.index == 0 {
                     self.draft(cx)
@@ -781,6 +797,20 @@ fn sidebar_leaves_space_for_review_at_the_minimum_window_width() {
     assert_eq!(sidebar_width(px(36.), px(1080.)), px(198.));
     assert_eq!(sidebar_width(px(310.), px(950.)), px(310.));
     assert_eq!(sidebar_width(px(720.), px(1600.)), px(420.));
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_leaves_the_composer_and_some_transcript_visible() {
+    for height in [470., 560., 774., 1400.] {
+        let terminal = terminal_height(px(height), false);
+        let chat = px(height) - px(CHROME) - terminal;
+        assert!(chat >= px(CHAT_MINIMUM), "{height}: chat is {chat:?}");
+        assert!(terminal >= px(102.), "{height}: terminal is {terminal:?}");
+    }
+    assert_eq!(terminal_height(px(470.), false), px(186.));
+    assert_eq!(terminal_height(px(1400.), false), px(370.));
+    assert_eq!(terminal_height(px(774.), true), px(706.));
 }
 
 fn ansi_color(color: vt100::Color, base: u32) -> u32 {

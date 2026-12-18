@@ -122,6 +122,12 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
     text.string=[[NSString alloc] initWithBytes:s length:length encoding:NSUTF8StringEncoding];
     text.font=text.field?[NSFont systemFontOfSize:13]:text.draft?[NSFont systemFontOfSize:15]:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
     text.textColor=[NSColor colorWithSRGBRed:.88 green:.90 blue:.95 alpha:1];
+    // Replacing the string keeps the first character's attributes, so a
+    // review that opens with a changed line would tint everything after it.
+    [text.textStorage removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(0,text.textStorage.length)];
+    NSMutableDictionary *typing=[text.typingAttributes mutableCopy];
+    [typing removeObjectForKey:NSBackgroundColorAttributeName];
+    text.typingAttributes=typing;
     if (mode==2) {
         NSString *source=text.string;
         [text.textStorage beginEditing];
