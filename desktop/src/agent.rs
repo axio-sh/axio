@@ -292,10 +292,15 @@ pub fn redact(text: &str, home: Option<&Path>) -> String {
                 }
             }
         }
-        for base in ["/Users/", "/home/"] {
+        for base in ["/Users/", "/home/", r"\Users\"] {
             while let Some(at) = line.find(base) {
                 let rest = &line[at + base.len()..];
-                let end = rest.find(['/', ' ', '"', '\'', ')']).unwrap_or(rest.len());
+                let end = if base.starts_with('\\') {
+                    rest.find(['\\', '/', '"', '\'', ')'])
+                } else {
+                    rest.find(['/', ' ', '"', '\'', ')'])
+                }
+                .unwrap_or(rest.len());
                 line.replace_range(at..at + base.len() + end, "~");
             }
         }
@@ -380,6 +385,8 @@ enum Output {
     Diagnostic(Option<&'static str>, String),
 }
 struct Flight {
+    id: u64,
+    started: Instant,
     child: Child,
     events: Receiver<Output>,
     stopped: Option<Instant>,
@@ -390,6 +397,12 @@ struct Flight {
 impl Drop for Flight {
     fn drop(&mut self) {
         // Keep draining the channel while the engine flushes the interrupted turn.
+        #[cfg(windows)]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        #[cfg(unix)]
         crate::work::shutdown(&mut self.child, libc::SIGINT, STOP_GRACE, || {
             for _ in 0..128 {
                 if self.events.try_recv().is_err() {
@@ -401,14 +414,39 @@ impl Drop for Flight {
 }
 #[derive(Default)]
 pub struct Agent {
+    pub latest_id: u64,
+    elapsed_seconds: u64,
+    last_update: u64,
     pub history: Vec<Answer>,
     pub session: Option<String>,
     pub chatgpt: bool,
     flight: Option<Flight>,
 }
+fn elapsed(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 impl Agent {
+    pub fn elapsed(&self) -> String {
+        elapsed(self.elapsed_seconds)
+    }
+    pub fn activity(&self) -> String {
+        let status = self.history.last().map_or("Idle", |turn| turn.status);
+        let quiet = self.elapsed_seconds - self.last_update;
+        if self.running() && quiet >= 15 {
+            format!("{status} · {} · quiet {}", self.elapsed(), elapsed(quiet))
+        } else {
+            format!("{status} · {}", self.elapsed())
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.flight.is_some()
+    }
+    pub fn pending_prompt(&self) -> Option<&str> {
+        let answer = self.history.last()?;
+        (answer.session.is_none() && (self.running() || answer.status == "Could not start"))
+            .then_some(answer.prompt.as_str())
     }
     pub fn model(&self) -> Option<&'static str> {
         self.chatgpt.then_some("chatgpt:gpt-6-luna")
@@ -444,7 +482,11 @@ impl Agent {
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut diagnostic = child.stderr.take().unwrap();
         let (tx, events) = mpsc::sync_channel(64);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let flight = Flight {
+            started: Instant::now(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             child,
             events,
             stopped: None,
@@ -498,6 +540,9 @@ impl Agent {
                     }
                 }
             })?;
+        self.latest_id = flight.id;
+        self.elapsed_seconds = 0;
+        self.last_update = 0;
         self.flight = Some(flight);
         self.history.push(Answer {
             prompt: prompt.to_owned(),
@@ -510,11 +555,28 @@ impl Agent {
         }
         Ok(())
     }
-    pub fn stop(&mut self) {
+    // The child PID can be recycled while a confirmation is on screen.
+    pub fn target(&self) -> Option<u64> {
+        self.flight
+            .as_ref()
+            .filter(|f| f.stopped.is_none())
+            .map(|f| f.id)
+    }
+    pub fn stop_target(&mut self, id: u64) -> bool {
+        if self.target() != Some(id) {
+            return false;
+        }
+        self.stop();
+        true
+    }
+    fn stop(&mut self) {
         if let Some(f) = &mut self.flight
             && f.stopped.is_none()
         {
             // This unreaped child still owns its PID. Let the engine flush its session first.
+            #[cfg(windows)]
+            let _ = f.child.kill();
+            #[cfg(unix)]
             unsafe {
                 libc::kill(f.child.id() as i32, libc::SIGINT);
             }
@@ -529,11 +591,14 @@ impl Agent {
         if f.stopped.is_some_and(|at| at.elapsed() >= STOP_GRACE) {
             let _ = f.child.kill();
         }
+        let seconds = f.started.elapsed().as_secs();
+        let mut changed = seconds != self.elapsed_seconds;
+        self.elapsed_seconds = seconds;
         let answer = self.history.last_mut().unwrap();
-        let mut changed = false;
         for _ in 0..128 {
             match f.events.try_recv() {
                 Ok(Output::Line(line)) => {
+                    self.last_update = seconds;
                     if answer.event(&line).is_err()
                         || (self.session.is_some()
                             && answer.session.is_some()

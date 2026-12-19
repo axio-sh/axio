@@ -1,5 +1,8 @@
 # Axio architecture
 
+This page records what is built. The [target architecture](target-architecture.md)
+describes the proposed direction.
+
 The root `axio` package owns arguments, bounded stdin, output, signals
 and exit codes. [axio-core](../crates/axio-core/src/lib.rs) owns the
 turn, provider invocation, cancellation and outcome, and plans
@@ -21,14 +24,22 @@ the codecs through the runtime's providers. Core depends only on
 `serde_json` to check tool arguments. All six packages share one
 lockfile and set `publish = false`.
 
-The [macOS app](../desktop/README.md) is a separate Cargo workspace.
-GPUI and AppKit own the window and native text view. For each confirmed
-turn the [agent adapter](../desktop/src/agent.rs) starts the bundled
+## Desktop
+
+[Axio Desktop](../desktop/README.md) builds in a separate Cargo workspace.
+GPUI owns the window on all three platforms. macOS uses AppKit text
+views. Linux and Windows share [Rust text views](../desktop/src/portable/mod.rs)
+for the composer, editor, review and conversation.
+
+For each confirmed agent turn the [agent adapter](../desktop/src/agent.rs) starts the bundled
 CLI in the project directory, passes the prompt on stdin and reads the
 versioned JSON Lines stream. The CLI owns credentials, tool permissions
 and session storage. The adapter denies `shell`, `write_file` and
 `edit_file` and checks the final result against the turn and process
-outcomes. Stop sends SIGINT before a bounded wait for cleanup.
+outcomes. Stop asks for confirmation and checks the turn ID again.
+On macOS and Linux it sends SIGINT and allows a bounded wait for cleanup.
+On Windows it terminates the selected child, which can leave a partial
+session.
 
 Each project owns its chats, file buffers and terminal. On request the
 [history reader](../desktop/src/saved.rs) runs the bundled CLI's
@@ -40,13 +51,30 @@ background results with their original project. The read-only
 with files on disk without running project filters. Unsaved edits have
 a separate comparison against the editor's last loaded or saved text.
 
-The [terminal](../desktop/src/terminal.rs) runs a separate user-controlled
-zsh on a pseudoterminal. The app uses libc for the PTY and vt100 for the
-screen. Neither the terminal screen nor unsaved editor buffers enter
-the prompt automatically. The app needs no background service.
+[Project search](../desktop/src/picker/search.rs) includes open edits.
+It runs locally and bounds both the directory walk and the text it reads.
+[Draft recovery](../desktop/src/drafts.rs) is off by default. When enabled,
+it stores unsent prompts and unsaved file edits separately from CLI sessions.
+Restoring a copy opens an unsent draft or an unsaved buffer. See the
+[recovery guide](../desktop/README.md#opt-in-to-project-recovery) for retention,
+storage protections and deletion.
 
-This page records what is built. The [target architecture](target-architecture.md)
-describes the proposed direction.
+The [terminal](../desktop/src/terminal.rs) runs a user-controlled shell in
+each project. macOS and Linux use a pseudoterminal with zsh and Bash
+respectively. [Windows](../desktop/src/terminal/windows.rs) uses ConPTY
+with cmd.exe. All three use vt100 for the screen. Terminal output and
+unsaved buffers stay out of agent prompts unless the user adds them.
+
+The optional [voice trial](../desktop/src/voice.rs) separates dictation
+from questions. A final transcript can edit the original draft only
+while its selection and destination still match. Explicit status requests
+read this window's agent state. A request to stop a turn uses the same
+confirmation as the Stop button. [Local conversation](../desktop/src/conversation.rs)
+has no tool access. Generated replies cannot authorize an action.
+The [Apple speech adapter](../desktop/src/LocalSpeech.swift) and
+[portable adapter](../desktop/src/local/mod.rs) default to generated input.
+Microphone capture needs an explicit launch setting and a foreground
+gesture. The ordinary app has no voice controls.
 
 ## Data flow
 

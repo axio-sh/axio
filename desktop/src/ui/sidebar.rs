@@ -1,19 +1,40 @@
 use super::*;
 
 impl Axio {
-    pub(super) fn navigation(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn navigation(
+        &self,
+        width: gpui::Pixels,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = if self.input == Some(Field::Search) {
             self.field.text().trim().to_lowercase()
         } else {
             String::new()
         };
-        let mut top = column()
-            .gap(px(2.))
-            .flex_shrink_0()
-            .child(row().h(px(48.)).flex_shrink_0().child(drag()).child(
-                button("hide", "", Icon::Sidebar, Command::Sidebar, cx).aria_label("Hide sidebar"),
-            ))
-            .child(
+        let commands = button(
+            "commands",
+            keys::hint("⇧⌘P", "Ctrl+Shift+P"),
+            Icon::Search,
+            Command::Commands,
+            cx,
+        )
+        .text_size(px(12.))
+        .text_color(TEXT_SECONDARY)
+        .bg(SURFACE_TINT)
+        .aria_label(keys::hint(
+            "Commands · Command Shift P",
+            "Commands · Control Shift P",
+        ));
+        let mut top = column().gap(px(2.)).flex_shrink_0();
+        let mut bar = row().h(px(48.)).flex_shrink_0().child(drag());
+        let hide =
+            button("hide", "", Icon::Sidebar, Command::Sidebar, cx).aria_label("Hide sidebar");
+        if short {
+            bar = bar.child(commands).child(hide);
+            top = top.child(bar);
+        } else {
+            top = top.child(bar.child(hide)).child(
                 row()
                     .px(px(9.))
                     .mb(px(13.))
@@ -24,14 +45,17 @@ impl Axio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(19.))
                             .child("Axio"),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child(commands),
             );
+        }
         if self.index != 0 {
             top = top.child(
                 button("new", "New chat", Icon::Note, Command::NewChat, cx)
                     .bg(SURFACE_TINT)
                     .child(div().flex_1())
-                    .child(muted("⌘N")),
+                    .child(muted(keys::hint("⌘N", "Ctrl+N"))),
             );
         }
         top = top.child(
@@ -47,7 +71,7 @@ impl Axio {
                 cx,
             )
             .child(div().flex_1())
-            .child(muted("⌘O")),
+            .child(muted(keys::hint("⌘O", "Ctrl+O"))),
         );
         if let Some(field) = self.input {
             top = top.child(
@@ -87,11 +111,51 @@ impl Axio {
                             }),
                     ),
             );
-        } else if self.projects.len() > 1 {
+        } else if self.projects.iter().any(|p| !p.root.as_os_str().is_empty()) {
             top = top.child(
                 button("find", "Search chats", Icon::Search, Command::Search, cx)
                     .child(div().flex_1())
-                    .child(muted("⌘K")),
+                    .child(muted(keys::hint("⌘K", "Ctrl+K"))),
+            );
+        }
+        if self.index != 0 && self.input.is_none() {
+            top = top.child(
+                button(
+                    "quick-open",
+                    "Quick open",
+                    Icon::File,
+                    Command::QuickOpen,
+                    cx,
+                )
+                .child(div().flex_1())
+                .child(muted(keys::hint("⌘P", "Ctrl+P"))),
+            );
+        }
+        let running = self.projects.iter().filter(|p| p.work.running()).count();
+        let unread = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.work.chats)
+            .filter(|c| c.unread && !c.archived)
+            .count();
+        if self.input.is_none() && self.projects.iter().any(|p| !p.root.as_os_str().is_empty()) {
+            top = top.child(
+                button(
+                    "activity",
+                    "Activity",
+                    Icon::History,
+                    Command::ActivityList,
+                    cx,
+                )
+                .child(div().flex_1())
+                .when(unread > 0, |s| s.child(dot(STATUS_INFO_FG)))
+                .child(if running > 0 {
+                    muted(format!("{running} running")).text_color(STATUS_SUCCESS_FG)
+                } else if unread > 0 {
+                    muted(format!("{unread} new")).text_color(STATUS_INFO_FG)
+                } else {
+                    muted(keys::hint("⇧⌘A", "Ctrl+Shift+A"))
+                }),
             );
         }
         let mut list = column()
@@ -100,7 +164,11 @@ impl Axio {
             .overflow_y_scroll()
             .gap(px(2.));
         let mut found = false;
+        let mut first_match = !self.archived && !query.is_empty();
         for (i, p) in self.projects.iter().enumerate().skip(1) {
+            if p.root.as_os_str().is_empty() {
+                continue;
+            }
             let rows = p.matching(&query, self.archived);
             let saved: Vec<_> = p
                 .catalog
@@ -149,6 +217,24 @@ impl Axio {
             if collapsed {
                 continue;
             }
+            if i == self.index
+                && !self.archived
+                && query.is_empty()
+                && (p.recoverable || p.drafts.is_some())
+            {
+                let label = p.drafts.as_ref().map_or("Recover drafts…", |r| r.label);
+                list = list.child(
+                    button(
+                        "project-recovery",
+                        label,
+                        Icon::History,
+                        Command::DraftRecovery,
+                        cx,
+                    )
+                    .ml(px(12.))
+                    .aria_label(format!("Draft recovery · {label} · Manage")),
+                );
+            }
             for n in rows {
                 let c = &p.work.chats[n];
                 let state = if c.agent.running() {
@@ -167,10 +253,11 @@ impl Axio {
                     })
                 };
                 let title = c.label();
+                let preview = c.prompt_preview(&query);
                 let selected = i == self.index && n == p.selected;
                 // The macOS adapter drops the selected state of a button, so
                 // the name carries it too.
-                let heard = format!(
+                let mut heard = format!(
                     "{} {}{}{}",
                     if self.archived { "Restore" } else { "Open" },
                     chat_name(&p.work.chats, n),
@@ -182,9 +269,16 @@ impl Axio {
                     },
                     if selected { " · selected" } else { "" }
                 );
+                if c.unread {
+                    heard.push_str(" · unread");
+                }
+                if let Some(snippet) = &preview {
+                    heard.push_str(" · ");
+                    heard.push_str(snippet);
+                }
                 let mut r = row()
                     .id(format!("session-{i}-{n}"))
-                    .h(px(32.))
+                    .h(px(if preview.is_some() { 51. } else { 32. }))
                     .ml(px(12.))
                     .px(px(7.))
                     .border_2()
@@ -201,10 +295,22 @@ impl Axio {
                     .hover(|s| s.bg(SURFACE_HOVER))
                     .focus_visible(|s| s.border_color(FOCUS_RING))
                     .when(selected, |s| s.bg(SURFACE_SELECTED))
+                    .when(c.unread, |r| r.child(dot(STATUS_INFO_FG)))
                     .when(c.pinned, |r| r.child(icon(Icon::Pin)))
                     .when(!c.pinned, |r| r.child(icon(Icon::Chat)))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        column()
+                            .flex_1()
+                            .child(div().min_w_0().truncate().child(title))
+                            .when_some(preview, |s, snippet| {
+                                s.child(muted(snippet).truncate().text_color(STATUS_INFO_FG))
+                            }),
+                    )
                     .on_click(cx.listener(move |a, _, w, cx| a.act(Command::Chat(i, n), w, cx)));
+                if first_match {
+                    first_match = false;
+                    r = r.child(muted("↵").text_color(STATUS_INFO_FG));
+                }
                 if self.archived {
                     r = r.child(muted("Restore"));
                 } else if let Some((label, color)) = state {
@@ -217,29 +323,30 @@ impl Axio {
                 list = list.child(r);
             }
             if !self.archived && i == self.index {
-                list = list.child(if p.loading {
-                    muted("Reading saved chats…")
-                        .ml(px(21.))
-                        .my(px(8.))
+                if query.is_empty() {
+                    list = list.child(if p.loading {
+                        muted("Reading saved chats…")
+                            .ml(px(21.))
+                            .my(px(8.))
+                            .into_any_element()
+                    } else {
+                        button(
+                            "history",
+                            if p.catalog.is_none() {
+                                "Load saved chats"
+                            } else {
+                                "Refresh history"
+                            },
+                            Icon::History,
+                            Command::LoadSaved,
+                            cx,
+                        )
+                        .ml(px(10.))
+                        .text_color(TEXT_SECONDARY)
+                        .text_size(px(12.))
                         .into_any_element()
-                } else {
-                    button(
-                        "history",
-                        if p.catalog.is_none() {
-                            "Load saved chats"
-                        } else {
-                            "Refresh history"
-                        },
-                        Icon::History,
-                        Command::LoadSaved,
-                        cx,
-                    )
-                    .ml(px(10.))
-                    .text_color(TEXT_SECONDARY)
-                    .text_size(px(12.))
-                    .into_any_element()
-                });
-
+                    });
+                }
                 for (n, chat) in saved {
                     let state = match chat.state {
                         "ready" => format!("{} turns", chat.turns),
@@ -300,7 +407,7 @@ impl Axio {
             .child(top)
             .child(
                 row()
-                    .mt(px(21.))
+                    .mt(if short { px(6.) } else { px(21.) })
                     .mb(px(5.))
                     .pl(px(9.))
                     .flex_shrink_0()
@@ -318,22 +425,25 @@ impl Axio {
                 column()
                     .border_t_1()
                     .border_color(BORDER_ON_TINT)
-                    .py(px(10.))
+                    .py(if short { px(3.) } else { px(10.) })
                     .gap(px(4.))
                     .flex_shrink_0()
-                    .when(self.projects.len() > 1, |s| {
-                        s.child(button(
-                            "archived",
-                            if self.archived {
-                                "Show active chats"
-                            } else {
-                                "Archived chats"
-                            },
-                            Icon::Archive,
-                            Command::Archived,
-                            cx,
-                        ))
-                    })
+                    .when(
+                        self.projects.iter().any(|p| !p.root.as_os_str().is_empty()),
+                        |s| {
+                            s.child(button(
+                                "archived",
+                                if self.archived {
+                                    "Show active chats"
+                                } else {
+                                    "Archived chats"
+                                },
+                                Icon::Archive,
+                                Command::Archived,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(
                         button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
                             .when(self.index == 0, |s| s.aria_label("Scratchpad · selected"))

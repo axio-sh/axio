@@ -1,5 +1,8 @@
 mod dock;
+mod picker;
 mod sidebar;
+#[cfg(feature = "voice-demo")]
+mod voice_demo;
 use super::*;
 pub(super) fn dock_width(wanted: gpui::Pixels, available: gpui::Pixels) -> Option<gpui::Pixels> {
     (available >= px(802.)).then(|| wanted.clamp(px(386.), available - px(416.)))
@@ -27,10 +30,88 @@ pub(super) fn terminal_height(viewport: gpui::Pixels, expanded: bool) -> gpui::P
         .max(px(102.))
 }
 
+pub(super) fn clamp_height(height: gpui::Pixels, wanted: gpui::Pixels) -> gpui::Pixels {
+    wanted.min(height - px(CHROME + CHAT_MINIMUM)).max(px(102.))
+}
+fn grid_size(
+    width: gpui::Pixels,
+    height: gpui::Pixels,
+    cell: gpui::Size<gpui::Pixels>,
+) -> (u16, u16) {
+    (
+        ((height - px(48.)) / cell.height).clamp(2., 120.) as u16,
+        (width / cell.width).clamp(25., 320.) as u16,
+    )
+}
+fn terminal_cell(cx: &App) -> gpui::Size<gpui::Pixels> {
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(mono_family()));
+    let font_size = px(13.);
+    let width = system
+        .advance(font, font_size, '0')
+        .map_or(px(8.), |s| s.width);
+    let height = system.ascent(font, font_size) + system.descent(font, font_size).abs();
+    size(width.max(px(1.)), px(f32::from(height).ceil().max(18.)))
+}
+
+struct ResizeTerminal;
+
+// Vertical space outside the text view: border and padding (14), gap
+// (2), controls (35), context (33) and bottom margin (14).
+const PROMPT_CHROME: f32 = 98.;
+
+fn chat_layout(
+    viewport: gpui::Pixels,
+    panel: bool,
+    expanded: bool,
+    extra: gpui::Pixels,
+    (content, line): (gpui::Pixels, gpui::Pixels),
+    requested: Option<gpui::Pixels>,
+) -> (gpui::Pixels, gpui::Pixels) {
+    let room = viewport - px(CHROME) - extra;
+    if expanded {
+        return (px(0.), room);
+    }
+    let minimum_terminal = if panel { px(102.) } else { px(0.) };
+    let available = room - minimum_terminal - px(PROMPT_CHROME);
+    // Leave room for a line of conversation when possible. The native
+    // scroller takes over at eight lines or when the window is short.
+    let editor = (content.min(line * 8.) + px(24.))
+        .min(available - px(32.))
+        .max(px(46.));
+    let terminal = if panel {
+        requested
+            .map_or_else(
+                || terminal_height(viewport, false),
+                |h| clamp_height(viewport, h),
+            )
+            .min(room - editor - px(PROMPT_CHROME + 72.))
+            .max(minimum_terminal)
+    } else {
+        px(0.)
+    };
+    (editor, terminal)
+}
+
+// The empty conversation has a title and a hint, plus a mark on tall layouts.
+fn greeting(room: gpui::Pixels, panel: bool) -> (bool, bool) {
+    (room >= px(110.), !panel && room >= px(162.))
+}
+
 struct ResizeSidebar;
 pub(super) fn sidebar_width(wanted: gpui::Pixels, viewport: gpui::Pixels) -> gpui::Pixels {
     let minimum = px(198.);
     wanted.clamp(minimum, (viewport - px(510.)).clamp(minimum, px(420.)))
+}
+
+pub fn mono_family() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Consolas"
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "DejaVu Sans Mono"
+    }
 }
 
 fn row() -> Div {
@@ -99,6 +180,12 @@ enum Icon {
     Reveal,
     Moon,
     Terminal,
+    #[cfg(feature = "voice-local")]
+    Wave,
+    #[cfg(feature = "voice-local")]
+    Speaker,
+    #[cfg(feature = "voice-local")]
+    Muted,
     Stop,
     Expand,
     Down,
@@ -108,6 +195,26 @@ fn icon(which: Icon) -> impl IntoElement {
         |_, _, _| {},
         move |bounds, _, window, _| {
             let lines: &[&[(i8, i8)]] = match which {
+                #[cfg(feature = "voice-local")]
+                Icon::Wave => &[
+                    &[(2, 7), (2, 11)],
+                    &[(5, 4), (5, 14)],
+                    &[(9, 1), (9, 17)],
+                    &[(13, 5), (13, 13)],
+                    &[(16, 7), (16, 11)],
+                ],
+                #[cfg(feature = "voice-local")]
+                Icon::Speaker => &[
+                    &[(1, 6), (5, 6), (9, 3), (9, 15), (5, 12), (1, 12), (1, 6)],
+                    &[(12, 6), (13, 8), (13, 10), (12, 12)],
+                    &[(14, 3), (16, 6), (16, 12), (14, 15)],
+                ],
+                #[cfg(feature = "voice-local")]
+                Icon::Muted => &[
+                    &[(1, 6), (5, 6), (9, 3), (9, 15), (5, 12), (1, 12), (1, 6)],
+                    &[(12, 7), (16, 11)],
+                    &[(12, 11), (16, 7)],
+                ],
                 Icon::Branch => &[
                     &[(4, 6), (4, 12)],
                     &[(2, 2), (6, 2), (6, 6), (2, 6), (2, 2)],
@@ -351,7 +458,7 @@ fn name(p: &Path) -> String {
         .into_owned()
 }
 // Show enough of a checkout path to distinguish same-named projects.
-fn project_label(projects: &[Project], index: usize) -> String {
+pub(super) fn project_label(projects: &[Project], index: usize) -> String {
     let root = &projects[index].root;
     for parent in root.ancestors().skip(1) {
         let suffix = root.strip_prefix(parent).unwrap();
@@ -460,11 +567,69 @@ impl Axio {
             )
             .into_any_element()
     }
+    fn file_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.project();
+        let mut strip = row()
+            .id("file-tabs")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs_scroll)
+            .gap(px(3.));
+        for (i, path) in p.tabs.iter().enumerate() {
+            let current = Some(path) == p.active.as_ref();
+            let dirty = p.buffers[path].dirty();
+            let title = name(Path::new(path));
+            let label = if dirty {
+                format!("{path}, unsaved")
+            } else {
+                path.clone()
+            };
+            strip = strip.child(
+                button(
+                    ("file-tab", i),
+                    title,
+                    Icon::File,
+                    Command::File(path.clone()),
+                    cx,
+                )
+                .max_w(px(174.))
+                .aria_label(label)
+                .aria_selected(current)
+                .when(current, |s| {
+                    s.bg(SURFACE_SELECTED).font_weight(FontWeight::MEDIUM)
+                })
+                .when(!current, |s| s.text_color(TEXT_SECONDARY))
+                .when(dirty, |s| s.child(dot(STATUS_INFO_FG))),
+            );
+        }
+        row()
+            .h(px(40.))
+            .flex_shrink_0()
+            .gap(px(4.))
+            .px(px(7.))
+            .bg(SURFACE_PANEL)
+            .child(strip)
+            .child(
+                button(
+                    "close-file",
+                    "Close file",
+                    Icon::Close,
+                    Command::CloseFile,
+                    cx,
+                )
+                .aria_label(format!(
+                    "Close file {}",
+                    p.active.as_deref().unwrap_or_default()
+                )),
+            )
+    }
+
     fn file(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let b = self.project().current().unwrap();
         let info = if self.project().review {
             if b.dirty() {
-                "Reviewing edits since opening or saving"
+                "Reviewing edits"
             } else {
                 "No edits to review"
             }
@@ -477,6 +642,30 @@ impl Axio {
             .flex_1()
             .w_full()
             .bg(SURFACE_SUNKEN)
+            .when_some(b.conflict.as_ref(), |d, state| {
+                d.child(
+                    div()
+                        .bg(STATUS_WARNING_BG)
+                        .text_color(STATUS_WARNING_FG)
+                        .px(px(12.))
+                        .py(px(7.))
+                        .flex_shrink_0()
+                        .child(match state {
+                            project::Conflict::Unavailable => {
+                                "File unavailable. Save a copy to keep this buffer."
+                            }
+                            project::Conflict::Changed(_) if self.project().review => {
+                                "Comparing with the changed file on disk."
+                            }
+                            project::Conflict::Changed(_) => {
+                                "Changed on disk. Review, save a copy or reload."
+                            }
+                        }),
+                )
+            })
+            .when(self.project().tabs.len() > 1, |d| {
+                d.child(self.file_tabs(cx))
+            })
             .child(
                 row()
                     .h(px(48.))
@@ -499,7 +688,7 @@ impl Axio {
                         cx,
                     ))
                     .child(button("copy", "Copy…", Icon::Copy, Command::CopyTo, cx))
-                    .when(b.dirty(), |s| {
+                    .when(b.dirty() && b.conflict.is_none(), |s| {
                         s.child(primary(button(
                             "save",
                             "Save",
@@ -516,7 +705,13 @@ impl Axio {
                     .w_full()
                     // Tab indents a file being edited. A review is read-only,
                     // so there it moves focus like anywhere else.
-                    .when(!self.project().review, |s| s.key_context("FileEditor"))
+                    .when(!self.project().review, |s| {
+                        s.key_context(if self.find == Some(find::Surface::Document) {
+                            "FileEditor DocumentFind"
+                        } else {
+                            "FileEditor"
+                        })
+                    })
                     .border_2()
                     .border_color(if self.document.focused(window, cx) {
                         FOCUS_RING
@@ -538,11 +733,12 @@ impl Axio {
                     } else {
                         STATUS_NEUTRAL_FG
                     }))
-                    .child(muted(info))
+                    .child(muted(info).truncate())
                     .child(div().flex_1())
                     .child(muted(format!(
-                        "{} lines   ·   UTF-8",
-                        b.text.lines().count()
+                        "Ln {}, Col {}   ·   UTF-8",
+                        self.document.line(),
+                        self.document.column()
                     ))),
             )
             .into_any_element()
@@ -551,18 +747,52 @@ impl Axio {
 
 impl Render for Axio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.is_window_active()
+            && self.picker.is_none()
+            && !self.work().expanded
+            && (self.project().dock.is_none() || !self.compact(window))
+        {
+            self.project_mut().chat_mut().unread = false;
+        }
         self.sync_transcript();
         let viewport = window.viewport_size();
         let width = sidebar_width(self.sidebar_width, viewport.width);
         let area = viewport.width - if self.sidebar { width } else { px(0.) } - px(46.);
-        let term_height = terminal_height(viewport.height, self.work().expanded);
+        let mut extra = if self.find.is_some() { px(42.) } else { px(0.) };
+        if self.replacement.is_some() {
+            extra += px(42.);
+        }
+        if self.manage && self.index != 0 {
+            extra += px(43.);
+        }
+        if self.notice.error {
+            extra += px(80.);
+        } else if !self.notice.text.is_empty() {
+            extra += px(44.);
+        }
+        if self.work().running() && !self.project().chat().note.is_empty() && !self.work().expanded
+        {
+            extra += px(22.);
+        }
+        let prompt = if self.index == 0 || self.work().expanded {
+            (px(0.), px(0.))
+        } else {
+            self.editor.prompt_height()
+        };
+        let (editor_height, term_height) = chat_layout(
+            viewport.height,
+            self.work().panel,
+            self.work().expanded,
+            extra,
+            prompt,
+            self.terminal_height,
+        );
         if self.work().panel
+            && self.output.is_none()
             && let Some(t) = self.work_mut().shell.as_mut()
         {
-            t.resize(
-                ((f32::from(term_height) - 48.) / 18.).clamp(3., 120.) as u16,
-                (f32::from(area) / 7.85).clamp(25., 320.) as u16,
-            );
+            let (rows, cols) = grid_size(area, term_height, terminal_cell(cx));
+            t.resize(rows, cols);
         }
         let p = self.project();
         let space = area + px(30.);
@@ -606,7 +836,7 @@ impl Render for Axio {
                         .aria_toggled(on(self.manage))
                         .when(self.manage, |s| s.bg(SURFACE_SELECTED)),
                 )
-                .when(!chat_visible || p.work.expanded, |s| {
+                .when(p.work.expanded, |s| {
                     s.child(
                         button("chat", "", Icon::Chat, Command::Draft, cx)
                             .aria_label("Return to chat"),
@@ -702,7 +932,12 @@ impl Render for Axio {
                 s.child(if self.index == 0 {
                     self.draft(window, cx)
                 } else {
-                    self.conversation(window, cx)
+                    let room = viewport.height
+                        - px(CHROME + PROMPT_CHROME)
+                        - extra
+                        - term_height
+                        - editor_height;
+                    self.conversation(editor_height, room, window, cx)
                 })
             })
             .when(split, |s| s.child(dock::divider(cx)))
@@ -718,8 +953,103 @@ impl Render for Axio {
             .border_1()
             .border_color(BORDER_SUBTLE)
             .child(head)
+            .when_some(self.find, |s, surface| {
+                let name = match surface {
+                    find::Surface::Document if p.review => "Review",
+                    find::Surface::Document => "File",
+                    find::Surface::Terminal => "Output",
+                    _ => "Conversation",
+                };
+                s.child(
+                    row()
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .bg(SURFACE_RAISED)
+                        .child(muted(name))
+                        .child(
+                            div()
+                                .key_context("FindBar")
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(30.))
+                                .child(self.find_box.view.clone()),
+                        )
+                        .child(muted(self.find_count.clone()))
+                        .when(
+                            surface == find::Surface::Document
+                                && !p.review
+                                && self.replacement.is_none(),
+                            |s| {
+                                s.child(
+                                    button("show-replace", "", Icon::Pen, Command::ShowReplace, cx)
+                                        .aria_label("Find and replace in file"),
+                                )
+                            },
+                        )
+                        .child(button(
+                            "find-prev",
+                            "Previous",
+                            Icon::Up,
+                            Command::FindPrevious,
+                            cx,
+                        ))
+                        .child(button(
+                            "find-next",
+                            "Next",
+                            Icon::Down,
+                            Command::FindNext,
+                            cx,
+                        ))
+                        .child(button(
+                            "find-close",
+                            "Done",
+                            Icon::Close,
+                            Command::CloseFind,
+                            cx,
+                        )),
+                )
+            })
+            .when_some(self.replacement.as_ref(), |s, field| {
+                s.child(
+                    row()
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .bg(SURFACE_RAISED)
+                        .child(
+                            div()
+                                .key_context("ReplaceBar")
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(30.))
+                                .child(field.view.clone()),
+                        )
+                        .child(button(
+                            "replace",
+                            "Replace",
+                            Icon::Pen,
+                            Command::ReplaceOne,
+                            cx,
+                        ))
+                        .child(button(
+                            "replace-all",
+                            "Replace all",
+                            Icon::Pen,
+                            Command::ReplaceAll,
+                            cx,
+                        )),
+                )
+            })
             .when(self.manage && self.index != 0, |s| s.child(tools))
-            .when(!p.work.expanded, |d| d.child(content))
+            .when_some(self.picker.as_ref(), |d, picker| {
+                d.child(self.picker_panel(picker, cx))
+            })
+            .when(self.picker.is_none() && !p.work.expanded, |d| {
+                d.child(content)
+            })
             // Above the terminal, because the shell keeps Tab once it has focus.
             .when(self.notice.error, |d| {
                 d.child(
@@ -738,6 +1068,9 @@ impl Render for Axio {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .id("error-text")
+                                .max_h(px(70.))
+                                .overflow_y_scroll()
                                 .text_color(STATUS_DANGER_FG)
                                 .child(self.notice.text.clone()),
                         )
@@ -747,12 +1080,15 @@ impl Render for Axio {
                         ),
                 )
             })
-            .when(p.work.panel, |d| {
+            .when(self.picker.is_none() && p.work.panel, |d| {
                 d.child(self.terminal_panel(term_height, window, cx))
             })
             .when(!self.notice.text.is_empty() && !self.notice.error, |d| {
                 d.child(
                     div()
+                        .id("notice-text")
+                        .max_h(px(44.))
+                        .overflow_y_scroll()
                         .px(px(18.))
                         .py(px(10.))
                         .bg(STATUS_INFO_BG)
@@ -771,12 +1107,60 @@ impl Render for Axio {
             .text_color(TEXT_PRIMARY)
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .on_action(|_: &Undo, _, cx| editor::history(false, cx))
-            .on_action(|_: &Redo, _, cx| editor::history(true, cx))
+            .map(|view| {
+                #[cfg(axio_appkit)]
+                let view = view
+                    .on_action(|_: &Undo, _, cx| editor::history(false, cx))
+                    .on_action(|_: &Redo, _, cx| editor::history(true, cx));
+                view
+            })
             .on_action(handle!(ShowTerminal, Terminal))
+            .on_action(handle!(TallerTerminal, TallerTerminal))
+            .on_action(handle!(ShorterTerminal, ShorterTerminal))
+            .on_action(handle!(ResetTerminal, ResetTerminal))
             .on_action(handle!(ShowFiles, Files))
             .on_action(handle!(ShowChanges, Changes))
             .on_action(handle!(FindChat, Search))
+            .on_action(handle!(JumpLatest, Latest))
+            .on_action(cx.listener(|app, _: &SubmitField, window, cx| {
+                if app.input == Some(Field::Rename) {
+                    app.act(Command::ApplyTitle, window, cx);
+                } else if app.input == Some(Field::Search) && !app.archived {
+                    let query = app.field.text();
+                    if query.trim().is_empty() {
+                        return;
+                    }
+                    let first = app.projects.iter().enumerate().skip(1).find_map(|(i, p)| {
+                        if p.root.as_os_str().is_empty() {
+                            return None;
+                        }
+                        p.matching(&query, app.archived).first().map(|&n| (i, n))
+                    });
+                    if let Some((i, n)) = first {
+                        app.act(Command::Chat(i, n), window, cx);
+                    }
+                }
+            }))
+            .on_action(handle!(QuickOpen, QuickOpen))
+            .on_action(handle!(ProjectSearch, ProjectSearch))
+            .on_action(handle!(Commands, Commands))
+            .on_action(cx.listener(|app, _: &PickPrevious, _, cx| {
+                app.update_picker(-1, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|app, _: &PickNext, _, cx| {
+                app.update_picker(1, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|app, _: &PickSelected, window, cx| {
+                app.choose(window, cx);
+            }))
+            .on_action(handle!(ShowFind, ShowFind))
+            .on_action(handle!(ShowReplace, ShowReplace))
+            .on_action(handle!(ReplaceOne, ReplaceOne))
+            .on_action(handle!(FindNext, FindNext))
+            .on_action(handle!(FindPrevious, FindPrevious))
+            .on_action(handle!(CloseFind, CloseFind))
             .on_action(handle!(StartChat, NewChat))
             .on_action(handle!(CancelField, CancelField))
             .on_action(handle!(AskAgent, Ask))
@@ -784,6 +1168,16 @@ impl Render for Axio {
             .on_action(handle!(Open, Pick))
             .on_action(handle!(Save, Save))
             .on_action(handle!(CopyTo, CopyTo))
+            .on_action(handle!(ActivityList, ActivityList))
+            .on_action(handle!(DraftRecovery, DraftRecovery))
+            .on_action(handle!(RemoveProject, RemoveProject))
+            .on_action(handle!(SaveDraft, SaveDraft))
+            .on_action(handle!(RecoverDraft, RecoverDraft))
+            .on_action(handle!(Recover, Recover))
+            .on_action(handle!(NextFile, NextFile))
+            .on_action(handle!(PreviousFile, PreviousFile))
+            .on_action(handle!(CloseFile, CloseFile))
+            .on_action(handle!(ReopenFile, ReopenFile))
             .on_action(handle!(Review, Review))
             .on_action(handle!(Reload, Reload))
             .on_action(handle!(FocusChat, Draft))
@@ -807,25 +1201,26 @@ impl Render for Axio {
             .on_action(handle!(Narrower, Narrower))
             .on_action(handle!(Wider, Wider))
             .when(self.sidebar, |s| {
-                s.child(self.navigation(width, cx)).child(
-                    div()
-                        .id("sidebar-divider")
-                        .w(px(6.))
-                        .h_full()
-                        .flex_shrink_0()
-                        .cursor_col_resize()
-                        .hover(|s| s.bg(SURFACE_GRIP))
-                        .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
-                        .on_drag_move::<ResizeSidebar>(cx.listener(
-                            |app, ev: &gpui::DragMoveEvent<ResizeSidebar>, window, cx| {
-                                app.sidebar_width = sidebar_width(
-                                    ev.event.position.x + px(3.),
-                                    window.viewport_size().width,
-                                );
-                                cx.notify();
-                            },
-                        )),
-                )
+                s.child(self.navigation(width, viewport.height < px(600.), cx))
+                    .child(
+                        div()
+                            .id("sidebar-divider")
+                            .w(px(6.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .cursor_col_resize()
+                            .hover(|s| s.bg(SURFACE_GRIP))
+                            .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+                            .on_drag_move::<ResizeSidebar>(cx.listener(
+                                |app, ev: &gpui::DragMoveEvent<ResizeSidebar>, window, cx| {
+                                    app.sidebar_width = sidebar_width(
+                                        ev.event.position.x + px(3.),
+                                        window.viewport_size().width,
+                                    );
+                                    cx.notify();
+                                },
+                            )),
+                    )
             })
             .child(
                 row()
@@ -880,7 +1275,12 @@ fn ansi_color(color: vt100::Color, base: gpui::Rgba) -> gpui::Rgba {
         }
     })
 }
-fn terminal_line(screen: &vt100::Screen, y: u16, focused: bool) -> gpui::StyledText {
+fn terminal_line(
+    screen: &vt100::Screen,
+    y: u16,
+    focused: bool,
+    selection: Option<terminal::Selection>,
+) -> gpui::StyledText {
     let mut s = String::new();
     let mut styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
     let cursor = screen.cursor_position();
@@ -896,7 +1296,10 @@ fn terminal_line(screen: &vt100::Screen, y: u16, focused: bool) -> gpui::StyledT
         if c.inverse() {
             std::mem::swap(&mut fg, &mut bg);
         }
-        if focused && screen.scrollback() == 0 && !screen.hide_cursor() && cursor == (y, x) {
+        if selection.is_some_and(|sel| sel.contains((y, x))) {
+            fg = ACTION_PRIMARY_TEXT;
+            bg = ACTION_PRIMARY;
+        } else if focused && screen.scrollback() == 0 && !screen.hide_cursor() && cursor == (y, x) {
             fg = SURFACE_TERMINAL;
             bg = STATUS_INFO_FG;
         }
@@ -933,7 +1336,7 @@ impl Axio {
             .flex_shrink_0()
             .gap(px(7.))
             .child(icon(Icon::Terminal))
-            .child(div().font_weight(FontWeight::MEDIUM).child("zsh"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(terminal::SHELL))
             .child(
                 muted(match shell.exit {
                     Some(code) => format!("Exited {code}"),
@@ -943,7 +1346,60 @@ impl Axio {
                 .truncate(),
             )
             .child(div().flex_1());
+        if let Some(reader) = &self.output {
+            return column()
+                .h(height)
+                .w_full()
+                .flex_shrink_0()
+                .bg(SURFACE_SUNKEN)
+                .border_t_2()
+                .border_color(FOCUS_RING)
+                .child(
+                    row()
+                        .h(px(40.))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .flex_shrink_0()
+                        .child(icon(Icon::Terminal))
+                        .child(
+                            muted(if shell.running() {
+                                "Snapshot · shell running"
+                            } else {
+                                "Snapshot · exited"
+                            })
+                            .truncate(),
+                        )
+                        .child(div().flex_1())
+                        .child(button(
+                            "refresh-output",
+                            "Refresh",
+                            Icon::Reload,
+                            Command::FindOutput,
+                            cx,
+                        ))
+                        .child(button(
+                            "live-output",
+                            "Back to shell",
+                            Icon::Terminal,
+                            Command::CloseFind,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .key_context("TerminalReader")
+                        .child(reader.view.clone()),
+                )
+                .into_any_element();
+        }
         title = title
+            .child(
+                button("find-output", "Find", Icon::Search, Command::FindOutput, cx)
+                    .aria_label("Find and copy terminal output"),
+            )
             .child(if shell.running() {
                 button("int", "Interrupt", Icon::Stop, Command::Interrupt, cx)
             } else {
@@ -962,27 +1418,91 @@ impl Axio {
                 button("hide-term", "", Icon::Down, Command::Terminal, cx)
                     .aria_label("Hide terminal"),
             );
+        let cell = terminal_cell(cx);
+        let origin = self.grid_origin.clone();
+        let (rows, cols) = screen.size();
+        let locate = move |app: &Axio, position: gpui::Point<gpui::Pixels>| {
+            let delta = position - app.grid_origin.get();
+            (
+                ((delta.y / cell.height) as u16).min(rows.get() - 1),
+                ((delta.x / cell.width) as u16).min(cols.get() - 1),
+            )
+        };
         let content = column()
             .id("terminal-grid")
             .track_focus(&self.terminal_focus)
             // Tab goes to the shell here, so ⌃Tab is the way out.
-            .key_context("Terminal")
+            .key_context("Terminal TerminalGrid")
             .role(Role::Terminal)
             .aria_label("Project shell")
             .flex_1()
             .px(px(13.))
             .overflow_hidden()
-            .font_family("Menlo")
+            .font_family(mono_family())
             .text_size(px(13.))
-            .line_height(px(18.))
+            .line_height(cell.height)
+            .cursor_text()
+            .child(
+                canvas(
+                    move |bounds, _, _| origin.set(bounds.origin),
+                    |_, _, _, _| {},
+                )
+                .w_full()
+                .h(px(0.)),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|app, _, window, cx| {
+                cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
+                    let at = locate(app, e.position);
+                    if let Some(t) = &mut app.work_mut().shell {
+                        t.anchor = Some(at);
+                        t.selection = (e.click_count >= 2)
+                            .then(|| terminal::Selection::word(t.parser.screen(), at));
+                    }
                     window.focus(&app.terminal_focus, cx);
                     cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(move |app, e: &gpui::MouseMoveEvent, _, cx| {
+                if !e.dragging() {
+                    return;
+                }
+                let at = locate(app, e.position);
+                if let Some(t) = &mut app.work_mut().shell
+                    && let Some(start) = t.anchor
+                {
+                    let next = Some(terminal::Selection::between(t.parser.screen(), start, at));
+                    if t.selection != next {
+                        t.selection = next;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|app, _, _, _| {
+                    if let Some(t) = &mut app.work_mut().shell {
+                        t.anchor = None;
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|app, _, _, _| {
+                    if let Some(t) = &mut app.work_mut().shell {
+                        t.anchor = None;
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, window, cx| {
+                if let Some(t) = &mut app.work_mut().shell
+                    && terminal::scroll_key(&e.keystroke, t.parser.screen_mut())
+                {
+                    t.clear_selection();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(bytes) = app
                     .work()
                     .shell
@@ -992,6 +1512,9 @@ impl Axio {
                     app.send_keys(&bytes, window, cx);
                     cx.stop_propagation();
                 }
+            }))
+            .on_action(cx.listener(|app, _: &SelectAll, window, cx| {
+                app.act(Command::SelectOutput, window, cx)
             }))
             .on_action(cx.listener(|app, _: &Paste, window, cx| {
                 if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1011,7 +1534,10 @@ impl Axio {
             .on_action(cx.listener(|app, _: &Copy, _, cx| {
                 if let Some(t) = &app.work().shell {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                        t.parser.screen().contents(),
+                        t.selection.map_or_else(
+                            || t.parser.screen().contents(),
+                            |s| s.text(t.parser.screen()),
+                        ),
                     ));
                 }
             }))
@@ -1020,6 +1546,7 @@ impl Axio {
                 if let Some(t) = &mut app.work_mut().shell
                     && dy.abs() >= 1.
                 {
+                    t.clear_selection();
                     let screen = t.parser.screen_mut();
                     let offset = (screen.scrollback() as isize + (dy / 12.).round() as isize).max(0)
                         as usize;
@@ -1029,10 +1556,10 @@ impl Axio {
             }))
             .children((0..screen.size().0.get()).map(|y| {
                 div()
-                    .h(px(18.))
+                    .h(cell.height)
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .child(terminal_line(screen, y, focused))
+                    .child(terminal_line(screen, y, focused, shell.selection))
             }));
         column()
             .w_full()
@@ -1045,49 +1572,44 @@ impl Axio {
             } else {
                 BORDER_DEFAULT
             })
+            .when(!self.work().expanded, |panel| {
+                panel.child(
+                    div()
+                        .id("resize-terminal")
+                        .w_full()
+                        .h(px(6.))
+                        .flex_shrink_0()
+                        .cursor_row_resize()
+                        .hover(|s| s.bg(SURFACE_GRIP))
+                        .on_click(cx.listener(|app, e: &gpui::ClickEvent, _, cx| {
+                            if e.click_count() == 2 {
+                                app.terminal_height = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_drag(ResizeTerminal, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+                        .on_drag_move::<ResizeTerminal>(cx.listener(
+                            |app, ev: &gpui::DragMoveEvent<ResizeTerminal>, w, cx| {
+                                let height = w.viewport_size().height;
+                                app.terminal_height = Some(clamp_height(
+                                    height,
+                                    height - ev.event.position.y - px(4.),
+                                ));
+                                cx.notify();
+                            },
+                        )),
+                )
+            })
             .child(title)
             .child(content)
             .into_any_element()
     }
 
-    fn conversation(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let work = self.work();
-        let a = &self.project().chat().agent;
+    #[cfg(not(feature = "voice-demo"))]
+    fn prompt_controls(&self, _window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.project();
-        let empty = a.history.is_empty() && p.chat().transcript.is_none();
-        let messages = if empty {
-            column()
-                .w_full()
-                .justify_center()
-                .items_center()
-                .gap(px(14.))
-                .pt(px(20.))
-                .pb(px(14.))
-                .when(!work.panel, |s| s.child(mark(40.)))
-                .child(
-                    div()
-                        .text_size(px(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("What should we work on?"),
-                )
-                .child(muted("Ask about your code or open a file to edit it."))
-        } else {
-            // Return follows the link that Tab has selected in here.
-            column()
-                .key_context("Transcript")
-                .w_full()
-                .mb(px(8.))
-                .border_2()
-                .border_color(if self.transcript.focused(window, cx) {
-                    FOCUS_RING
-                } else {
-                    CLEAR
-                })
-                .on_action(cx.listener(|app, _: &ActivateLink, _, _| {
-                    app.transcript.activate();
-                }))
-                .child(self.transcript.view.clone())
-        };
+        let a = &p.chat().agent;
+        let work = self.work();
         let model = if work::scripted() {
             "Offline fixture"
         } else if a.chatgpt {
@@ -1107,7 +1629,7 @@ impl Axio {
         controls = controls
             .child(div().flex_1())
             .when(!work.running() && !p.chat().note.trim().is_empty(), |s| {
-                s.child(muted("⌘↩").mr(px(4.)))
+                s.child(muted(keys::hint("⌘↩", "Ctrl+Enter")).mr(px(4.)))
             })
             .child(if a.running() {
                 button("stop", "Stop", Icon::Stop, Command::Stop, cx).bg(ACTION_DANGER)
@@ -1137,6 +1659,79 @@ impl Axio {
                 primary(button("send", "Send", Icon::Up, Command::Ask, cx))
                     .aria_label("Send for confirmation, Command Return")
             });
+        controls
+    }
+
+    fn conversation(
+        &self,
+        editor_height: gpui::Pixels,
+        room: gpui::Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let work = self.work();
+        let p = self.project();
+        let empty = !p.chat().has_messages();
+        let (show_greeting, show_mark) = greeting(room, work.panel);
+        let messages = if empty && !show_greeting {
+            column()
+        } else if empty {
+            column()
+                .w_full()
+                .justify_center()
+                .items_center()
+                .gap(px(14.))
+                .pt(px(20.))
+                .pb(px(14.))
+                .when(show_mark, |s| s.child(mark(40.)))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if cfg!(feature = "voice-local") {
+                            "What’s on your mind?"
+                        } else {
+                            "What should we work on?"
+                        }),
+                )
+                .child(muted({
+                    #[cfg(feature = "voice-local")]
+                    if self.voice.hands_free.is_some() {
+                        "Pause when you finish. Say “stop listening” to end."
+                    } else if !speech::microphone() {
+                        keys::hint(
+                            "Try the audio sample or type a question with ⇧⌘Return.",
+                            "Try the audio sample or type a question with Ctrl+Shift+Enter.",
+                        )
+                    } else if self.replies.muted {
+                        "Start a hands-free conversation. Replies are muted."
+                    } else {
+                        if speech::has_echo_control() {
+                            "Talk hands-free or type a question. You can interrupt by speaking."
+                        } else {
+                            "Talk hands-free. Listening resumes after each reply."
+                        }
+                    }
+                    #[cfg(not(feature = "voice-local"))]
+                    "Ask about your code or open a file to edit it."
+                }))
+        } else {
+            // Return follows the link that Tab has selected in here.
+            column()
+                .key_context("Transcript")
+                .w_full()
+                .mb(px(8.))
+                .border_2()
+                .border_color(if self.transcript.focused(window, cx) {
+                    FOCUS_RING
+                } else {
+                    CLEAR
+                })
+                .on_action(cx.listener(|app, _: &ActivateLink, _, _| {
+                    app.transcript.activate();
+                }))
+                .child(self.transcript.view.clone())
+        };
         let label = project_label(&self.projects, self.index);
         let location = match &p.snapshot {
             Some(Ok(s)) if !p.stale && !s.branch.is_empty() => format!("{label} · {}", s.branch),
@@ -1155,34 +1750,149 @@ impl Axio {
                     .flex_shrink(1.),
             )
             .child(div().flex_1())
-            .child(muted("This Mac").flex_shrink_0())
-            .child(muted("·"))
+            .when(
+                !empty
+                    && p.chat().note.is_empty()
+                    && p.dock.is_none()
+                    && window.viewport_size().width > px(840.),
+                |s| s.child(muted("↑  Recall prompt").mr(px(8.))),
+            )
+            .child(dot(STATUS_INFO_FG))
             .child(
-                muted("Read-only agent")
-                    .text_color(STATUS_INFO_FG)
-                    .flex_shrink_0(),
+                muted(if cfg!(feature = "voice-local") {
+                    "On this device"
+                } else {
+                    "Read-only agent"
+                })
+                .text_color(STATUS_INFO_FG)
+                .flex_shrink_0(),
             );
+        #[cfg(feature = "voice-demo")]
+        let context = {
+            let status;
+            let feedback = match &self.voice_message {
+                Some(VoiceMessage::Status) => {
+                    status = work::workspace_status(&self.projects, self.index);
+                    Some(status.as_str())
+                }
+                Some(VoiceMessage::Text(text)) => Some(text.as_str()),
+                None => None,
+            };
+            #[cfg(feature = "voice-local")]
+            let message = if let Some(session) = self.voice.hands_free {
+                Some(if self.voice.active.is_some_and(|h| h.released) {
+                    "Transcribing · Mic off · Esc to end"
+                } else if self.voice.active.is_some() && speech::microphone() {
+                    "Starting microphone · Esc to end"
+                } else if self.voice.active.is_some() && self.replies.speaking {
+                    "Speaking · Generated interruption · Mic off"
+                } else if self.voice.active.is_some() {
+                    "Generated speech · Mic off · Esc to end"
+                } else if self.replies.speaking
+                    && (!session.can_interrupt || !speech::has_echo_control())
+                {
+                    "Speaking · Mic off · Choose Speak now to interrupt"
+                } else if self.replies.speaking {
+                    feedback.unwrap_or("Speaking · Mic off · Esc to end")
+                } else if self.replies.busy() {
+                    "Thinking · Mic off · Esc to end"
+                } else {
+                    feedback.unwrap_or("Getting ready to listen · Esc to end")
+                })
+            } else if self.voice.active.is_some_and(|h| h.released) {
+                Some("Transcribing on this device · Esc to cancel")
+            } else if self.recording {
+                Some("● Recording · Release to finish · Esc to cancel")
+            } else if self.voice.active.is_some() && speech::microphone() {
+                Some("Starting microphone · Keep holding · Esc to cancel")
+            } else if self.voice.active.is_some() {
+                Some("Generated audio · Release or repeat shortcut · Esc to cancel")
+            } else if self.replies.speaking {
+                Some(feedback.unwrap_or("Speaking · Esc to stop"))
+            } else if self.replies.busy() {
+                Some("Replying on this device · Esc to stop")
+            } else {
+                feedback
+            };
+            #[cfg(not(feature = "voice-local"))]
+            let message = if self.voice.pointer_held(voice::Mode::Dictate) {
+                Some("Release to insert · Esc to cancel")
+            } else if self.voice.pointer_held(voice::Mode::Question) {
+                Some("Release to ask about local agents · Esc to cancel")
+            } else if self.voice.holding(voice::Mode::Dictate) {
+                Some(keys::hint(
+                    "Sample dictation · ⇧⌘I to finish · Esc to cancel",
+                    "Sample dictation · Ctrl+Shift+I to finish · Esc to cancel",
+                ))
+            } else if self.voice.holding(voice::Mode::Question) {
+                Some(keys::hint(
+                    "Sample question · ⇧⌘U to finish · Esc to cancel",
+                    "Sample question · Ctrl+Shift+U to finish · Esc to cancel",
+                ))
+            } else {
+                feedback
+            };
+            #[cfg(feature = "voice-local")]
+            let live = self.voice.hands_free.and_then(|_| {
+                voice_demo::live_status(self.recording, self.replies.speaking, self.replies.paused)
+            });
+            #[cfg(feature = "voice-local")]
+            let bar = live.map(|(state, hint)| {
+                row()
+                    .h(px(33.))
+                    .flex_shrink_0()
+                    .gap(px(9.))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .rounded(px(9.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .bg(STATUS_DANGER_BG)
+                            .child(dot(STATUS_DANGER_FG))
+                            .child(
+                                muted(state)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(STATUS_DANGER_FG),
+                            ),
+                    )
+                    .child(muted(hint).text_color(TEXT_PRIMARY))
+                    .child(div().flex_1())
+                    .child(muted("Esc to end"))
+            });
+            let fallback = || match message {
+                Some(text) => row().h(px(33.)).flex_shrink_0().child(
+                    muted(text.to_owned())
+                        .truncate()
+                        .when(text.starts_with("●"), |s| s.text_color(STATUS_DANGER_FG)),
+                ),
+                None => context,
+            };
+            #[cfg(feature = "voice-local")]
+            {
+                bar.unwrap_or_else(fallback)
+            }
+            #[cfg(not(feature = "voice-local"))]
+            {
+                fallback()
+            }
+        };
+        let prompt = div()
+            .w_full()
+            .h(editor_height)
+            .child(self.editor.view.clone());
+        #[cfg(feature = "voice-demo")]
+        let prompt = self.voice_prompt(prompt, cx);
         let composer = input(6., self.editor.focused(window, cx))
             .rounded(px(13.))
             .gap(px(2.))
             .flex_shrink_0()
             .w_full()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(if work.panel {
-                        46.
-                    } else if empty {
-                        80.
-                    } else {
-                        62.
-                    }))
-                    .child(self.editor.view.clone()),
-            )
+            .child(prompt)
             .when(work.running() && !p.chat().note.is_empty(), |s| {
                 s.child(muted("Draft only · send when the turn ends").ml(px(8.)))
             })
-            .child(controls);
+            .child(self.prompt_controls(window, cx));
         // The conversation spans the pane so its scroller sits at the edge.
         // It keeps its own text in the same column as the composer.
         let column_width = |d: Div| d.w_full().max_w(px(736.)).flex_shrink_0();
@@ -1192,8 +1902,10 @@ impl Axio {
             .pb(px(14.))
             .when(empty && !work.panel, |s| s.justify_center())
             .child(if empty {
-                column_width(messages)
+                messages
+                    .max_w(px(736.))
                     .px(px(20.))
+                    .overflow_hidden()
                     .when(work.panel, |s| s.flex_1())
                     .when(!work.panel, |s| s.h(px(162.)))
             } else {
@@ -1222,4 +1934,83 @@ fn identical_folders_on_different_checkouts_get_distinct_labels() {
     assert_eq!(project_label(&roots, 0), "alpha/work/clock");
     assert_eq!(project_label(&roots, 1), "beta/work/clock");
     assert_eq!(project_label(&roots, 2), "docs");
+}
+
+#[test]
+fn long_prompts_keep_their_controls_and_leave_room_for_the_terminal() {
+    for height in [470., 774., 1440.] {
+        for (panel, expanded) in [(false, false), (true, false), (true, true)] {
+            for extra in [0., 43., 43. + 44. + 22., 43. + 80. + 22.] {
+                let layout = |lines: usize| {
+                    chat_layout(
+                        px(height),
+                        panel,
+                        expanded,
+                        px(extra),
+                        (px(lines as f32 * 18.), px(18.)),
+                        None,
+                    )
+                };
+                let (one, _) = layout(1);
+                let (eight, _) = layout(8);
+                assert_eq!(layout(8), layout(20));
+                if expanded {
+                    assert_eq!(layout(1), (px(0.), px(height - CHROME - extra)));
+                    continue;
+                }
+                assert_eq!(one, px(46.));
+                if extra == 0. {
+                    assert_eq!(eight, px(168.));
+                }
+                assert!(eight >= one);
+                for lines in [1, 8, 20] {
+                    let (editor, terminal) = layout(lines);
+                    assert!(editor + terminal + px(98. + extra + CHROME) <= px(height));
+                    if panel {
+                        assert!(terminal >= px(102.));
+                    } else {
+                        assert_eq!(terminal, px(0.));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn short_transcripts_drop_the_empty_greeting_before_it_clips() {
+    assert_eq!(greeting(px(32.), false), (false, false));
+    assert_eq!(greeting(px(110.), true), (true, false));
+    assert_eq!(greeting(px(130.), false), (true, false));
+    assert_eq!(greeting(px(162.), false), (true, true));
+    assert_eq!(greeting(px(900.), true), (true, false));
+}
+
+#[test]
+fn terminal_size_respects_the_prompt_and_measured_cells() {
+    assert_eq!(
+        grid_size(px(812.), px(448.), size(px(8.), px(20.))),
+        (20, 101)
+    );
+    assert_eq!(
+        grid_size(px(802.), px(228.), size(px(10.), px(18.))),
+        (10, 80)
+    );
+    for h in [470., 774., 1440.] {
+        let limits = |requested| {
+            chat_layout(
+                px(h),
+                true,
+                false,
+                px(0.),
+                (px(144.), px(18.)),
+                Some(px(requested)),
+            )
+        };
+        let (prompt, big) = limits(3000.);
+        assert_eq!(prompt, px(168.));
+        assert!(big + prompt + px(CHROME + PROMPT_CHROME + 72.) <= px(h) || big == px(102.));
+        assert_eq!(limits(-300.).1, px(102.));
+        assert!(big >= px(102.));
+    }
 }

@@ -92,6 +92,42 @@ jobs:
           ./desktop/fetch.sh
           ./desktop/check.sh
 
+  desktop:
+    name: desktop (${{ matrix.os }})
+    needs: classify
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.classify.result != 'success' || needs.classify.outputs.docs != 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build and test native desktop and offline voice paths
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- desktop/ .github/workflows/ci.yml; then
+            exit 0
+          fi
+          if [[ $(uname -s) == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libspeexdsp1 espeak-ng libsdl2-2.0-0 xvfb xauth mesa-vulkan-drivers fonts-dejavu-core
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/axio-desktop"
+            export AXIO_TEST_PORTABLE_AUDIO=1 AXIO_ESPEAK_NG=/usr/bin/espeak-ng
+            AXIO_SPEEXDSP=$(dpkg-query -L libspeexdsp1 | grep '/libspeexdsp\.so\.1$')
+            AXIO_SDL2=$(dpkg-query -L libsdl2-2.0-0 | grep '/libSDL2-2\.0\.so\.0$')
+            export AXIO_SPEEXDSP AXIO_SDL2
+          fi
+          ./desktop/fetch.sh
+          ./desktop/check.sh --voice-local
+          if [[ $(uname -s) == Linux ]]; then
+            xvfb-run -a ./desktop/check.sh --window
+          fi
+
   baseline:
     if: github.event_name == 'workflow_dispatch' && inputs.baseline_sha != ''
     strategy:

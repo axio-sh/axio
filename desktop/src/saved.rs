@@ -170,122 +170,125 @@ fn stop(mut child: Child, why: Option<&'static str>) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::project::fixture;
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    mod scripts {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
 
-    const ROWS: &str = concat!(
-        r#"{"first":"Fix the\nclock","id":"a-1","modified":"2026-01-01T00:00:00Z","partial":false,"state":"ready","turns":2}"#,
-        "\n",
-        r#"{"first":null,"id":"b_2","modified":"2026-01-01T00:00:00Z","partial":false,"state":"newer_format","turns":0}"#,
-        "\n"
-    );
+        const ROWS: &str = concat!(
+            r#"{"first":"Fix the\nclock","id":"a-1","modified":"2026-01-01T00:00:00Z","partial":false,"state":"ready","turns":2}"#,
+            "\n",
+            r#"{"first":null,"id":"b_2","modified":"2026-01-01T00:00:00Z","partial":false,"state":"newer_format","turns":0}"#,
+            "\n"
+        );
 
-    /// A stand-in CLI that logs its arguments and prints `body` for the
-    /// first command word given.
-    fn fake(dir: &Path, list: &str, export: &str) -> std::path::PathBuf {
-        let exe = dir.join("fake-axio");
-        std::fs::write(dir.join("list.out"), list).unwrap();
-        std::fs::write(dir.join("export.out"), export).unwrap();
-        let script = format!(
-            "#!/bin/sh\necho \"$(pwd -P)|$*\" >> '{d}/args.log'\n\
+        /// A stand-in CLI that logs its arguments and prints `body` for the
+        /// first command word given.
+        fn fake(dir: &Path, list: &str, export: &str) -> std::path::PathBuf {
+            let exe = dir.join("fake-axio");
+            std::fs::write(dir.join("list.out"), list).unwrap();
+            std::fs::write(dir.join("export.out"), export).unwrap();
+            let script = format!(
+                "#!/bin/sh\necho \"$(pwd -P)|$*\" >> '{d}/args.log'\n\
              if [ \"$2\" = export ]; then cat '{d}/export.out'; else cat '{d}/list.out'; fi\n",
-            d = dir.display()
-        );
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        exe
-    }
-
-    #[test]
-    fn lists_validated_rows_with_flat_titles() {
-        let dir = fixture();
-        let exe = fake(&dir, ROWS, "");
-        let saved = list(&exe, &dir.join("src")).unwrap();
-        assert_eq!(
-            saved,
-            vec![
-                Saved {
-                    id: "a-1".into(),
-                    title: "Fix the clock".into(),
-                    turns: 2,
-                    state: "ready"
-                },
-                Saved {
-                    id: "b_2".into(),
-                    title: "Untitled chat".into(),
-                    turns: 0,
-                    state: "newer_format"
-                },
-            ]
-        );
-        let log = std::fs::read_to_string(dir.join("args.log")).unwrap();
-        assert!(log.ends_with("/src|sessions --json --limit 50\n"), "{log}");
-    }
-
-    #[test]
-    fn rejects_unknown_states_bad_ids_and_malformed_rows() {
-        for bad in [
-            r#"{"first":"x","id":"a","state":"open","turns":1}"#,
-            r#"{"first":"x","id":"../a","state":"ready","turns":1}"#,
-            r#"{"first":"x","id":"a","state":"ready","turns":-1}"#,
-            r#"{"first":1,"id":"a","state":"ready","turns":1}"#,
-            "not json",
-        ] {
-            assert!(parse(bad).is_err(), "{bad}");
+                d = dir.display()
+            );
+            std::fs::write(&exe, script).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            exe
         }
-        let twice = format!(
-            "{0}\n{0}\n",
-            r#"{"first":"x","id":"a","state":"ready","turns":1}"#
-        );
-        assert!(parse(&twice).is_err());
-    }
 
-    #[test]
-    fn long_titles_are_shortened_on_a_character_boundary() {
-        let t = title(&"é".repeat(200));
-        assert_eq!(t.chars().count(), TITLE_CHARS + 1);
-        assert!(t.ends_with('…'));
-    }
-
-    #[test]
-    fn transcript_exports_only_exact_listed_ids() {
-        let dir = fixture();
-        let exe = fake(&dir, ROWS, "# Session a-1\n");
-        assert_eq!(transcript(&exe, &dir, "a-1").unwrap(), "# Session a-1\n");
-        for id in ["a", "--full", "a-1 --full", "../a-1", ""] {
-            assert!(transcript(&exe, &dir, id).is_err(), "{id}");
+        #[test]
+        fn lists_validated_rows_with_flat_titles() {
+            let dir = fixture();
+            let exe = fake(&dir, ROWS, "");
+            let saved = list(&exe, &dir.join("src")).unwrap();
+            assert_eq!(
+                saved,
+                vec![
+                    Saved {
+                        id: "a-1".into(),
+                        title: "Fix the clock".into(),
+                        turns: 2,
+                        state: "ready"
+                    },
+                    Saved {
+                        id: "b_2".into(),
+                        title: "Untitled chat".into(),
+                        turns: 0,
+                        state: "newer_format"
+                    },
+                ]
+            );
+            let log = std::fs::read_to_string(dir.join("args.log")).unwrap();
+            assert!(log.ends_with("/src|sessions --json --limit 50\n"), "{log}");
         }
-        assert!(transcript(&exe, &dir, "b_2").is_err());
-        let log = std::fs::read_to_string(dir.join("args.log")).unwrap();
-        let exports: Vec<_> = log.lines().filter(|l| l.contains("export")).collect();
-        assert_eq!(exports.len(), 1);
-        assert!(exports[0].ends_with("|sessions export a-1"), "{log}");
-    }
 
-    #[test]
-    fn stale_listing_cannot_substitute_a_different_session() {
-        let dir = fixture();
-        let exe = fake(&dir, ROWS, "# Session a-12\n");
-        assert!(transcript(&exe, &dir, "a-1").is_err());
-    }
+        #[test]
+        fn rejects_unknown_states_bad_ids_and_malformed_rows() {
+            for bad in [
+                r#"{"first":"x","id":"a","state":"open","turns":1}"#,
+                r#"{"first":"x","id":"../a","state":"ready","turns":1}"#,
+                r#"{"first":"x","id":"a","state":"ready","turns":-1}"#,
+                r#"{"first":1,"id":"a","state":"ready","turns":1}"#,
+                "not json",
+            ] {
+                assert!(parse(bad).is_err(), "{bad}");
+            }
+            let twice = format!(
+                "{0}\n{0}\n",
+                r#"{"first":"x","id":"a","state":"ready","turns":1}"#
+            );
+            assert!(parse(&twice).is_err());
+        }
 
-    #[test]
-    fn failing_or_oversized_output_is_an_error() {
-        let dir = fixture();
-        let exe = dir.join("fail");
-        std::fs::write(&exe, "#!/bin/sh\nexit 3\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(list(&exe, &dir), Err("Axio could not list saved chats."));
-        let big = fake(&dir, ROWS, &"x".repeat(TRANSCRIPT_BYTES + 1));
-        assert_eq!(
-            transcript(&big, &dir, "a-1"),
-            Err("Axio's answer was too long.")
-        );
-        assert_eq!(
-            list(&dir.join("missing"), &dir),
-            Err("Could not start Axio.")
-        );
-    }
+        #[test]
+        fn long_titles_are_shortened_on_a_character_boundary() {
+            let t = title(&"é".repeat(200));
+            assert_eq!(t.chars().count(), TITLE_CHARS + 1);
+            assert!(t.ends_with('…'));
+        }
 
+        #[test]
+        fn transcript_exports_only_exact_listed_ids() {
+            let dir = fixture();
+            let exe = fake(&dir, ROWS, "# Session a-1\n");
+            assert_eq!(transcript(&exe, &dir, "a-1").unwrap(), "# Session a-1\n");
+            for id in ["a", "--full", "a-1 --full", "../a-1", ""] {
+                assert!(transcript(&exe, &dir, id).is_err(), "{id}");
+            }
+            assert!(transcript(&exe, &dir, "b_2").is_err());
+            let log = std::fs::read_to_string(dir.join("args.log")).unwrap();
+            let exports: Vec<_> = log.lines().filter(|l| l.contains("export")).collect();
+            assert_eq!(exports.len(), 1);
+            assert!(exports[0].ends_with("|sessions export a-1"), "{log}");
+        }
+
+        #[test]
+        fn stale_listing_cannot_substitute_a_different_session() {
+            let dir = fixture();
+            let exe = fake(&dir, ROWS, "# Session a-12\n");
+            assert!(transcript(&exe, &dir, "a-1").is_err());
+        }
+
+        #[test]
+        fn failing_or_oversized_output_is_an_error() {
+            let dir = fixture();
+            let exe = dir.join("fail");
+            std::fs::write(&exe, "#!/bin/sh\nexit 3\n").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(list(&exe, &dir), Err("Axio could not list saved chats."));
+            let big = fake(&dir, ROWS, &"x".repeat(TRANSCRIPT_BYTES + 1));
+            assert_eq!(
+                transcript(&big, &dir, "a-1"),
+                Err("Axio's answer was too long.")
+            );
+            assert_eq!(
+                list(&dir.join("missing"), &dir),
+                Err("Could not start Axio.")
+            );
+        }
+    }
     #[test]
     #[ignore = "requires locally built engine"]
     fn bundled_engine_lists_and_exports_a_scripted_chat() {

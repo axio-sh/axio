@@ -5,147 +5,166 @@ use super::{
     markdown::{self, Block, Kind, Run},
     project::Chat,
     saved::Part,
-    theme,
 };
-use gpui::{App, Focusable, NativeView, Rgba, Window};
-use std::{
-    cell::RefCell,
-    ffi::{CString, c_char, c_void},
-    ptr::NonNull,
-    rc::Rc,
-    task::{Poll, Waker},
-};
-
-unsafe extern "C" {
-    fn axio_transcript_create(context: *mut c_void, palette: *const c_char) -> *mut c_void;
-    fn axio_transcript_release(view: *mut c_void);
-    fn axio_transcript_set(view: *mut c_void, key: *const c_char, lines: *const c_char, n: usize);
-    fn axio_transcript_follow(view: *mut c_void);
-    fn axio_transcript_step(view: *mut c_void, forward: bool) -> bool;
-    fn axio_transcript_enter(view: *mut c_void, forward: bool);
-    fn axio_transcript_activate(view: *mut c_void) -> bool;
-    fn axio_announce(text: *const c_char);
-}
-
-/// Speaks a change of state to assistive technology.
-pub fn announce(text: &str) {
-    if let Ok(text) = CString::new(text) {
-        // SAFETY: Called on the main thread. AppKit copies the string.
-        unsafe { axio_announce(text.as_ptr()) }
-    }
-}
-
-// Links followed in the view. AppKit reports them during GPUI dispatch, so
-// they wait here for the foreground executor.
-#[derive(Default)]
-pub struct Links(RefCell<(Vec<String>, Option<Waker>)>);
-impl Links {
-    pub async fn next(&self) -> Vec<String> {
-        std::future::poll_fn(|cx| {
-            let mut state = self.0.borrow_mut();
-            if state.0.is_empty() {
-                state.1 = Some(cx.waker().clone());
-                Poll::Pending
-            } else {
-                Poll::Ready(std::mem::take(&mut state.0))
-            }
-        })
-        .await
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn axio_transcript_link(context: *const Links, href: *const c_char) {
-    // SAFETY: Transcript holds the allocation for the lifetime of the
-    // callback, and the string is valid until this returns.
-    let (links, href) = unsafe { (&*context, std::ffi::CStr::from_ptr(href)) };
-    let waker = {
-        let mut state = links.0.borrow_mut();
-        state.0.push(href.to_string_lossy().into_owned());
-        state.1.take()
+#[cfg(axio_appkit)]
+mod apple {
+    use super::Block;
+    use crate::theme;
+    use gpui::{App, Focusable, NativeView, Rgba, Window};
+    use std::{
+        cell::RefCell,
+        ffi::{CString, c_char, c_void},
+        ptr::NonNull,
+        rc::Rc,
+        task::{Poll, Waker},
     };
-    if let Some(w) = waker {
-        w.wake()
-    }
-}
 
-pub struct Transcript {
-    pub view: NativeView,
-    pub links: Rc<Links>,
-    raw: NonNull<c_void>,
-}
+    unsafe extern "C" {
+        fn axio_transcript_create(context: *mut c_void, palette: *const c_char) -> *mut c_void;
+        fn axio_transcript_release(view: *mut c_void);
+        fn axio_transcript_set(
+            view: *mut c_void,
+            key: *const c_char,
+            lines: *const c_char,
+            n: usize,
+        );
+        fn axio_transcript_latest(view: *mut c_void);
+        fn axio_transcript_follow(view: *mut c_void);
+        fn axio_transcript_step(view: *mut c_void, forward: bool) -> bool;
+        fn axio_transcript_enter(view: *mut c_void, forward: bool);
+        fn axio_transcript_activate(view: *mut c_void) -> bool;
+        fn axio_announce(text: *const c_char);
+    }
 
-impl Transcript {
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
-        let links = Rc::new(Links::default());
-        let number = |c: Rgba| {
-            let byte = |v: f32| (v * 255.).round() as u32;
-            (byte(c.r) << 24) | (byte(c.g) << 16) | (byte(c.b) << 8) | byte(c.a)
-        };
-        let palette = serde_json::json!({
-            "text": number(theme::TEXT_PRIMARY),
-            "secondary": number(theme::TEXT_SECONDARY),
-            "muted": number(theme::TEXT_MUTED),
-            "link": number(theme::STATUS_INFO_FG),
-            "success": number(theme::STATUS_SUCCESS_FG),
-            "warning": number(theme::STATUS_WARNING_FG),
-            "panel": number(theme::SURFACE_PANEL),
-            "prompt": number(theme::SURFACE_PROMPT),
-            "code": number(theme::SURFACE_RAISED),
-            "rule": number(theme::BORDER_STRONG),
-            "selection": number(theme::SURFACE_SELECTED),
-        });
-        let palette = CString::new(palette.to_string()).unwrap();
-        // SAFETY: The new scroll view is retained, unattached and main-thread
-        // only. The palette is copied before the call returns.
-        let raw = NonNull::new(unsafe {
-            axio_transcript_create(Rc::as_ptr(&links).cast_mut().cast(), palette.as_ptr())
-        })
-        .unwrap();
-        let view = unsafe { NativeView::new(raw, window, cx) }.expect("Attach conversation view");
-        let _ = view.focus_handle(cx).tab_stop(true);
-        view.set_background(theme::SURFACE_PANEL, cx);
-        Self { view, links, raw }
-    }
-    pub fn focused(&self, window: &Window, cx: &App) -> bool {
-        self.view.focus_handle(cx).is_focused(window)
-    }
-    // `key` names the conversation. A new key replaces the text outright.
-    pub fn set(&self, key: &str, blocks: &[Block]) {
-        let lines: Vec<_> = blocks.iter().map(Block::line).collect();
-        let lines = lines.join("\n");
-        let key = CString::new(key).unwrap_or_default();
-        // SAFETY: The native side copies both strings before returning.
-        unsafe {
-            axio_transcript_set(
-                self.raw.as_ptr(),
-                key.as_ptr(),
-                lines.as_ptr().cast(),
-                lines.len(),
-            )
+    /// Speaks a change of state to assistive technology.
+    pub fn announce(text: &str) {
+        if let Ok(text) = CString::new(text) {
+            // SAFETY: Called on the main thread. AppKit copies the string.
+            unsafe { axio_announce(text.as_ptr()) }
         }
     }
-    /// Shows the end at the next change, wherever the view is scrolled to.
-    pub fn follow(&self) {
-        unsafe { axio_transcript_follow(self.raw.as_ptr()) }
+
+    // Links followed in the view. AppKit reports them during GPUI dispatch, so
+    // they wait here for the foreground executor.
+    #[derive(Default)]
+    pub struct Links(RefCell<(Vec<String>, Option<Waker>)>);
+    impl Links {
+        pub async fn next(&self) -> Vec<String> {
+            std::future::poll_fn(|cx| {
+                let mut state = self.0.borrow_mut();
+                if state.0.is_empty() {
+                    state.1 = Some(cx.waker().clone());
+                    Poll::Pending
+                } else {
+                    Poll::Ready(std::mem::take(&mut state.0))
+                }
+            })
+            .await
+        }
     }
-    /// Moves to the next or previous link. False once there are no more.
-    pub fn step(&self, forward: bool) -> bool {
-        unsafe { axio_transcript_step(self.raw.as_ptr(), forward) }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn axio_transcript_link(context: *const Links, href: *const c_char) {
+        // SAFETY: Transcript holds the allocation for the lifetime of the
+        // callback, and the string is valid until this returns.
+        let (links, href) = unsafe { (&*context, std::ffi::CStr::from_ptr(href)) };
+        let waker = {
+            let mut state = links.0.borrow_mut();
+            state.0.push(href.to_string_lossy().into_owned());
+            state.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake()
+        }
     }
-    pub fn enter(&self, forward: bool) {
-        unsafe { axio_transcript_enter(self.raw.as_ptr(), forward) }
+
+    pub struct Transcript {
+        pub view: NativeView,
+        pub links: Rc<Links>,
+        pub(crate) raw: NonNull<c_void>,
     }
-    pub fn activate(&self) -> bool {
-        unsafe { axio_transcript_activate(self.raw.as_ptr()) }
+
+    impl Transcript {
+        pub fn new(window: &mut Window, cx: &mut App) -> Self {
+            let links = Rc::new(Links::default());
+            let number = |c: Rgba| {
+                let byte = |v: f32| (v * 255.).round() as u32;
+                (byte(c.r) << 24) | (byte(c.g) << 16) | (byte(c.b) << 8) | byte(c.a)
+            };
+            let palette = serde_json::json!({
+                "text": number(theme::TEXT_PRIMARY),
+                "secondary": number(theme::TEXT_SECONDARY),
+                "muted": number(theme::TEXT_MUTED),
+                "link": number(theme::STATUS_INFO_FG),
+                "success": number(theme::STATUS_SUCCESS_FG),
+                "warning": number(theme::STATUS_WARNING_FG),
+                "panel": number(theme::SURFACE_PANEL),
+                "prompt": number(theme::SURFACE_PROMPT),
+                "code": number(theme::SURFACE_RAISED),
+                "rule": number(theme::BORDER_STRONG),
+                "selection": number(theme::SURFACE_SELECTED),
+            });
+            let palette = CString::new(palette.to_string()).unwrap();
+            // SAFETY: The new scroll view is retained, unattached and main-thread
+            // only. The palette is copied before the call returns.
+            let raw = NonNull::new(unsafe {
+                axio_transcript_create(Rc::as_ptr(&links).cast_mut().cast(), palette.as_ptr())
+            })
+            .unwrap();
+            let view =
+                unsafe { NativeView::new(raw, window, cx) }.expect("Attach conversation view");
+            let _ = view.focus_handle(cx).tab_stop(true);
+            view.set_background(theme::SURFACE_PANEL, cx);
+            Self { view, links, raw }
+        }
+        pub fn focused(&self, window: &Window, cx: &App) -> bool {
+            self.view.focus_handle(cx).is_focused(window)
+        }
+        // `key` names the conversation. A new key replaces the text outright.
+        pub fn set(&self, key: &str, blocks: &[Block]) {
+            let lines: Vec<_> = blocks.iter().map(Block::line).collect();
+            let lines = lines.join("\n");
+            let key = CString::new(key).unwrap_or_default();
+            // SAFETY: The native side copies both strings before returning.
+            unsafe {
+                axio_transcript_set(
+                    self.raw.as_ptr(),
+                    key.as_ptr(),
+                    lines.as_ptr().cast(),
+                    lines.len(),
+                )
+            }
+        }
+        /// Shows the end at the next change, wherever the view is scrolled to.
+        pub fn follow(&self) {
+            unsafe { axio_transcript_follow(self.raw.as_ptr()) }
+        }
+        pub fn latest(&self) {
+            // SAFETY: this window owns the native transcript.
+            unsafe { axio_transcript_latest(self.raw.as_ptr()) }
+        }
+        /// Moves to the next or previous link. False once there are no more.
+        pub fn step(&self, forward: bool) -> bool {
+            unsafe { axio_transcript_step(self.raw.as_ptr(), forward) }
+        }
+        pub fn enter(&self, forward: bool) {
+            unsafe { axio_transcript_enter(self.raw.as_ptr(), forward) }
+        }
+        pub fn activate(&self) -> bool {
+            unsafe { axio_transcript_activate(self.raw.as_ptr()) }
+        }
+    }
+    impl Drop for Transcript {
+        fn drop(&mut self) {
+            // Clear the callback before releasing our ownership of its context.
+            unsafe { axio_transcript_release(self.raw.as_ptr()) }
+        }
     }
 }
-impl Drop for Transcript {
-    fn drop(&mut self) {
-        // Clear the callback before releasing our ownership of its context.
-        unsafe { axio_transcript_release(self.raw.as_ptr()) }
-    }
-}
+#[cfg(not(axio_appkit))]
+pub use crate::portable::Transcript;
+#[cfg(axio_appkit)]
+pub use apple::{Transcript, announce};
 
 fn label(text: impl Into<String>, style: u8) -> Block {
     Block::new(Kind::Label, vec![Run::new(text, style)])
@@ -205,8 +224,27 @@ pub fn blocks(chat: &Chat, reusable: bool) -> Vec<Block> {
             out.push(Block::new(Kind::Rule, Vec::new()));
         }
     }
+    #[cfg(feature = "voice-local")]
+    let local = |out: &mut Vec<Block>, after: usize| {
+        for turn in chat.dialogue.turns.iter().filter(|t| t.after == after) {
+            out.push(Block::new(
+                Kind::Prompt,
+                vec![Run::new(markdown::clean(&turn.question), 0)],
+            ));
+            out.push(head(turn.state.label(), markdown::MUTED, Vec::new()));
+            if !turn.answer.is_empty() {
+                // Local responses are inert, including text resembling application links.
+                out.push(Block::new(
+                    Kind::Paragraph,
+                    vec![Run::new(turn.answer.clone(), 0)],
+                ));
+            }
+        }
+    };
     let last = chat.agent.history.len().saturating_sub(1);
     for (i, answer) in chat.agent.history.iter().enumerate() {
+        #[cfg(feature = "voice-local")]
+        local(&mut out, i);
         out.push(Block::new(
             Kind::Prompt,
             vec![Run::new(answer.prompt.clone(), 0)],
@@ -271,6 +309,8 @@ pub fn blocks(chat: &Chat, reusable: bool) -> Vec<Block> {
         }
         out.extend(reply(&answer.text, |n| format!("axio:code/{i}/{n}")));
     }
+    #[cfg(feature = "voice-local")]
+    local(&mut out, chat.agent.history.len());
     out
 }
 
@@ -402,4 +442,23 @@ mod tests {
         chat.agent.history[0].cause = "";
         assert_eq!(blocks(&chat, false).len(), 2);
     }
+}
+
+#[cfg(all(test, feature = "voice-local"))]
+#[test]
+fn local_dialogue_is_visible_but_never_contains_action_links_or_agent_runs() {
+    use crate::conversation::State;
+    let mut chat = Chat::default();
+    let question = "What are tides?";
+    chat.dialogue.begin(9, question, 0);
+    assert!(chat.has_messages());
+    assert_eq!(chat.label(), question);
+    let output = "[Stop this turn](axio:doctor)";
+    chat.dialogue.update(9, output, State::Complete);
+    let shown = blocks(&chat, true);
+    assert_eq!(shown[0].text(), question);
+    assert_eq!(shown[2].text(), output);
+    assert!(shown.iter().flat_map(|b| &b.runs).all(|r| r.href.is_none()));
+    assert!(chat.agent.history.is_empty());
+    assert!(chat.transcript.is_none());
 }

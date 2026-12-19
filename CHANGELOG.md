@@ -15,6 +15,21 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- Build [Axio Desktop](desktop/README.md) on Linux and Windows as well as
+  macOS. Open a file at a line and column, search across unsaved edits,
+  switch tabs and review disk changes. Find text in replies, reviews and
+  terminal scrollback. Recall prompts and follow running turns in Activity.
+  ([#213](https://github.com/umbral-au/axio/pull/213))
+- Opt in to [project recovery](desktop/README.md#opt-in-to-project-recovery)
+  to reopen unsent prompts and unsaved edits after a restart. Restoring
+  a copy leaves the file on disk untouched.
+  ([#213](https://github.com/umbral-au/axio/pull/213))
+- Try [local voice](desktop/README.md#try-the-voice-demo-offline) in a
+  separate desktop build. Dictate an editable draft, ask about running
+  turns or start a hands-free conversation with spoken replies. With
+  echo cancellation available, speak to interrupt a reply. Microphone
+  input is off by default.
+  ([#213](https://github.com/umbral-au/axio/pull/213))
 - See what each tool step in Axio Desktop acted on and why a turn failed. A project file a step names is a link that opens beside the chat, **Show details** reveals the engine's error output with credentials and home folder paths removed, and **Check setup in the terminal** types `axio doctor` for you to run. Errors stay until dismissed, Changes is marked out of date only after a save, a submitted terminal command or a finished turn, and turns start and stop normally even when the app was started with interrupts ignored. ([#212](https://github.com/umbral-au/axio/pull/212))
 - Read formatted replies in Axio Desktop. Headings, lists, quotes, tables and code render as Markdown, any part of the conversation can be selected and copied, and a reply that is still arriving keeps your place. Links to project files open beside the chat, web links ask first, and Tab and Return walk and follow links from the keyboard. Screen readers also hear which chat and file are selected, which projects and changes are expanded and which panes are open. ([#211](https://github.com/umbral-au/axio/pull/211))
 - Use Axio Desktop without a pointer. Tab and Shift-Tab reach every control with a visible focus ring, Control-Tab moves between the sidebar, chat, side pane and terminal, and text and focus colours meet contrast minimums. ⌘N now starts a chat, ⌘L focuses the prompt, ⇧⌘E focuses the open file and ⌘W closes the open pane before the window. ([#210](https://github.com/umbral-au/axio/pull/210))

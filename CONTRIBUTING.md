@@ -113,12 +113,16 @@ work remains, including ignored files, before running
 
 ### Local checks
 
-The [macOS desktop app](desktop/README.md) has its own Rust workspace.
-For changes to the app, run `./desktop/check.sh` on macOS as well as the
-root checks. Run `./desktop/fetch.sh` first to prepare both workspaces
-and the dependency metadata needed by GPUI's Apple shader build.
-The macOS PR job checks the app when the desktop tree or CI workflow
-changes. CLI builds on all platforms remain independent of GPUI.
+The [desktop app](desktop/README.md) has its own Rust workspace. For app
+changes, run `./desktop/fetch.sh` and then `./desktop/check.sh` in Bash
+in addition to the root checks. Use `./desktop/check.sh --voice-local`
+for local speech changes. For Rust editor changes, also run
+`./desktop/check.sh --window` in a graphical session. The
+[desktop checks](desktop/README.md#check-the-build) describe how to run
+that test on a virtual X server. The [Linux audio checks](desktop/README.md#windows-and-linux-local-voice-trial)
+use generated speech and a dummy output driver. The desktop CI job runs on
+Linux, Windows and macOS when the desktop tree or CI workflow changes.
+CLI builds on all platforms remain independent of GPUI.
 
 `just check` runs the formatting, lint and test commands from CI in
 order, with the pinned toolchain, and stops at the first failure:

@@ -38,7 +38,7 @@ impl Axio {
             .when(width.is_none(), |r| {
                 r.child(button(
                     "back-chat",
-                    "Chat",
+                    "Back to chat",
                     Icon::Chat,
                     Command::HideDock,
                     cx,
@@ -80,6 +80,15 @@ impl Axio {
             }
         }
         title = title.child(div().flex_1());
+        if dock == Dock::Editor && p.tabs.len() == 1 {
+            title = title.child(button(
+                "close-file",
+                "Close file",
+                Icon::Close,
+                Command::CloseFile,
+                cx,
+            ));
+        }
         if dock == Dock::Files {
             title = title.child(
                 button("refresh", "", Icon::Reload, Command::Refresh, cx)
@@ -106,7 +115,7 @@ impl Axio {
             .when(width.is_none(), |s| s.flex_1())
             .child(
                 title.child(
-                    button("close-dock", "", Icon::Close, Command::HideDock, cx)
+                    button("close-dock", "", Icon::Sidebar, Command::HideDock, cx)
                         .aria_label("Hide workspace dock"),
                 ),
             )

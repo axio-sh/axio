@@ -1,21 +1,43 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(all(unix, test))]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 const LIMIT: u64 = 1024 * 1024;
 const CONFLICT: &str =
     "The file changed outside Axio. Your draft is safe. Save a copy to keep both versions.";
 
+// Parse the location separately from resolving the path. Only files already
+// admitted by the project browser or link resolver can be opened.
+pub fn position_suffix(s: &str) -> Option<(&str, usize, usize)> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit());
+    let number = |part: &str| part.parse::<usize>().ok().filter(|n| *n > 0);
+    let (head, last) = s.rsplit_once(':')?;
+    if !digits(last) {
+        return None;
+    }
+    if let Some((path, line)) = head.rsplit_once(':')
+        && digits(line)
+    {
+        return Some((path, number(line)?, number(last)?));
+    }
+    Some((head, number(last)?, 1))
+}
+
 #[derive(Default)]
 pub struct Project {
+    pub drafts: Option<crate::drafts::Recovery>,
+    pub recoverable: bool,
     pub work: crate::work::Work,
     pub root: PathBuf,
     pub folder: PathBuf,
     pub entries: Vec<(String, bool)>,
     pub active: Option<String>,
     pub buffers: BTreeMap<String, Buffer>,
+    pub tabs: Vec<String>,
+    pub closed: Vec<String>,
     pub selected: usize,
     pub collapsed: bool,
     pub dock: Option<Dock>,
@@ -37,21 +59,111 @@ pub enum Dock {
 
 #[derive(Default)]
 pub struct Chat {
+    #[cfg(feature = "voice-local")]
+    pub dialogue: crate::conversation::Dialogue,
     pub agent: crate::agent::Agent,
     pub cursor: usize,
     pub note: String,
     pub title: String,
+    pub unread: bool,
     pub pinned: bool,
     pub archived: bool,
     pub transcript: Option<Vec<crate::saved::Part>>,
 }
 
 impl Chat {
+    // Follow the transcript order, including spoken and restored questions.
+    // Drafts and answers never enter recall.
+    pub fn prompts(&self) -> Vec<&str> {
+        let mut questions = Vec::new();
+        if let Some(parts) = &self.transcript {
+            for part in parts.iter().skip(parts.len().saturating_sub(200)) {
+                if let crate::saved::Part::Question(text) = part {
+                    questions.push(text.as_str());
+                }
+            }
+        }
+        for i in 0..=self.agent.history.len() {
+            #[cfg(feature = "voice-local")]
+            questions.extend(
+                self.dialogue
+                    .turns
+                    .iter()
+                    .filter(|t| t.after == i)
+                    .map(|t| t.question.as_str()),
+            );
+            if let Some(answer) = self.agent.history.get(i) {
+                questions.push(answer.prompt.as_str());
+            }
+        }
+        questions.retain(|s| !s.trim().is_empty());
+        questions.dedup();
+        questions
+    }
+
+    // Match the question only. A reply may quote private file contents.
+    pub fn prompt_preview(&self, query: &str) -> Option<String> {
+        if query.is_empty() {
+            return None;
+        }
+        self.prompts().into_iter().find_map(|prompt| {
+            let lower = prompt.to_lowercase();
+            let pos = lower.find(query)?;
+            // Case folding can expand a Unicode scalar. Count the original
+            // characters instead of slicing the original at a folded offset.
+            let mut length = 0;
+            let before = prompt
+                .chars()
+                .take_while(|c| {
+                    length += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                    length <= pos
+                })
+                .count();
+            let mut start = before.saturating_sub(8);
+            if start > 0 {
+                // Keep the end of a long identifier if there is no word break.
+                if let Some(space) = prompt
+                    .chars()
+                    .skip(start)
+                    .take(before - start)
+                    .position(char::is_whitespace)
+                {
+                    start += space + 1;
+                }
+            }
+            let snippet: String = prompt
+                .chars()
+                .skip(start)
+                .take(60)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            Some(if start > 0 {
+                format!("…{snippet}")
+            } else {
+                snippet
+            })
+        })
+    }
+
+    pub fn has_messages(&self) -> bool {
+        #[cfg(feature = "voice-local")]
+        if !self.dialogue.turns.is_empty() {
+            return true;
+        }
+        !self.agent.history.is_empty() || self.transcript.is_some()
+    }
     pub fn label(&self) -> String {
         if !self.title.is_empty() {
             return self.title.clone();
         }
         let prompt = self.agent.history.first().map_or(&self.note, |a| &a.prompt);
+        #[cfg(feature = "voice-local")]
+        let prompt = self
+            .dialogue
+            .turns
+            .first()
+            .filter(|t| t.after == 0)
+            .map_or(prompt, |t| &t.question);
         let first = prompt
             .lines()
             .map(str::trim)
@@ -61,41 +173,91 @@ impl Chat {
     }
 }
 
+#[derive(PartialEq)]
+pub enum Conflict {
+    Changed(String),
+    Unavailable,
+}
+
 pub struct Buffer {
+    pub recovered_base: Option<String>,
+    pub conflict: Option<Conflict>,
     pub original: String,
     pub text: String,
 }
 impl Buffer {
+    pub fn baseline(&self) -> &str {
+        match &self.conflict {
+            Some(Conflict::Changed(text)) => text,
+            _ => &self.original,
+        }
+    }
     pub fn dirty(&self) -> bool {
-        self.text != self.original
+        self.recovered_base.is_some() || self.text != self.original
     }
 }
 
 fn problem(reason: &str) -> io::Error {
     io::Error::other(reason)
 }
-fn visible(p: &Path) -> bool {
+pub(super) fn visible(p: &Path) -> bool {
     !p.as_os_str().is_empty()
-        && p.components().all(|c| {
-            matches!(c,Component::Normal(part)
-        if part.to_str().is_some_and(|n| !n.starts_with('.') && !n.chars().any(char::is_control)))
+        && p.components().all(|part| {
+            let Component::Normal(name) = part else {
+                return false;
+            };
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            #[cfg(windows)]
+            if !crate::disk::windows_name(name) {
+                return false;
+            }
+            !name.starts_with('.') && !name.chars().any(char::is_control)
         })
 }
-fn regular(root: &Path, name: &str) -> io::Result<PathBuf> {
+pub(super) fn regular(root: &Path, name: &str) -> io::Result<PathBuf> {
     let file = root.join(name);
     if !visible(Path::new(name))
         || file.canonicalize()? != file
         || !file.symlink_metadata()?.is_file()
+        || !crate::disk::plain(&file.symlink_metadata()?)
     {
         return Err(problem("Choose a regular file inside the project."));
     }
     Ok(file)
 }
-fn read_text(path: &Path) -> io::Result<String> {
+pub(super) fn read_text(path: &Path) -> io::Result<String> {
+    let file = crate::disk::read(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(problem("Choose a regular text file."));
+    }
+    read_bounded(file)
+}
+
+pub fn read_copy(path: &Path) -> io::Result<String> {
+    let supported = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"));
+    if !supported
+        || !path
+            .file_name()
+            .is_some_and(|name| visible(Path::new(name)))
+        || !path.symlink_metadata()?.is_file()
+    {
+        return Err(problem("Choose a regular .txt or .md draft copy."));
+    }
+    let text = read_text(path)?;
+    if text.is_empty() {
+        return Err(problem("That draft copy is empty."));
+    }
+    Ok(text)
+}
+
+fn read_bounded(file: fs::File) -> io::Result<String> {
     let mut data = Vec::new();
-    fs::File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut data)?;
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
     if data.len() as u64 > LIMIT {
         return Err(problem("The editor opens files up to 1 MiB."));
     }
@@ -117,6 +279,7 @@ impl Project {
         self.collapsed = false;
         self.selected = index;
         self.chat_mut().archived = false;
+        self.chat_mut().unread = false;
         self.work.expanded = false;
     }
     pub fn restore(&mut self, row: crate::saved::Saved, text: String) -> usize {
@@ -165,7 +328,9 @@ impl Project {
             .rev()
             .filter(|(_, chat)| {
                 chat.archived == archived
-                    && (project_match || chat.label().to_lowercase().contains(&query))
+                    && (project_match
+                        || chat.label().to_lowercase().contains(&query)
+                        || chat.prompt_preview(&query).is_some())
             })
             .map(|(i, _)| i)
             .collect();
@@ -177,6 +342,7 @@ impl Project {
             return false;
         }
         self.active = Some(path.into());
+        self.check_disk();
         self.dock = Some(Dock::Editor);
         self.review = true;
         self.work.expanded = false;
@@ -198,6 +364,8 @@ impl Project {
             ..Self::default()
         };
         project.browse(Path::new(""))?;
+        #[cfg(all(feature = "voice-local", not(axio_apple_voice)))]
+        crate::local::exclude_project(&project.root);
         Ok(project)
     }
     pub fn browse(&mut self, folder: &Path) -> io::Result<()> {
@@ -217,7 +385,7 @@ impl Project {
             }
             let ty = entry.file_type()?;
             if ty.is_file() || ty.is_dir() {
-                entries.push((path.to_string_lossy().into_owned(), ty.is_dir()))
+                entries.push((relative_name(&path), ty.is_dir()))
             }
             if entries.len() > 500 {
                 break;
@@ -234,10 +402,56 @@ impl Project {
         if self.root.as_os_str().is_empty() {
             return Err(problem("Open a project first."));
         }
-        if !self.buffers.get(name).is_some_and(Buffer::dirty) {
-            self.load(name)?;
+        if self.buffers.get(name).is_some_and(Buffer::dirty) {
+            self.active = Some(name.into());
+            self.check_disk();
+            return Ok(());
+        }
+        if let Err(error) = self.load(name) {
+            // A previously opened file can disappear. Its last good buffer
+            // must stay reachable for copying or closing, even when clean.
+            let Some(buffer) = self.buffers.get_mut(name) else {
+                return Err(error);
+            };
+            buffer.conflict = Some(Conflict::Unavailable);
+        }
+        if !self.tabs.iter().any(|tab| tab == name) {
+            self.tabs.push(name.into());
+            self.closed.retain(|tab| tab != name);
         }
         self.active = Some(name.into());
+        Ok(())
+    }
+    pub fn adjacent(&self, forward: bool) -> Option<&str> {
+        let active = self.active.as_ref()?;
+        let i = self.tabs.iter().position(|tab| tab == active)?;
+        let len = self.tabs.len();
+        Some(&self.tabs[(i + if forward { 1 } else { len - 1 }) % len])
+    }
+    pub fn close_file(&mut self) -> io::Result<()> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or_else(|| problem("No open file."))?;
+        if self.current().is_some_and(Buffer::dirty) {
+            return Err(problem(
+                "Save or reload this file before closing it. Hide the pane to keep your edits.",
+            ));
+        }
+        let i = self.tabs.iter().position(|tab| tab == active).unwrap();
+        self.buffers.remove(active);
+        self.closed.push(self.tabs.remove(i));
+        if self.closed.len() > 32 {
+            self.closed.remove(0);
+        }
+        self.active = self.tabs.get(i).or_else(|| self.tabs.last()).cloned();
+        self.check_disk();
+        self.review = false;
+        self.dock = Some(if self.active.is_some() {
+            Dock::Editor
+        } else {
+            Dock::Files
+        });
         Ok(())
     }
     fn load(&mut self, name: &str) -> io::Result<()> {
@@ -245,6 +459,8 @@ impl Project {
         self.buffers.insert(
             name.into(),
             Buffer {
+                recovered_base: None,
+                conflict: None,
                 original: text.clone(),
                 text,
             },
@@ -271,7 +487,41 @@ impl Project {
         self.work.chats.iter().any(|c| !c.note.is_empty())
             || self.buffers.values().any(Buffer::dirty)
     }
+    // Never swap out a live editor on activation. A changed version is
+    // available for review until the owner reloads it explicitly.
+    pub fn check_disk(&mut self) -> bool {
+        let Some(name) = self.active.as_ref() else {
+            return false;
+        };
+        let Some(buffer) = self.buffers.get_mut(name) else {
+            return false;
+        };
+        let next = match regular(&self.root, name).and_then(|path| read_text(&path)) {
+            Ok(text)
+                if buffer
+                    .recovered_base
+                    .as_ref()
+                    .is_some_and(|base| *base == crate::drafts::fingerprint(text.as_bytes())) =>
+            {
+                buffer.original = text;
+                buffer.recovered_base = None;
+                None
+            }
+            Ok(text) if buffer.recovered_base.is_none() && text == buffer.original => None,
+            Ok(text) => Some(Conflict::Changed(text)),
+            Err(_) => Some(Conflict::Unavailable),
+        };
+        if next == buffer.conflict {
+            return false;
+        }
+        buffer.conflict = next;
+        true
+    }
     pub fn save(&mut self) -> io::Result<()> {
+        self.check_disk();
+        if self.current().is_some_and(|b| b.conflict.is_some()) {
+            return Err(problem(CONFLICT));
+        }
         let name = self
             .active
             .as_ref()
@@ -285,16 +535,16 @@ impl Project {
             return Err(problem("Only UTF-8 text up to 1 MiB can be saved."));
         }
         let meta = path.symlink_metadata()?;
-        if meta.nlink() != 1 || meta.permissions().readonly() {
+        if !crate::disk::single(&path, &meta) || meta.permissions().readonly() {
             return Err(problem("Read-only or linked file. Use Save copy instead."));
         }
         // Stage next to the destination so a failed write cannot truncate it.
-        let temp = path.with_file_name(format!(".axio-{}-{}.tmp", std::process::id(), meta.ino()));
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let temp = path.with_file_name(format!(
+            ".axio-{}-{}.tmp",
+            std::process::id(),
+            crate::drafts::fingerprint(name.as_bytes())
+        ));
+        let mut out = crate::disk::create(&temp)?;
         let result = (|| {
             out.write_all(buf.text.as_bytes())?;
             out.set_permissions(meta.permissions())?;
@@ -316,11 +566,7 @@ pub fn save_copy(path: &Path, text: &str) -> io::Result<()> {
     if text.contains('\0') || text.len() as u64 > LIMIT {
         return Err(problem("Only UTF-8 text up to 1 MiB can be saved."));
     }
-    let mut out = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut out = crate::disk::create(path)?;
     if let Err(e) = out.write_all(text.as_bytes()).and_then(|_| out.sync_all()) {
         let _ = fs::remove_file(path);
         return Err(e);
@@ -362,6 +608,127 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn file_tabs_keep_open_order_wrap_and_cannot_discard_edits() {
+        let root = fixture();
+        let mut p = Project::open(&root).unwrap();
+        assert!(p.adjacent(true).is_none());
+        p.select("src/clock.rs").unwrap();
+        p.edit("new 🐚".into());
+        p.select("README.md").unwrap();
+        assert!(p.select("missing").is_err());
+        p.select("src/clock.rs").unwrap();
+        assert_eq!(p.tabs, ["src/clock.rs", "README.md"]);
+        assert_eq!(p.adjacent(false), Some("README.md"));
+        assert!(p.close_file().is_err());
+        assert_eq!(p.current().unwrap().text, "new 🐚");
+        p.select("README.md").unwrap();
+        assert_eq!(p.adjacent(true), Some("src/clock.rs"));
+        p.close_file().unwrap();
+        assert_eq!(p.active.as_deref(), Some("src/clock.rs"));
+        assert_eq!(p.current().unwrap().text, "new 🐚");
+        assert_eq!(p.closed.last().unwrap(), "README.md");
+        p.select("README.md").unwrap();
+        assert!(p.closed.is_empty());
+        p.close_file().unwrap();
+        p.reload().unwrap();
+        p.close_file().unwrap();
+        assert!(p.tabs.is_empty() && p.active.is_none() && !p.editing());
+        assert_eq!(
+            fs::read_to_string(root.join("src/clock.rs")).unwrap(),
+            "before"
+        );
+    }
+
+    #[test]
+    fn draft_recovery_only_opens_explicit_regular_text_copies() {
+        let root = fixture();
+        let path = root.join("saved.md");
+        save_copy(&path, "Working draft 🌿\n").unwrap();
+        assert_eq!(read_copy(&path).unwrap(), "Working draft 🌿\n");
+        for name in [
+            ".hidden.md",
+            "keys.pem",
+            "empty.txt",
+            "binary.txt",
+            "invalid.txt",
+            "too-big.md",
+            #[cfg(unix)]
+            "alias.md",
+            "src",
+        ] {
+            let file = root.join(name);
+            match name {
+                "src" => {}
+                #[cfg(unix)]
+                "alias.md" => std::os::unix::fs::symlink(&path, &file).unwrap(),
+                "binary.txt" => fs::write(&file, [1, 0, 2]).unwrap(),
+                "invalid.txt" => fs::write(&file, [255]).unwrap(),
+                "empty.txt" => fs::write(&file, []).unwrap(),
+                "too-big.md" => fs::File::create(&file).unwrap().set_len(LIMIT + 1).unwrap(),
+                _ => fs::write(&file, "test").unwrap(),
+            }
+            assert!(read_copy(&file).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn external_edits_are_visible_before_save_and_never_replace_a_draft() {
+        let root = fixture();
+        let path = root.join("README.md");
+        let mut p = Project::open(&root).unwrap();
+        p.select("README.md").unwrap();
+        fs::write(&path, "new disk").unwrap();
+        p.check_disk();
+        assert!(p.current().unwrap().conflict.is_some());
+        assert!(
+            p.save().is_err(),
+            "a stale clean tab cannot report a successful save"
+        );
+        p.edit("mine".into());
+        p.select("src/clock.rs").unwrap();
+        fs::write(&path, "later disk").unwrap();
+        p.select("README.md").unwrap();
+        assert_eq!(p.current().unwrap().baseline(), "later disk");
+        assert_eq!(p.current().unwrap().text, "mine");
+        assert!(p.save().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "later disk");
+        fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("src/clock.rs"), &path).unwrap();
+        p.check_disk();
+        assert!(matches!(
+            p.current().unwrap().conflict,
+            Some(Conflict::Unavailable)
+        ));
+        assert_eq!(p.current().unwrap().baseline(), "read me");
+        #[cfg(unix)]
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "read me").unwrap();
+        p.check_disk();
+        assert!(p.current().unwrap().conflict.is_none());
+        p.save().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn disappeared_clean_tab_stays_reachable_for_copy_or_close() {
+        let root = fixture();
+        let mut p = Project::open(&root).unwrap();
+        p.select("README.md").unwrap();
+        p.select("src/clock.rs").unwrap();
+        fs::remove_file(root.join("README.md")).unwrap();
+        p.select("README.md").unwrap();
+        assert!(matches!(
+            p.current().unwrap().conflict,
+            Some(Conflict::Unavailable)
+        ));
+        assert_eq!(p.current().unwrap().text, "read me");
+        p.close_file().unwrap();
+        assert_eq!(p.active.as_deref(), Some("src/clock.rs"));
+        assert!(p.select("README.md").is_err());
+    }
+
+    #[test]
     fn opens_files_and_preserves_edits_across_switches() {
         let root = fixture();
         let mut project = Project::open(&root).unwrap();
@@ -401,6 +768,7 @@ mod tests {
     #[test]
     fn restricts_selection_to_listed_text_files() {
         let root = fixture();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("README.md"), root.join("alias")).unwrap();
         fs::write(root.join("binary"), [0, 255]).unwrap();
         fs::write(root.join(".env"), "fixture").unwrap();
@@ -461,6 +829,7 @@ fn saving_drafts_never_clobbers_existing_files_or_writes_binary_text() {
     save_copy(&path, "first 🌙").unwrap();
     assert!(save_copy(&path, "second").is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "first 🌙");
+    #[cfg(unix)]
     assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
 }
 
@@ -598,4 +967,90 @@ fn review_from_changes_is_scoped_to_a_dirty_buffer_and_preserves_disk() {
         "read me"
     );
     assert!(!p.review_draft("../outside"));
+}
+
+#[test]
+fn recall_and_search_only_use_questions_in_this_chat() {
+    use crate::saved::Part::{Question, Reply};
+    let mut p = Project::default();
+    p.chat_mut().title = "Original".into();
+    p.chat_mut().transcript = Some(vec![
+        Question("Earlier ☃".into()),
+        Reply("secret answer".into()),
+        Question("Earlier ☃".into()),
+        Question("  ".into()),
+    ]);
+    let mut answer = crate::agent::Answer::default();
+    answer.prompt = "Later Δ".into();
+    p.chat_mut().agent.history.push(answer);
+    #[cfg(feature = "voice-local")]
+    p.chat_mut().dialogue.begin(2, "Local", 0);
+    assert_eq!(
+        p.chat().prompts(),
+        if cfg!(feature = "voice-local") {
+            vec!["Earlier ☃", "Local", "Later Δ"]
+        } else {
+            vec!["Earlier ☃", "Later Δ"]
+        }
+    );
+    p.new_chat();
+    assert!(p.chat().prompts().is_empty());
+    assert_eq!(p.matching("earlier ☃", false), vec![0]);
+    assert_eq!(p.matching("later δ", false), vec![0]);
+    assert!(p.matching("secret answer", false).is_empty());
+}
+
+#[test]
+fn chat_search_shows_the_matching_prompt_in_context_without_answers() {
+    let chat = Chat {
+        transcript: Some(vec![
+            crate::saved::Part::Question("An early note".into()),
+            crate::saved::Part::Reply("Only in a reply".into()),
+            crate::saved::Part::Question(
+                "A long introduction 🌊 into the details\nFind TOPAZ island".into(),
+            ),
+        ]),
+        ..Default::default()
+    };
+    assert!(chat.prompt_preview("").is_none());
+    assert!(chat.prompt_preview("only in a reply").is_none());
+    let snippet = chat.prompt_preview("topaz").unwrap();
+    assert!(snippet.contains("TOPAZ island"));
+    assert!(!snippet.contains('\n'));
+    assert!(snippet.starts_with('…'));
+    assert_eq!(snippet, "…Find TOPAZ island");
+}
+#[test]
+fn editor_refuses_an_outside_hard_link_on_open_and_reload() {
+    let root = fixture();
+    let outside = fixture();
+    let mut project = Project::open(&root).unwrap();
+    project.select("README.md").unwrap();
+    fs::remove_file(root.join("README.md")).unwrap();
+    fs::hard_link(outside.join("src/clock.rs"), root.join("README.md")).unwrap();
+    assert!(project.reload().is_err());
+    assert_eq!(project.current().unwrap().text, "read me");
+    let mut fresh = Project::open(&root).unwrap();
+    assert!(fresh.select("README.md").is_err());
+    assert!(fresh.buffers.is_empty());
+}
+#[test]
+fn project_io_rejects_ambiguous_windows_names_and_multiple_links() {
+    for name in ["key:secret", "aux.txt", "COM1", "CoM3.sh", "abc.", "foo "] {
+        assert!(!crate::disk::windows_name(name));
+        #[cfg(windows)]
+        assert!(!visible(&Path::new("src").join(name)));
+    }
+    assert!(crate::disk::windows_name("花.txt"));
+    let dir = fixture();
+    let file = dir.join("README.md");
+    assert!(crate::disk::single(&file, &file.metadata().unwrap()));
+    fs::hard_link(&file, dir.join("other")).unwrap();
+    assert!(!crate::disk::single(&file, &file.metadata().unwrap()));
+}
+pub(super) fn relative_name(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
