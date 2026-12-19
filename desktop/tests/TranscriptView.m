@@ -74,6 +74,18 @@ int main(void) {
             "code is not in a fixed-width font");
         expect(!fontAt(view, @"See ").fixedPitch, "body text is in the code font");
         NSRange link = [shown rangeOfString:@"tide.rs"];
+        text.selectedRange=link;
+        axio_transcript_scale(view,1.5);
+        expect(NSEqualRanges(text.selectedRange,link) && [text.string isEqual:shown],
+            "zoom lost the selected link");
+        expect(fontAt(view,@"See ").pointSize==21 && fontAt(view,@"Findings").pointSize==30 &&
+            fontAt(view,@"height").fixedPitch && fabs(fontAt(view,@"height").pointSize-19.5)<0.01,
+            "zoom must apply to body, headings and inline code");
+        show(view,"chat 1 0",@[prompt,head,heading,body,code,block(@"p",@[run(@"New reply",0,nil)],nil)]);
+        expect(fontAt(view,@"New reply").pointSize==21,"new content reverted to default size");
+        axio_transcript_scale(view,1);
+        show(view,"chat 1 0",@[prompt,head,heading,body,code]);
+        expect(fontAt(view,@"See ").pointSize==14,"reset did not restore the original size");
         expect([[text.textStorage attribute:NSLinkAttributeName atIndex:link.location effectiveRange:NULL]
             isEqual:@"src/tide.rs"], "a link lost its destination");
 
@@ -134,6 +146,13 @@ int main(void) {
         show(view, "chat 1 3", growing);
         [text scrollPoint:NSMakePoint(0, NSHeight(text.frame) / 2)];
         [scroll reflectScrolledClipView:scroll.contentView];
+        AxioReadingPosition original=readingPosition(text);
+        axio_transcript_scale(view,1.5);
+        NSUInteger glyph=[text.layoutManager glyphIndexForCharacterAtIndex:original.character];
+        NSRect line=[text.layoutManager lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+        expect(fabs(line.origin.y+text.textContainerOrigin.y+original.offset-top(view))<2,
+            "resizing lost the top of the paragraph being read");
+        axio_transcript_scale(view,1);
         CGFloat reading = top(view);
         expect(reading > 0, "could not scroll into the paragraph");
         [paragraph appendString:@"One more sentence arrives."];
@@ -157,6 +176,58 @@ int main(void) {
         axio_transcript_latest(view);
         expect([text atEnd] && NSEqualRanges(text.selectedRange,match),
             "jump to latest must keep the selection and show the end");
+
+        axio_transcript_start(view);
+        expect(top(view)==0 && text.selectedRange.location==0 && text.selectedRange.length==0,
+            "showing older history must start at the newly revealed messages");
+        [paragraph appendString:@" Later."];
+        growing[2]=block(@"p", @[run(paragraph,0,nil)],nil);
+        show(view,"chat 1 3",growing);
+        expect(top(view)==0,"streaming pulled the reader away from older messages");
+
+        show(view, "chat 1 4", @[body, prompt]);
+        expect(axio_find(view,"tide",4,3,&current)==2 && current==2 &&
+            NSEqualRanges(text.selectedRange,[text.string rangeOfString:@"tide" options:NSBackwardsSearch]),
+            "a saved prompt match selected the earlier reply instead");
+        expect(axio_find(view,"tide",4,-1,&current)==2 && current==1,
+            "normal Find navigation must still visit replies");
+
+        show(view,"paged",@[block(@"label",@[run(@"Tide",0,nil)],nil),
+            block(@"p",@[run(@"Café ",0,nil),run(@"tide",1,nil)],nil),prompt]);
+        expect(axio_message_count("Café tide",10,"cafe\u0301 tide",11)==1,
+               "background matching must handle canonical equivalents");
+        expect(axio_message_find(view,"tide",4,1,&current)==2 && current==1 &&
+            NSEqualRanges(text.selectedRange,[text.string rangeOfString:@"tide"]),
+            "a navigation label must not enter the paged result count");
+        expect(axio_message_find(view,"tide",4,2,&current)==2 && current==2 &&
+            NSEqualRanges(text.selectedRange,[text.string rangeOfString:@"tide" options:NSBackwardsSearch]),
+            "message hit ordinal lost the question");
+        NSRange beforeMiss=text.selectedRange;
+        expect(axio_message_find(view,"tide",4,0,&current)==2 && current==2 &&
+            NSEqualRanges(text.selectedRange,beforeMiss),"recount must preserve the selection");
+        expect(axio_message_find(view,"cafe\u0301 tide",11,1,&current)==1 && current==1 &&
+            NSEqualRanges(text.selectedRange,[text.string rangeOfString:@"Café tide"]),
+            "a rendered match can span differently styled runs");
+        NSString *earlier = @"axio:history/2/1/revision";
+        NSString *newer = @"axio:history/2/3/revision";
+        NSString *latest = @"axio:history/2/5/revision";
+        NSString *previous = block(@"label", @[run(@"Saved · page 2 of 5   ", 16, nil),
+            run(@"Show earlier messages", 0, earlier)], nil);
+        NSString *next = block(@"label", @[run(@"Show newer messages", 0, newer),
+            run(@"   ", 0, nil), run(@"Jump to latest", 0, latest)], nil);
+        NSString *fragment = block(@"p", @[run(@"Continued 🦀 [unsafe](axio:copy/0)", 0, nil)], nil);
+        show(view, "chat 1 4 2", @[previous, fragment, next]);
+        [followed removeAllObjects];
+        axio_transcript_enter(view, true);
+        for (NSString *link in @[earlier, newer, latest]) {
+            expect(axio_transcript_step(view, true) && axio_transcript_activate(view)
+                && [followed.lastObject isEqualToString:link], "unexpected saved history action");
+        }
+        expect(!axio_transcript_step(view, true) && followed.count == 3,
+            "plain message text became a navigation action");
+        show(view, "chat 1 4 5", @[prompt]);
+        expect(!axio_transcript_activate(view) && ![text.string containsString:@"Continued"],
+            "a stale action or text survived the page switch");
 
         // Another conversation replaces the text outright.
         show(view, "chat 1 2", @[prompt]);

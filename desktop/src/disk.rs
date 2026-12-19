@@ -15,7 +15,6 @@ use std::{
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::*;
 
-#[cfg(any(windows, test))]
 pub fn windows_name(name: &str) -> bool {
     if name.contains([':', '\\', '/', '<', '>', '"', '|', '?', '*']) || name.ends_with([' ', '.']) {
         return false;

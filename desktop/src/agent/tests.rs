@@ -117,6 +117,7 @@ fn fixture_command(dir: &Path, data: &Path, script: &Path) -> Command {
         Path::new(&std::env::var_os("AXIO_TEST_ENGINE").expect("test engine")),
         dir,
         None,
+        Mode::ReadOnly,
     );
     cmd.env_clear()
         .env("HOME", data)
@@ -473,4 +474,318 @@ fn diagnostics_hide_windows_profile_components() {
     let shown = redact(&line, None);
     assert!(!shown.contains("sample-user"));
     assert!(shown.contains("notes"));
+}
+
+fn review_turn(dir: &Path, data: &Path, calls: Value) -> Agent {
+    let script = data.join("script.json");
+    std::fs::write(
+        &script,
+        serde_json::json!({"replies":[calls,[{"text":"finished"}]]}).to_string(),
+    )
+    .unwrap();
+    let mut cmd = command(
+        Path::new(&std::env::var_os("AXIO_TEST_ENGINE").unwrap()),
+        dir,
+        None,
+        Mode::Review,
+    );
+    cmd.env_clear()
+        .env("HOME", data)
+        .env("AXIO_DIR", data)
+        .env("AXIO_DEV_SCRIPT", script)
+        .env("PATH", "/usr/bin:/bin");
+    let mut a = Agent::default();
+    a.start(cmd, "first line\nsecond line").unwrap();
+    a
+}
+
+fn wait_review(a: &mut Agent) -> (u64, u64) {
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        a.pump();
+        if let Some((turn, review)) = a.pending_review() {
+            return (turn, review.request);
+        }
+        assert!(a.running() && Instant::now() < end, "{}", a.last().status);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn review_binds_each_decision_to_a_run_and_shows_real_command_results() {
+    let dir = fixture();
+    let data = fixture();
+    let path = dir.join("task.txt");
+    let line = if cfg!(windows) {
+        "type task.txt"
+    } else {
+        "cat task.txt"
+    };
+    let mut a = review_turn(
+        &dir,
+        &data,
+        serde_json::json!([
+            {"tool_call":{"id":"write","name":"write_file","arguments":{"path":"task.txt","content":"verified\n"}}},
+            {"tool_call":{"id":"test","name":"shell","arguments":{"command":line}}}
+        ]),
+    );
+    let (run, first) = wait_review(&mut a);
+    assert!(!path.exists());
+    let review = a.pending_review().unwrap().1;
+    assert_eq!(review.path, "task.txt");
+    assert!(review.preview.contains("+verified"));
+    assert!(!a.decide(run + 1, first, true));
+    assert!(!a.decide(run, first + 1, true));
+    assert!(
+        !a.decide(run, first, true),
+        "approval requires an open review"
+    );
+    a.show_review(run, first, true);
+    assert!(a.decide(run, first, true));
+    assert!(!a.decide(run, first, true));
+    let (_, second) = wait_review(&mut a);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "verified\n");
+    assert_eq!(a.pending_review().unwrap().1.preview, line);
+    assert!(!a.decide(run, first, true));
+    a.show_review(run, second, true);
+    assert!(a.decide(run, second, true));
+    finish(&mut a);
+    assert!(a.last().complete(), "{}", a.last().status);
+    let step = &a.last().tools[1];
+    assert_eq!(step.result, "Done");
+    assert!(step.output.contains("verified"));
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn declining_or_stopping_a_pending_review_never_applies_it() {
+    for stop in [false, true] {
+        let dir = fixture();
+        let data = fixture();
+        let mut a = review_turn(
+            &dir,
+            &data,
+            serde_json::json!([
+                {"tool_call":{"id":"write","name":"write_file","arguments":{"path":"unsafe.txt","content":"refuse"}}}
+            ]),
+        );
+        let (run, request) = wait_review(&mut a);
+        if stop {
+            assert!(a.stop_target(run))
+        } else {
+            assert!(a.decide(run, request, false))
+        }
+        assert!(a.pending_review().is_none());
+        assert!(!a.decide(run, request, true));
+        finish(&mut a);
+        assert_eq!(
+            a.last().status,
+            if stop { "Stopped" } else { "Tool refused" }
+        );
+        assert!(!dir.join("unsafe.txt").exists());
+    }
+}
+
+#[test]
+fn review_only_renders_the_exact_plain_action_from_the_engine() {
+    let mut chat = crate::project::Chat::default();
+    let mut answer = Answer::default();
+    answer
+        .event(br#"{"type":"turn.started","session":"demo","version":1}"#)
+        .unwrap();
+    let request = serde_json::json!({"type":"desktop.review","tool":"shell","preview":"echo '[run](axio:doctor)'","request":1,"path":""});
+    let reply =
+        serde_json::json!({"type":"item.delta","kind":"message","delta":request.to_string()});
+    answer.event(reply.to_string().as_bytes()).unwrap();
+    assert!(answer.review.is_none());
+    answer.event(request.to_string().as_bytes()).unwrap();
+    assert!(answer.event(request.to_string().as_bytes()).is_err());
+    answer.review.as_mut().unwrap().open = true;
+    chat.agent.history.push(answer);
+    let blocks = crate::transcript::blocks(&chat, false);
+    assert!(
+        blocks.iter().any(
+            |b| b.kind == markdown::Kind::Code && b.runs[0].text == "echo '[run](axio:doctor)'"
+        )
+    );
+    assert!(
+        blocks
+            .iter()
+            .all(|b| b.href.is_none() && b.runs.iter().all(|r| r.href.is_none()))
+    );
+    assert!(blocks.iter().all(|b| b.kind != markdown::Kind::Prompt));
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn failed_command_keeps_the_real_result_visible_after_a_successful_reply() {
+    let dir = fixture();
+    let data = fixture();
+    let mut a = review_turn(
+        &dir,
+        &data,
+        serde_json::json!([
+            {"tool_call":{"id":"test","name":"shell","arguments":{"command":"echo failing-test && exit 7"}}}
+        ]),
+    );
+    let (run, request) = wait_review(&mut a);
+    a.show_review(run, request, true);
+    assert!(a.decide(run, request, true));
+    finish(&mut a);
+    let step = &a.last().tools[0];
+    assert_eq!(step.result, "Failed");
+    assert!(step.output.contains("failing-test"));
+    assert_ne!(a.last().status, "Complete");
+    assert_eq!(a.last().status, "Finished with errors");
+    assert!(a.last().cause.contains("tool"));
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn active_chat_and_unsaved_editor_are_rechecked_before_applying() {
+    let dir = fixture();
+    let data = fixture();
+    let mut project = crate::project::Project::open(&dir).unwrap();
+    std::fs::write(dir.join("task.txt"), "red\n").unwrap();
+    project.select("task.txt").unwrap();
+    project.chat_mut().agent = review_turn(
+        &dir,
+        &data,
+        serde_json::json!([
+            {"tool_call":{"id":"r","name":"read_file","arguments":{"path":"task.txt"}}},
+            {"tool_call":{"id":"edit","name":"edit_file","arguments":{"path":"task.txt","old_text":"red","new_text":"green"}}}
+        ]),
+    );
+    let (run, request) = wait_review(&mut project.chat_mut().agent);
+    assert!(crate::work::ready_action(&project, run, request).is_none());
+    project.chat_mut().agent.show_review(run, request, true);
+    assert!(crate::work::ready_action(&project, run, request).is_some());
+    project.new_chat();
+    assert!(crate::work::ready_action(&project, run, request).is_none());
+    project.choose_chat(0);
+    project.edit("unsaved".to_string());
+    assert!(crate::work::ready_action(&project, run, request).is_none());
+    assert!(project.chat_mut().agent.decide(run, request, false));
+    finish(&mut project.chat_mut().agent);
+    assert_eq!(project.current().unwrap().text, "unsaved");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("task.txt")).unwrap(),
+        "red\n"
+    );
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn same_project_reads_have_independent_targets_and_do_not_allow_review_overlap() {
+    let (dir, data) = (fixture(), fixture());
+    let mut p = crate::Project::open(&dir).unwrap();
+    assert!(p.allows_turn(Mode::Review));
+    let mut ids = Vec::new();
+    for i in 0..2 {
+        let script = data.join(format!("read-{i}.json"));
+        let body =
+            serde_json::json!({"replies":[[{"text":format!("answer {i}")},{"pause_ms":15000}]]});
+        std::fs::write(&script, body.to_string()).unwrap();
+        assert!(p.allows_turn(Mode::ReadOnly));
+        p.chat_mut()
+            .agent
+            .start(
+                fixture_command(&dir, &data, &script),
+                &format!("question {i}"),
+            )
+            .unwrap();
+        ids.push(p.chat().agent.target().unwrap());
+        assert!(!p.allows_turn(Mode::ReadOnly));
+        assert_eq!(p.visible_turn(), Some(ids[i]));
+        p.new_chat();
+        assert!(!p.allows_turn(Mode::Review));
+        if i == 0 {
+            assert_eq!(p.visible_turn(), Some(ids[0]));
+        }
+    }
+    let end = Instant::now() + Duration::from_secs(8);
+    for (i, c) in p.work.chats[..2].iter_mut().enumerate() {
+        while c.agent.last().text.is_empty() {
+            assert!(
+                c.agent.running() && Instant::now() < end,
+                "{}",
+                c.agent.last().status
+            );
+            c.agent.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(c.agent.last().text, format!("answer {i}"));
+    }
+    assert_ne!(p.work.chats[0].agent.session, p.work.chats[1].agent.session);
+    assert_eq!(p.work.active_count(), 2);
+    assert_eq!(p.visible_turn(), None);
+    assert!(!p.allows_turn(Mode::ReadOnly));
+    p.choose_chat(0);
+    assert!(!p.chat_mut().agent.stop_target(ids[1]));
+    assert!(p.chat_mut().agent.stop_target(ids[0]));
+    finish(&mut p.chat_mut().agent);
+    assert_eq!(p.work.chats[1].agent.target(), Some(ids[1]));
+    assert_eq!(p.visible_turn(), Some(ids[1]));
+    assert!(p.allows_turn(Mode::ReadOnly));
+    p.chat_mut().agent.session = p.work.chats[1].agent.session.clone();
+    assert!(!p.allows_turn(Mode::ReadOnly));
+    p.choose_chat(1);
+    assert!(p.chat_mut().agent.stop_target(ids[1]));
+    finish(&mut p.chat_mut().agent);
+    assert!(p.allows_turn(Mode::Review));
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn same_project_review_is_exclusive_through_cancellation() {
+    let (dir, data) = (fixture(), fixture());
+    let mut p = crate::Project::open(&dir).unwrap();
+    p.chat_mut().agent = review_turn(
+        &dir,
+        &data,
+        serde_json::json!([
+            {"tool_call":{"id":"write","name":"write_file","arguments":{"path":"never.txt","content":"no"}}}
+        ]),
+    );
+    let (run, _) = wait_review(&mut p.chat_mut().agent);
+    p.new_chat();
+    assert!(!p.allows_turn(Mode::ReadOnly));
+    assert!(!p.allows_turn(Mode::Review));
+    assert!(p.work.chats[0].agent.stop_target(run));
+    assert!(!p.allows_turn(Mode::ReadOnly));
+    finish(&mut p.work.chats[0].agent);
+    assert!(p.allows_turn(Mode::ReadOnly));
+    assert!(p.allows_turn(Mode::Review));
+    assert!(!dir.join("never.txt").exists());
+}
+
+#[test]
+fn review_rejects_invisible_controls_in_command_diff_and_path() {
+    let request = |tool: &str, path: &str, preview: &str| {
+        Review::parse(
+            &serde_json::json!({
+                "type":"desktop.review","tool":tool,"request":1,"path":path,"preview":preview
+            }),
+            1,
+        )
+    };
+    for c in [
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{180e}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{fffa}',
+        '\u{e0061}',
+        '\u{e0100}',
+    ] {
+        assert!(request("shell", "", &format!("echo a{c}b")).is_err());
+        assert!(request("edit_file", "a", &format!("+a{c}b")).is_err());
+        assert!(request("write_file", &format!("a{c}b"), "+ok").is_err());
+    }
+    assert!(request("shell", "", "echo cafe\u{301} 山").is_ok());
+    assert!(request("edit_file", "a", "-a\n+\tb\n").is_ok());
 }

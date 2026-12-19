@@ -10,23 +10,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../../src/ask/review_text.rs"]
+mod review_text;
+
 // The engine gets two seconds to stop tools and one to write its result.
 const STOP_GRACE: Duration = Duration::from_millis(3500);
 const LIMIT: usize = 4 * 1024 * 1024;
 
-pub fn command(exe: &Path, root: &Path, model: Option<&str>) -> Command {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    ReadOnly,
+    Review,
+}
+
+pub fn command(exe: &Path, root: &Path, model: Option<&str>, mode: Mode) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.current_dir(root).args([
-        "--print",
-        "--json",
-        "--strict",
-        "--deny",
-        "shell",
-        "--deny",
-        "write_file",
-        "--deny",
-        "edit_file",
-    ]);
+    cmd.current_dir(root)
+        .args(["--print", "--json", "--strict"]);
+    match mode {
+        Mode::ReadOnly => cmd.args([
+            "--deny",
+            "shell",
+            "--deny",
+            "write_file",
+            "--deny",
+            "edit_file",
+        ]),
+        Mode::Review => cmd.arg("--desktop-review"),
+    };
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
@@ -42,6 +53,46 @@ pub struct Step {
     // The project file it names, as `markdown::target` classified it.
     pub file: Option<String>,
     pub(crate) id: u64,
+    pub(crate) call_id: String,
+    pub result: &'static str,
+    pub output: String,
+}
+
+#[derive(Debug, Hash)]
+pub struct Review {
+    pub request: u64,
+    pub path: String,
+    pub preview: String,
+    pub open: bool,
+}
+
+impl Review {
+    pub fn shell(&self) -> bool {
+        self.path.is_empty()
+    }
+    fn parse(v: &Value, expected: u64) -> Result<Self, ()> {
+        let path = v["path"].as_str().ok_or(())?;
+        let preview = v["preview"].as_str().ok_or(())?;
+        if v["request"] != expected
+            || preview.len() > 32768
+            || !review_text::visible(preview, !path.is_empty())
+            || path.len() > 512
+            || (!path.is_empty() && !review_text::visible(path, false))
+        {
+            return Err(());
+        }
+        match v["tool"].as_str() {
+            Some("shell") if path.is_empty() && preview.len() <= 4096 => {}
+            Some("write_file" | "edit_file") if crate::project::visible(Path::new(path)) => {}
+            _ => return Err(()),
+        }
+        Ok(Self {
+            request: expected,
+            path: path.into(),
+            preview: preview.into(),
+            open: false,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -50,6 +101,8 @@ pub struct Answer {
     pub text: String,
     pub status: &'static str,
     pub tools: Vec<Step>,
+    pub review: Option<Review>,
+    last_request: u64,
     // Why a turn that did not complete ended, in one plain line.
     pub cause: &'static str,
     // The engine's error output after `redact`.
@@ -69,7 +122,7 @@ impl Answer {
     fn event(&mut self, line: &[u8]) -> Result<(), ()> {
         let v: Value = serde_json::from_slice(line).map_err(|_| ())?;
         let kind = v["type"].as_str().ok_or(())?;
-        if self.outcome.is_some() {
+        if self.outcome.is_some() || self.review.is_some() {
             return Err(());
         }
         match kind {
@@ -138,12 +191,52 @@ impl Answer {
                     _ => (String::new(), ""),
                 };
                 if let Some(step) = self.tools.iter_mut().find(|s| s.id == id) {
+                    step.call_id = v["item"]["call_id"].as_str().unwrap_or_default().into();
                     step.target = one_line(&target, 80);
                     step.file = match markdown::target(&self.root, path) {
                         markdown::Target::File(file) if !path.is_empty() => Some(file),
                         _ => None,
                     };
                 }
+            }
+            "desktop.review" => {
+                if self.session.is_none() || self.ended.is_some() {
+                    return Err(());
+                }
+                let next = self.last_request.checked_add(1).ok_or(())?;
+                self.review = Some(Review::parse(&v, next)?);
+                self.last_request = next;
+                self.status = "Needs review";
+            }
+            "item.completed" if v["item"]["type"] == "tool_result" => {
+                let item = &v["item"];
+                let call = item["call_id"].as_str().ok_or(())?;
+                if let Some(step) = self
+                    .tools
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.call_id == call && s.result.is_empty())
+                {
+                    step.result = match item["status"].as_str() {
+                        Some("done") => "Done",
+                        Some("failed") => "Failed",
+                        Some("not_run") => "Skipped",
+                        Some("interrupted") => "Stopped",
+                        _ => return Err(()),
+                    };
+                    if step.name == "Shell requested" || step.result != "Done" {
+                        step.output = redact(
+                            item["output"].as_str().unwrap_or_default(),
+                            std::env::home_dir().as_deref(),
+                        );
+                    }
+                    step.name = match step.name {
+                        "Shell requested" => "Command",
+                        "Write requested" => "File change",
+                        name => name,
+                    };
+                }
+                self.status = "Thinking";
             }
             // Calls from a reply that is sent again never ran.
             "step.retrying" => {
@@ -180,6 +273,13 @@ impl Answer {
                         && v["cleanup"] == "complete"
                     {
                         "Complete"
+                    } else if v["turn_outcome"] == "completed"
+                        && v["strict"] == true
+                        && v["exit_code"] == 1
+                        && v["cleanup"] == "complete"
+                        && self.tools.iter().any(|s| s.result == "Failed")
+                    {
+                        "Finished with errors"
                     } else if v["outcome"] == "interrupted" {
                         "Stopped"
                     } else {
@@ -221,8 +321,9 @@ fn cause(status: &str, stop: Option<&str>, hint: Option<&'static str>) -> &'stat
         return hint;
     }
     match (status, stop) {
-        ("Tool refused", _) => {
-            "The agent asked to run a command or change a file, which this app does not allow."
+        ("Tool refused", _) => "An action was declined or blocked by the current permissions.",
+        ("Finished with errors", _) => {
+            "The agent finished, but at least one tool failed. Check each result, including any retry."
         }
         ("Invalid engine stream", _) => "The engine sent output that this app could not read.",
         (_, Some("provider")) => "The model provider returned an error or could not be reached.",
@@ -254,11 +355,9 @@ fn hint(stderr: &str) -> Option<&'static str> {
 const SHOWN_LINES: usize = 24;
 const SHOWN_BYTES: usize = 2000;
 
-/// The engine's error output, safe to show: no control characters, nothing
-/// that looks like a credential, token, key, email or URL with a user, and
-/// home folders as `~`, cut to a few lines. A secret this cannot recognise,
-/// such as a short password with no name before it, would still show, so
-/// only the engine's own diagnostics are passed here.
+/// Bound diagnostic and tool output, strip controls and mask likely secrets.
+/// An unlabelled value can still show. Never use this to preview a command
+/// for approval, since that needs the exact original text.
 pub fn redact(text: &str, home: Option<&Path>) -> String {
     const NAMES: [&str; 10] = [
         "key",
@@ -389,6 +488,7 @@ struct Flight {
     started: Instant,
     child: Child,
     events: Receiver<Output>,
+    replies: Option<mpsc::SyncSender<(u64, bool)>>,
     stopped: Option<Instant>,
     error: Option<&'static str>,
     hint: Option<&'static str>,
@@ -396,6 +496,7 @@ struct Flight {
 }
 impl Drop for Flight {
     fn drop(&mut self) {
+        self.replies.take();
         // Keep draining the channel while the engine flushes the interrupted turn.
         #[cfg(windows)]
         {
@@ -433,7 +534,7 @@ impl Agent {
     pub fn activity(&self) -> String {
         let status = self.history.last().map_or("Idle", |turn| turn.status);
         let quiet = self.elapsed_seconds - self.last_update;
-        if self.running() && quiet >= 15 {
+        if self.running() && self.pending_review().is_none() && quiet >= 15 {
             format!("{status} · {} · quiet {}", self.elapsed(), elapsed(quiet))
         } else {
             format!("{status} · {}", self.elapsed())
@@ -484,7 +585,10 @@ impl Agent {
         let (tx, events) = mpsc::sync_channel(64);
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let review = cmd.get_args().any(|arg| arg == "--desktop-review");
+        let (replies, decisions) = mpsc::sync_channel::<(u64, bool)>(1);
         let flight = Flight {
+            replies: review.then_some(replies),
             started: Instant::now(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             child,
@@ -499,8 +603,20 @@ impl Agent {
         std::thread::Builder::new()
             .name("axio-input".into())
             .spawn(move || {
-                let _ = input.write_all(text.as_bytes());
-                drop(input);
+                if review {
+                    let prompt = serde_json::Value::String(text);
+                    if writeln!(input, "{prompt}").is_err() {
+                        return;
+                    }
+                    for (request, allow) in decisions {
+                        let reply = serde_json::json!({"request":request,"allow":allow});
+                        if writeln!(input, "{reply}").is_err() {
+                            break;
+                        }
+                    }
+                } else {
+                    let _ = input.write_all(text.as_bytes());
+                }
             })?;
         std::thread::Builder::new()
             .name("axio-status".into())
@@ -562,6 +678,51 @@ impl Agent {
             .filter(|f| f.stopped.is_none())
             .map(|f| f.id)
     }
+    pub fn reviewing(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.replies.is_some())
+    }
+
+    pub fn pending_review(&self) -> Option<(u64, &Review)> {
+        let id = self.target()?;
+        self.flight.as_ref()?.replies.as_ref()?;
+        Some((id, self.history.last()?.review.as_ref()?))
+    }
+
+    pub fn show_review(&mut self, id: u64, request: u64, open: bool) {
+        if self
+            .pending_review()
+            .is_some_and(|(run, r)| run == id && r.request == request)
+        {
+            self.history
+                .last_mut()
+                .unwrap()
+                .review
+                .as_mut()
+                .unwrap()
+                .open = open;
+        }
+    }
+
+    pub fn decide(&mut self, id: u64, request: u64, allow: bool) -> bool {
+        if !self
+            .pending_review()
+            .is_some_and(|(run, r)| run == id && r.request == request && (!allow || r.open))
+        {
+            return false;
+        }
+        let Some(sender) = self.flight.as_ref().and_then(|f| f.replies.as_ref()) else {
+            return false;
+        };
+        if sender.try_send((request, allow)).is_err() {
+            self.stop();
+            return false;
+        }
+        let answer = self.history.last_mut().unwrap();
+        answer.review = None;
+        answer.status = if allow { "Running action" } else { "Declined" };
+        true
+    }
+
     pub fn stop_target(&mut self, id: u64) -> bool {
         if self.target() != Some(id) {
             return false;
@@ -580,6 +741,8 @@ impl Agent {
             unsafe {
                 libc::kill(f.child.id() as i32, libc::SIGINT);
             }
+            f.replies.take();
+            self.history.last_mut().unwrap().review = None;
             f.stopped = Some(Instant::now());
             self.history.last_mut().unwrap().status = "Stopping";
         }
@@ -600,6 +763,7 @@ impl Agent {
                 Ok(Output::Line(line)) => {
                     self.last_update = seconds;
                     if answer.event(&line).is_err()
+                        || (answer.review.is_some() && f.replies.is_none())
                         || (self.session.is_some()
                             && answer.session.is_some()
                             && self.session != answer.session)
@@ -627,6 +791,7 @@ impl Agent {
                         Ok(Some(s)) => s.success(),
                         Err(_) => false,
                     };
+                    answer.review = None;
                     answer.status = if f.stopped.is_some() {
                         "Stopped"
                     } else if let Some(e) = f.error {

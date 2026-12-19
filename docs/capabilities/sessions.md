@@ -34,7 +34,7 @@ Compaction content and the model's view of history are shared with
 | SES-022 | Summaries of abandoned branches |  | 13 | Deferred |
 | SES-023 | Labels on session entries |  | 13 | Planned |
 | SES-024 | Hand off to a focused session |  | 13 | Deferred |
-| SES-025 | Session titles |  | 06 | Planned |
+| SES-025 | Session titles |  | 06 | Partially implemented |
 | SES-026 | List and search sessions | ✓ | 06 | Partially implemented |
 | SES-027 | List live sessions |  | 13 | Deferred |
 | SES-028 | Print a session transcript |  | 06 | Planned |
@@ -665,7 +665,12 @@ Compaction content and the model's view of history are shared with
   2. Renaming persists after resume.
   3. A model-written title appears as an activity row with its cost.
 - **Verification.** Unit test; scripted provider fixture.
-- **Stage.** 06 · **Status.** Planned · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
+- **Stage.** 06 · **Status.** Partially implemented. Desktop shows a
+  local first-prompt title and optionally remembers a custom name for
+  seven days in this project. The [restart trial](../../desktop/tests/window/history.rs)
+  checks the name after reopening and reverting to the original.
+  CLI renaming, shared session titles and model-written titles remain
+  open. · **Docs.** [Sessions in the interface](../interaction.md#sessions-in-the-interface)
 
 ## SES-026 · List and search sessions
 
@@ -683,12 +688,17 @@ Compaction content and the model's view of history are shared with
 - **Verification.** Command test; hosted benchmark.
 - **Stage.** 06 · **Status.** Partially implemented: `axio sessions`
   lists the current folder's sessions newest first, with `--search`,
-  `--limit` and `--json`, from the logs themselves and without a
-  connection. Statements 2 and 3 hold. Statement 1 has no benchmark yet,
-  and listing every workspace, paging past the limit and the index wait
-  for SES-051. Evidence: `tests/cli/sessions.rs`
+  `--search-stdin`, `--select-stdin`, `--offset`, `--limit` and `--json`.
+  It reads the logs offline, omits IDs that need redaction and applies
+  the remaining filters before paging. Statements 2 and 3 hold. Statement 1
+  has no benchmark yet. Listing every workspace and indexing wait for
+  SES-051. Evidence: `tests/cli/sessions.rs`
   (`sessions_lists_this_folders_sessions_newest_first`,
   `sessions_finds_a_phrase_in_any_prompt_of_this_folder`,
+  `searches_saved_prompts_by_pipe_without_putting_text_in_process_arguments`,
+  `session_pages_skip_only_matching_sessions_in_this_workspace`,
+  `session_ids_that_need_redaction_are_omitted_before_paging`,
+  `select_saved_sessions_by_fingerprint_is_exact_bounded_and_folder_scoped`,
   `sessions_json_is_one_object_per_session`,
   `sessions_says_when_this_folder_has_none_and_refuses_bad_options`) ·
   **Docs.** [Listing and export](../architecture.md#listing-and-export),
@@ -1045,10 +1055,18 @@ Compaction content and the model's view of history are shared with
 - **Stage.** 06 · **Status.** Partially implemented:
   `axio sessions export` writes a session's active branch as Markdown,
   chosen by id or `--latest`, to stdout or a new file, with `--full`
-  for tool inputs and outputs. Statements 1 to 3 hold; the redaction
-  is the export's own pattern and environment matcher until SEC-019
-  provides a credential store. Evidence: `tests/cli/sessions.rs`
+  for tool inputs and outputs. The `--json` form writes redacted parts
+  with explicit message roles to stdout for the current folder only.
+  With an exact ID, `--page N` bounds the response, `--snapshot` checks
+  continuity and `--with-recall` includes recent whole questions.
+  With a snapshot, `--page all` streams ordered pages as JSON lines.
+  Statements 1 to 3 hold. Evidence: `tests/cli/sessions.rs`
   (`export_writes_the_active_branch_as_markdown_without_internals`,
+  `structured_export_preserves_roles_and_excludes_private_records`,
+  `transcript_pages_are_bounded_searchable_and_bound_to_an_exact_snapshot`,
+  `transcript_pages_split_oversize_replies_after_redaction_on_character_boundaries`,
+  `paged_recall_is_explicit_bounded_and_omits_replies_and_hidden_records`,
+  `session_output_omits_saved_keys_and_custom_endpoint_values`,
   `a_full_export_shows_calls_with_credentials_redacted`,
   `export_chooses_the_latest_session_here_or_refuses`,
   `export_to_a_file_never_replaces_one`) and `src/redact/tests.rs` ·

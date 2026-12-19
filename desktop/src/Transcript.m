@@ -1,4 +1,4 @@
-#import <AppKit/AppKit.h>
+#import "TextScale.h"
 
 extern void axio_transcript_link(void *context, const char *href);
 
@@ -55,6 +55,7 @@ static const CGFloat kPad=12;
 @interface AxioTranscript : NSTextView <NSTextViewDelegate>
 @property(nonatomic) void *context;
 @property(nonatomic) NSDictionary<NSString *, NSColor *> *palette;
+@property(nonatomic) CGFloat textScale;
 @property(nonatomic) BOOL follow;
 @property(nonatomic) BOOL searching;
 @end
@@ -78,8 +79,8 @@ static const CGFloat kPad=12;
 }
 
 - (NSFont *)font:(CGFloat)size bold:(BOOL)bold italic:(BOOL)italic code:(BOOL)code {
-    NSFont *font=code?[NSFont monospacedSystemFontOfSize:size-1 weight:bold?NSFontWeightSemibold:NSFontWeightRegular]
-        :[NSFont systemFontOfSize:size weight:bold?NSFontWeightSemibold:NSFontWeightRegular];
+    NSFont *font=code?[NSFont monospacedSystemFontOfSize:(size-1)*_textScale weight:bold?NSFontWeightSemibold:NSFontWeightRegular]
+        :[NSFont systemFontOfSize:size*_textScale weight:bold?NSFontWeightSemibold:NSFontWeightRegular];
     if (italic) {
         NSFontDescriptor *slanted=[font.fontDescriptor fontDescriptorWithSymbolicTraits:
             font.fontDescriptor.symbolicTraits|NSFontDescriptorTraitItalic];
@@ -149,7 +150,7 @@ static const CGFloat kPad=12;
     NSMutableAttributedString *out=[[NSMutableAttributedString alloc] init];
     NSDictionary *small=({
         NSMutableDictionary *d=[base mutableCopy];
-        d[NSFontAttributeName]=[NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+        d[NSFontAttributeName]=[NSFont systemFontOfSize:11.5*_textScale weight:NSFontWeightMedium];
         d[NSForegroundColorAttributeName]=_palette[@"muted"];
         d;
     });
@@ -182,6 +183,9 @@ static const CGFloat kPad=12;
         NSInteger bits=[run[1] integerValue];
         NSString *href=[run[2] isKindOfClass:NSString.class]?run[2]:nil;
         NSMutableDictionary *attributes=[base mutableCopy];
+        if (prompt) attributes[@"AxioQuestion"]=@YES;
+        if (!label && ![kind isEqualToString:@"head"] && ![kind isEqualToString:@"rule"])
+            attributes[@"AxioMessage"]=@YES;
         BOOL inlineCode=(bits&4) && !code;
         attributes[NSFontAttributeName]=[self font:size bold:heading||(bits&1) italic:(bits&2)!=0 code:code||inlineCode];
         if (inlineCode) attributes[NSBackgroundColorAttributeName]=_palette[@"code"];
@@ -312,6 +316,7 @@ void *axio_transcript_create(void *context,const char *palette) {
         [NSData dataWithBytes:palette length:strlen(palette)] options:0 error:NULL];
     NSMutableDictionary *colors=[NSMutableDictionary dictionary];
     for (NSString *role in numbers) colors[role]=rgba(numbers[role]);
+    text.textScale=1;
     text.palette=colors;
     text.context=context;
     text.delegate=text;
@@ -336,6 +341,28 @@ void *axio_transcript_create(void *context,const char *palette) {
     scroll.documentView=text;
     return (__bridge_retained void *)scroll;
 }
+void axio_transcript_scale(void *view,double scale) {
+    AxioTranscript *text=transcript(view);
+    if (scale==text.textScale) return;
+    CGFloat ratio=scale/text.textScale;
+    BOOL follow=!text.searching && [text atEnd];
+    AxioReadingPosition at=readingPosition(text);
+    text.textScale=scale;
+    // Restyle the live runs in place. Rebuilding the conversation would
+    // discard a selection, the link under it and pending Find matches.
+    NSTextStorage *storage=text.textStorage;
+    [storage beginEditing];
+    [storage enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0,storage.length)
+        options:0 usingBlock:^(NSFont *font,NSRange range,BOOL *stop) {
+            if (!font || font.pointSize==4) return;
+            NSFont *sized=[NSFont fontWithDescriptor:font.fontDescriptor size:font.pointSize*ratio];
+            if (sized) [storage addAttribute:NSFontAttributeName value:sized range:range];
+        }];
+    [storage endEditing];
+    if (follow) [text latest];
+    else restoreReadingPosition(text,at);
+}
+
 void axio_transcript_release(void *view) {
     transcript(view).context=NULL;
     CFRelease(view);
@@ -349,6 +376,12 @@ void axio_transcript_set(void *view,const char *key,const char *lines,size_t len
 // A prompt was just sent, so its reply is what the reader wants next.
 void axio_transcript_follow(void *view) {
     transcript(view).follow=YES;
+}
+void axio_transcript_start(void *view) {
+    AxioTranscript *text=transcript(view);
+    text.follow=NO;
+    text.selectedRange=NSMakeRange(0,0);
+    [text scrollPoint:NSZeroPoint];
 }
 void axio_transcript_latest(void *view) {
     [transcript(view) latest];

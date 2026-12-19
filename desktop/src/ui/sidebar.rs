@@ -5,6 +5,7 @@ impl Axio {
         &self,
         width: gpui::Pixels,
         short: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let query = if self.input == Some(Field::Search) {
@@ -19,7 +20,7 @@ impl Axio {
             Command::Commands,
             cx,
         )
-        .text_size(px(12.))
+        .text_size(type_size(12.))
         .text_color(TEXT_SECONDARY)
         .bg(SURFACE_TINT)
         .aria_label(keys::hint(
@@ -43,7 +44,7 @@ impl Axio {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(19.))
+                            .text_size(type_size(19.))
                             .child("Axio"),
                     )
                     .child(div().flex_1())
@@ -100,10 +101,38 @@ impl Axio {
                                 Command::CancelField,
                                 cx,
                             ))
+                            .when(
+                                field == Field::Search
+                                    && self.index != 0
+                                    && !self.archived
+                                    && !query.is_empty(),
+                                |s| {
+                                    if self.project().loading {
+                                        s.child(muted("Reading…"))
+                                    } else {
+                                        s.child(
+                                            button(
+                                                "search-saved",
+                                                "Search saved",
+                                                Icon::History,
+                                                Command::SearchSaved,
+                                                cx,
+                                            )
+                                            .aria_label("Search saved prompts in this project"),
+                                        )
+                                    }
+                                },
+                            )
                             .when(field == Field::Rename, |s| {
                                 s.child(primary(button(
                                     "rename-ok",
-                                    "Save",
+                                    if !self.project().chat().custom_title.is_empty()
+                                        && self.field.text().trim().is_empty()
+                                    {
+                                        "Reset"
+                                    } else {
+                                        "Save"
+                                    },
                                     Icon::Pen,
                                     Command::ApplyTitle,
                                     cx,
@@ -131,7 +160,13 @@ impl Axio {
                 .child(muted(keys::hint("⌘P", "Ctrl+P"))),
             );
         }
-        let running = self.projects.iter().filter(|p| p.work.running()).count();
+        let waiting = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.work.chats)
+            .filter(|c| !c.archived && c.agent.pending_review().is_some())
+            .count();
+        let running: usize = self.projects.iter().map(|p| p.work.active_count()).sum();
         let unread = self
             .projects
             .iter()
@@ -149,7 +184,9 @@ impl Axio {
                 )
                 .child(div().flex_1())
                 .when(unread > 0, |s| s.child(dot(STATUS_INFO_FG)))
-                .child(if running > 0 {
+                .child(if waiting > 0 {
+                    muted(format!("{waiting} to review")).text_color(STATUS_WARNING_FG)
+                } else if running > 0 {
                     muted(format!("{running} running")).text_color(STATUS_SUCCESS_FG)
                 } else if unread > 0 {
                     muted(format!("{unread} new")).text_color(STATUS_INFO_FG)
@@ -158,7 +195,8 @@ impl Axio {
                 }),
             );
         }
-        let mut list = column()
+        let mut items = browse::Rows::default();
+        let list = column()
             .id("project-browser")
             .flex_1()
             .overflow_y_scroll()
@@ -170,27 +208,29 @@ impl Axio {
                 continue;
             }
             let rows = p.matching(&query, self.archived);
-            let saved: Vec<_> = p
-                .catalog
-                .iter()
-                .flatten()
-                .enumerate()
-                .filter(|(_, r)| {
-                    !self.archived
-                        && r.title.to_lowercase().contains(&query)
-                        && !p
-                            .work
-                            .chats
-                            .iter()
-                            .any(|c| c.agent.session.as_ref() == Some(&r.id))
+            let load_archives =
+                self.archived && self.index == i && p.has_archives() && query.is_empty();
+            let saved = if self.index == i {
+                p.visible_saved(&query, self.archived)
+            } else {
+                Vec::new()
+            };
+            let page = (!self.archived && self.index == i)
+                .then(|| p.saved_page(&query))
+                .flatten();
+            if (!query.is_empty() || self.archived)
+                && rows.is_empty()
+                && saved.is_empty()
+                && !load_archives
+                && !page.is_some_and(|page| {
+                    page.offset != 0 || page.offset_for(saved::Direction::Older).is_some()
                 })
-                .collect();
-            if (!query.is_empty() || self.archived) && rows.is_empty() && saved.is_empty() {
+            {
                 continue;
             }
             found = true;
             let collapsed = p.collapsed && query.is_empty() && !self.archived;
-            list = list.child(
+            items.push(
                 button(
                     format!("project-{i}"),
                     project_label(&self.projects, i),
@@ -208,11 +248,15 @@ impl Axio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().flex_1())
                 .when(collapsed && p.work.running(), |r| {
-                    r.child(muted("Running").text_color(STATUS_SUCCESS_FG))
+                    r.child(
+                        muted(format!("{} running", p.work.active_count()))
+                            .text_color(STATUS_SUCCESS_FG),
+                    )
                 })
                 .when(p.buffers.values().any(project::Buffer::dirty), |s| {
                     s.child(dot(STATUS_INFO_FG))
                 }),
+                collapsed && i == self.index,
             );
             if collapsed {
                 continue;
@@ -222,8 +266,8 @@ impl Axio {
                 && query.is_empty()
                 && (p.recoverable || p.drafts.is_some())
             {
-                let label = p.drafts.as_ref().map_or("Recover drafts…", |r| r.label);
-                list = list.child(
+                let label = p.drafts.as_ref().map_or("Recover workspace…", |r| r.label);
+                items.push(
                     button(
                         "project-recovery",
                         label,
@@ -233,11 +277,15 @@ impl Axio {
                     )
                     .ml(px(12.))
                     .aria_label(format!("Draft recovery · {label} · Manage")),
+                    false,
                 );
             }
+            let names = chat_names(&p.work.chats);
             for n in rows {
                 let c = &p.work.chats[n];
-                let state = if c.agent.running() {
+                let state = if c.agent.pending_review().is_some() {
+                    Some(("Review", STATUS_WARNING_FG))
+                } else if c.agent.running() {
                     Some(("Running", STATUS_SUCCESS_FG))
                 } else if !c.note.is_empty() {
                     Some(("Draft", STATUS_INFO_FG))
@@ -245,6 +293,8 @@ impl Axio {
                     c.agent.history.last().map(|answer| {
                         if answer.complete() {
                             ("Done", STATUS_SUCCESS_FG)
+                        } else if answer.status == "Finished with errors" {
+                            ("Errors", STATUS_WARNING_FG)
                         } else if answer.status == "Stopped" {
                             ("Stopped", TEXT_MUTED)
                         } else {
@@ -260,7 +310,7 @@ impl Axio {
                 let mut heard = format!(
                     "{} {}{}{}",
                     if self.archived { "Restore" } else { "Open" },
-                    chat_name(&p.work.chats, n),
+                    names[n],
                     match state {
                         Some(("Done", _)) => " · completed".into(),
                         Some((label, _)) if !self.archived =>
@@ -315,62 +365,104 @@ impl Axio {
                     r = r.child(muted("Restore"));
                 } else if let Some((label, color)) = state {
                     r = if label == "Done" {
-                        r.child(dot(color))
+                        r.child(icon(Icon::Check))
                     } else {
                         r.child(muted(label).text_color(color).flex_shrink_0())
                     };
                 }
-                list = list.child(r);
+                items.push(r, selected);
             }
-            if !self.archived && i == self.index {
+            if i == self.index && (!self.archived || load_archives || !saved.is_empty()) {
                 if query.is_empty() {
-                    list = list.child(if p.loading {
-                        muted("Reading saved chats…")
-                            .ml(px(21.))
-                            .my(px(8.))
-                            .into_any_element()
+                    let label = if p.loading {
+                        "Reading saved chats…"
+                    } else if p.catalog.is_none() {
+                        "Load saved chats"
                     } else {
-                        button(
-                            "history",
-                            if p.catalog.is_none() {
-                                "Load saved chats"
-                            } else {
-                                "Refresh history"
-                            },
-                            Icon::History,
-                            Command::LoadSaved,
-                            cx,
-                        )
-                        .ml(px(10.))
-                        .text_color(TEXT_SECONDARY)
-                        .text_size(px(12.))
-                        .into_any_element()
-                    });
+                        "Refresh history"
+                    };
+                    items.push(
+                        button("history", label, Icon::History, Command::LoadSaved, cx)
+                            .ml(px(10.))
+                            .text_color(TEXT_SECONDARY)
+                            .text_size(type_size(12.)),
+                        false,
+                    );
                 }
-                for (n, chat) in saved {
+                if let Some(page) = page {
+                    use saved::Direction::*;
+                    if page.offset != 0 || page.offset_for(Older).is_some() {
+                        items.info(
+                            muted(format!(
+                                "Saved · {}–{}",
+                                page.offset + 1,
+                                page.offset + page.rows.len()
+                            ))
+                            .ml(px(20.))
+                            .mt(px(6.)),
+                        );
+                    }
+                    for (direction, label, icon) in [
+                        (Newer, "Newer chats", Icon::Up),
+                        (Older, "Older chats", Icon::Down),
+                    ] {
+                        if page.offset_for(direction).is_some() {
+                            items.push(
+                                button(label, label, icon, Command::SavedPage(i, direction), cx)
+                                    .ml(px(10.))
+                                    .aria_label(format!("{label} · saved history")),
+                                false,
+                            );
+                        }
+                    }
+                }
+                for chat in saved {
                     let state = match chat.state {
                         "ready" => format!("{} turns", chat.turns),
                         "in_use" => "In use".into(),
                         "damaged" => "Damaged".into(),
                         _ => "Newer format".into(),
                     };
-                    list = list.child(
+                    items.push(
                         button(
-                            format!("saved-{n}"),
-                            chat.title.clone(),
-                            Icon::Chat,
-                            Command::Restore(n),
+                            format!("saved-{i}-{}", chat.id),
+                            p.saved_label(chat).to_owned(),
+                            if p.is_pinned(&chat.id) {
+                                Icon::Pin
+                            } else {
+                                Icon::Chat
+                            },
+                            Command::Restore(i, chat.id.clone()),
                             cx,
                         )
+                        .aria_label(format!(
+                            "{}{} · {state}",
+                            if self.archived {
+                                "Restore "
+                            } else if p.is_pinned(&chat.id) {
+                                "Pinned · "
+                            } else {
+                                ""
+                            },
+                            p.saved_label(chat)
+                        ))
                         .ml(px(10.))
                         .child(div().flex_1())
-                        .child(muted(state).flex_shrink_0()),
+                        .child(
+                            muted(if self.archived && chat.state == "ready" {
+                                "Restore".into()
+                            } else {
+                                state
+                            })
+                            .flex_shrink_0(),
+                        ),
+                        false,
                     );
                 }
             }
         }
         if !found && (!query.is_empty() || self.archived) {
-            list = list.child(
+            items.info(
                 muted(if self.archived {
                     "No archived chats"
                 } else {
@@ -387,10 +479,11 @@ impl Axio {
                 .as_ref()
                 .is_some_and(|path| !self.projects.iter().any(|p| p.root == *path))
         {
-            list = list.child(
+            items.push(
                 button("example", "Nocturne", Icon::Moon, Command::Sample, cx)
                     .child(div().flex_1())
                     .child(muted("Sample")),
+                false,
             );
         }
         column()
@@ -420,7 +513,7 @@ impl Axio {
                         .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(list)
+            .child(items.render(list, &self.chat_browser, window, cx))
             .child(
                 column()
                     .border_t_1()
@@ -445,11 +538,26 @@ impl Axio {
                         },
                     )
                     .child(
-                        button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
-                            .when(self.index == 0, |s| s.aria_label("Scratchpad · selected"))
-                            .aria_selected(self.index == 0)
-                            .when(self.index == 0, |s| s.bg(SURFACE_SELECTED))
-                            .when(self.projects[0].dirty(), |s| s.child(dot(STATUS_INFO_FG))),
+                        row()
+                            .child(
+                                button("scratch", "Scratchpad", Icon::Pen, Command::Project(0), cx)
+                                    .when(self.index == 0, |s| {
+                                        s.aria_label("Scratchpad · selected")
+                                    })
+                                    .aria_selected(self.index == 0)
+                                    .when(self.index == 0, |s| s.bg(SURFACE_SELECTED))
+                                    .when(self.projects[0].dirty(), |s| {
+                                        s.child(dot(STATUS_INFO_FG))
+                                    }),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                button("settings", "", Icon::Settings, Command::Settings, cx)
+                                    .aria_label(keys::hint(
+                                        "Settings · Command comma",
+                                        "Settings · Control comma",
+                                    )),
+                            ),
                     ),
             )
             .into_any_element()
@@ -457,14 +565,23 @@ impl Axio {
 }
 
 // Chats can share a title, so a number tells them apart when read aloud.
-fn chat_name(chats: &[project::Chat], n: usize) -> String {
-    let title = chats[n].label();
-    let same = |c: &&project::Chat| c.label() == title;
-    if chats.iter().filter(same).count() < 2 {
-        return title;
+fn chat_names(chats: &[project::Chat]) -> Vec<String> {
+    let names: Vec<_> = chats.iter().map(project::Chat::label).collect();
+    let mut counts = std::collections::HashMap::new();
+    for title in &names {
+        counts.entry(title).or_insert((0, 0)).0 += 1;
     }
-    let k = chats[..=n].iter().filter(same).count();
-    format!("{title} {k}")
+    names
+        .iter()
+        .map(|title| {
+            let (total, index) = counts.get_mut(title).unwrap();
+            if *total == 1 {
+                return title.clone();
+            }
+            *index += 1;
+            format!("{title} {index}")
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -475,6 +592,6 @@ fn chats_with_the_same_title_get_distinct_names() {
         ..Default::default()
     };
     let chats = [chat(""), chat("Tide"), chat(""), chat("Notes")];
-    let names: Vec<_> = (0..chats.len()).map(|n| chat_name(&chats, n)).collect();
+    let names = chat_names(&chats);
     assert_eq!(names, ["New chat 1", "Tide", "New chat 2", "Notes"]);
 }

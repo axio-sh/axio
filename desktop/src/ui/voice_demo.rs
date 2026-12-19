@@ -99,10 +99,11 @@ impl Axio {
         } else {
             px(0.)
         };
-        let compact =
-            self.project().dock.is_some() || width - sidebar < px(720.) || work::scripted();
+        let compact = self.project().dock.is_some()
+            || width - sidebar < px(720.) * self.text_size.factor()
+            || work::scripted();
         let typed = !self.project().chat().note.trim().is_empty();
-        let controls = row().h(px(35.)).gap(px(3.)).text_size(px(12.));
+        let controls = row().h(px(35.)).gap(px(3.)).text_size(type_size(12.));
         #[cfg(feature = "voice-local")]
         let (controls, mute) = {
             let mute = button(
@@ -229,7 +230,7 @@ impl Axio {
             })
             .when(
                 work::scripted()
-                    && !self.work().running()
+                    && self.project().allows_turn(agent::Mode::ReadOnly)
                     && !self.project().chat().note.trim().is_empty(),
                 |s| s.child(button("fixture", "Run fixture", Icon::Up, Command::Ask, cx)),
             )
@@ -248,9 +249,15 @@ impl Axio {
                     s.child(div().child(keys::hint("⇧⌘↩", "Ctrl+Shift+Enter")))
                 })
                 .aria_label(if cfg!(feature = "voice-local") {
-                    "Ask text · Command Shift Return"
+                    keys::hint(
+                        "Ask text · Command Shift Return",
+                        "Ask text · Control Shift Enter",
+                    )
                 } else {
-                    "Ask about local agents · Command Shift Return"
+                    keys::hint(
+                        "Ask about local agents · Command Shift Return",
+                        "Ask about local agents · Control Shift Enter",
+                    )
                 }),
             )
     }
@@ -259,8 +266,14 @@ impl Axio {
         let busy = self.voice.active.is_some();
         #[cfg(feature = "voice-local")]
         let busy = busy || self.replies.busy() || self.voice.hands_free.is_some();
+        #[cfg(feature = "voice-local")]
+        let agent_draft = self.agent_draft_ready();
+        #[cfg(not(feature = "voice-local"))]
+        let agent_draft = false;
         let context = if busy {
             "VoicePrompt Holding"
+        } else if agent_draft {
+            "VoicePrompt AgentDraft"
         } else {
             "VoicePrompt"
         };

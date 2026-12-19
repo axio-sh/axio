@@ -15,6 +15,29 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Added
 
+- [Review Desktop agent actions](desktop/README.md#ask-about-a-project)
+  one at a time. Inspect each proposed edit or command, approve it once
+  or decline it. Run two read-only turns in separate chats. Use Activity
+  to find waiting reviews and jump to unread replies. ([#214](https://github.com/umbral-au/axio/pull/214))
+- Create files, inspect staged, unstaged and untracked changes, and jump
+  from a patch to the matching line. Add a patch or file selection to a
+  draft with one-step undo. The local voice trial can also send a draft
+  to an agent after a separate opt-in and manual confirmation.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
+- Navigate projects and files by keyboard, resize text between 85% and
+  150% and optionally [recover tabs and pane sizes](desktop/README.md#opt-in-to-project-recovery).
+  The live terminal exposes visible text to accessibility clients.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
+- [Reopen long chats](desktop/README.md#return-to-a-chat) beyond 4 MiB.
+  Search saved questions, step through matches in earlier replies and
+  recall recent prompts while browsing older pages. Optionally remember
+  pinned chats, names and archive choices for seven days per project.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
+- Page through `axio sessions` with `--offset`. Filter with `--search-stdin`
+  or `--select-stdin`. Read redacted, role-tagged messages with
+  `axio sessions export ID --json`. Use `--page latest` for one page
+  and `--page all --snapshot TOKEN` to stream the same history.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
 - Build [Axio Desktop](desktop/README.md) on Linux and Windows as well as
   macOS. Open a file at a line and column, search across unsaved edits,
   switch tabs and review disk changes. Find text in replies, reviews and
@@ -110,6 +133,15 @@ Changes in [#115](https://github.com/umbral-au/axio/pull/115).
 
 ### Fixed
 
+- Exclude session IDs that need redaction from lists and paged exports.
+  They no longer displace chats you can reopen.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
+- Keep unchanged lines between separate edits in Desktop draft review.
+  Change markers now sit in the margin, so they stay out of Find and Copy.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
+- Keep headings inside saved replies from appearing as questions in
+  Desktop. Opening a question from search skips earlier replies quoting it.
+  ([#214](https://github.com/umbral-au/axio/pull/214))
 - Keep undo and redo for each file and chat draft in Axio Desktop after reviewing edits, saving or switching files, chats and projects. ([#209](https://github.com/umbral-au/axio/pull/209))
 
 - Keep the header and composer visible in Axio Desktop when the terminal is open, and stop edit review from tinting the whole file. ([#208](https://github.com/umbral-au/axio/pull/208))

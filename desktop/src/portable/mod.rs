@@ -50,9 +50,11 @@ struct Span {
 struct State {
     focused: Cell<bool>,
     height: Cell<usize>,
+    line: Cell<usize>,
     following: Cell<bool>,
     searching: Cell<bool>,
     spans: RefCell<Vec<Span>>,
+    messages: RefCell<Vec<(Range<usize>, bool)>>,
     links: Rc<Signal<Vec<String>>>,
     changes: Rc<Signal<bool>>,
 }
@@ -101,7 +103,14 @@ impl Editor {
             .collect();
     }
     pub fn prompt_height(&self) -> (Pixels, Pixels) {
-        (px(self.state.height.get().max(20) as f32), px(20.))
+        let line = match self.state.line.get() {
+            0 => 20,
+            n => n,
+        };
+        (
+            px(self.state.height.get().max(line) as f32),
+            px(line as f32),
+        )
     }
     pub fn revision(&self) -> u64 {
         self.raw.borrow().revision
@@ -121,6 +130,21 @@ impl Editor {
         }
         let end = d.text.len();
         d.select(0, end);
+        d.insert(text);
+        self.state.changed(true);
+        true
+    }
+    pub fn selection(&self) -> Option<Range<usize>> {
+        let d = self.raw.borrow();
+        (d.marked.is_none() && !d.range().is_empty()).then(|| d.range())
+    }
+    pub fn append_context(&self, text: &str) -> bool {
+        let mut d = self.raw.borrow_mut();
+        if d.mode != 3 || d.marked.is_some() || text.is_empty() {
+            return false;
+        }
+        let end = d.text.len();
+        d.select(end, end);
         d.insert(text);
         self.state.changed(true);
         true
@@ -175,6 +199,10 @@ impl Editor {
     pub fn cursor(&self) -> usize {
         self.raw.borrow().cursor()
     }
+    pub fn review(&self, review: crate::project::Review, cx: &mut App) {
+        self.set(&review.text, 2, 0, "", cx);
+        self.raw.borrow_mut().review_marks = review.marks;
+    }
     pub fn set(&self, text: &str, mode: i32, cursor: usize, key: &str, _: &mut App) {
         self.raw.borrow_mut().load(key, mode, text, cursor);
     }
@@ -212,6 +240,7 @@ impl Transcript {
     pub fn set(&self, key: &str, blocks: &[Block]) {
         let mut text = String::new();
         let mut spans = vec![];
+        let mut messages = vec![];
         for block in blocks {
             if !text.is_empty() {
                 text.push_str("\n\n");
@@ -234,6 +263,7 @@ impl Transcript {
                 Kind::Code | Kind::Table => CODE,
                 _ => 0,
             };
+            let body = text.len();
             for run in &block.runs {
                 let start = text.len();
                 text.push_str(&run.text);
@@ -244,7 +274,11 @@ impl Transcript {
                     link: run.href.clone(),
                 });
             }
+            if !matches!(block.kind, Kind::Head | Kind::Label | Kind::Rule) && body < text.len() {
+                messages.push((body..text.len(), block.kind == Kind::Prompt));
+            }
         }
+        *self.state.messages.borrow_mut() = messages;
         *self.state.spans.borrow_mut() = spans;
         let mut d = self.raw.borrow_mut();
         let switched = d.key != key;
@@ -269,9 +303,59 @@ impl Transcript {
     pub fn searching(&self, yes: bool) {
         self.state.searching.set(yes)
     }
+    pub fn find_message(&self, query: &str, ordinal: usize) -> (usize, usize) {
+        let mut d = self.raw.borrow_mut();
+        let mut count = 0;
+        let mut current = 0;
+        let selection = d.range();
+        let mut choice = None;
+        for (range, prompt) in self.state.messages.borrow().iter() {
+            for hit in model::matches(&d.text[range.clone()], query) {
+                count += 1;
+                let hit = (range.start + hit.start)..(range.start + hit.end);
+                if ordinal == 0 && hit == selection {
+                    current = count;
+                } else if ordinal == count || (ordinal == usize::MAX && *prompt && choice.is_none())
+                {
+                    current = count;
+                    choice = Some(hit);
+                }
+            }
+        }
+        if let Some(hit) = choice {
+            d.select(hit.start, hit.end);
+        }
+        (count, current)
+    }
+    pub fn find_prompt(&self, query: &str) -> (usize, usize) {
+        let mut d = self.raw.borrow_mut();
+        let hits = model::matches(&d.text, query);
+        let spans = self.state.spans.borrow();
+        let mut prompts = spans.iter().filter(|s| s.prompt).peekable();
+        for (n, hit) in hits.iter().enumerate() {
+            while prompts.peek().is_some_and(|s| s.range.end <= hit.start) {
+                prompts.next();
+            }
+            if prompts
+                .peek()
+                .is_some_and(|s| s.range.start <= hit.start && hit.end <= s.range.end)
+            {
+                d.select(hit.start, hit.end);
+                return (hits.len(), n + 1);
+            }
+        }
+        (hits.len(), 0)
+    }
     pub fn follow(&self) {
         self.state.following.set(true);
         self.raw.borrow_mut().select(0, 0);
+    }
+    pub fn start(&self) {
+        self.state.following.set(false);
+        let mut d = self.raw.borrow_mut();
+        d.select(0, 0);
+        d.scroll = 0;
+        d.reveal = false;
     }
     pub fn latest(&self) {
         self.follow();
@@ -321,6 +405,10 @@ impl Transcript {
             false
         }
     }
+}
+
+pub fn message_count(text: &str, query: &str) -> usize {
+    model::matches(text, query).len()
 }
 
 pub fn matching_lines(text: &str, query: &str, out: &mut [usize]) -> usize {

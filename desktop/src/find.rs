@@ -1,4 +1,6 @@
 use super::*;
+mod pages;
+pub use pages::History;
 #[cfg(axio_appkit)]
 use std::ffi::{c_char, c_void};
 
@@ -21,7 +23,27 @@ unsafe extern "C" {
         step: i32,
         index: *mut usize,
     ) -> usize;
+    fn axio_message_count(s: *const u8, length: usize, needle: *const u8, size: usize) -> usize;
+    fn axio_message_find(
+        view: *mut c_void,
+        s: *const u8,
+        length: usize,
+        ordinal: usize,
+        index: *mut usize,
+    ) -> usize;
     fn axio_transcript_searching(view: *mut c_void, searching: bool);
+}
+
+pub fn message_count(text: &str, query: &str) -> usize {
+    #[cfg(not(axio_appkit))]
+    {
+        crate::portable::message_count(text, query)
+    }
+    // SAFETY: both slices outlive this synchronous call on immutable text.
+    #[cfg(axio_appkit)]
+    unsafe {
+        axio_message_count(text.as_ptr(), text.len(), query.as_ptr(), query.len())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -37,6 +59,7 @@ impl Axio {
         self.output = None;
         self.replacement = None;
         self.find = None;
+        self.page_find = History::default();
         // SAFETY: the attached AppKit scroll view is owned by this window.
         #[cfg(axio_appkit)]
         unsafe {
@@ -48,14 +71,37 @@ impl Axio {
 
     pub fn update_find(&mut self, step: i32) {
         let Some(surface) = self.find else { return };
+        let query = self.find_box.text();
+        self.page_find.check_query(&query);
+        if step == 0 && (self.page_find.busy() || self.page_find.indexed()) {
+            // An immediate Return already handled this field edit.
+            return;
+        }
+        if query.is_empty() {
+            self.find_count.clear();
+            return;
+        }
+        if self.find_pages().is_some() {
+            let ordinal = match step {
+                0 => 1,
+                3 => usize::MAX,
+                _ => 0,
+            };
+            let (count, current) = self.page_matches(&query, ordinal);
+            self.show_matches(count, current, step != 2);
+            return;
+        }
         let raw = match surface {
             Surface::Document => &self.document.raw,
             Surface::Terminal => &self.output.as_ref().unwrap().raw,
             _ => &self.transcript.raw,
         };
-        let query = self.find_box.text();
         #[cfg(not(axio_appkit))]
-        let (count, current) = raw.borrow_mut().find(&query, step);
+        let (count, current) = if step == 3 {
+            self.transcript.find_prompt(&query)
+        } else {
+            raw.borrow_mut().find(&query, step)
+        };
         #[cfg(axio_appkit)]
         let mut current = 0;
         // SAFETY: both views own a native text document. No pointers escape this call.
@@ -69,8 +115,13 @@ impl Axio {
                 &mut current,
             )
         };
-        self.find_count = if query.is_empty() {
-            String::new()
+        self.show_matches(count, current, step != 2);
+    }
+    fn show_matches(&mut self, count: usize, current: usize, announce: bool) {
+        self.find_count = if self.page_find.busy() {
+            "Searching…".into()
+        } else if count == 0 && self.find_pages().is_some() && !self.page_find.indexed() {
+            "Enter to search all".into()
         } else if count == 0 {
             "No matches".into()
         } else if current == 0 {
@@ -78,7 +129,7 @@ impl Axio {
         } else {
             format!("{current} of {count}")
         };
-        if step != 2 && !self.find_count.is_empty() {
+        if announce && !self.find_count.is_empty() {
             #[cfg(axio_appkit)]
             transcript::announce(&self.find_count);
         }
@@ -165,7 +216,10 @@ impl Axio {
                 self.close_find();
                 let field = Editor::new(window, cx);
                 #[cfg(axio_appkit)]
-                Self::reserve(&field.view);
+                {
+                    Self::reserve(&field.view);
+                    field.set_scale(self.text_size.factor());
+                }
                 #[cfg(axio_appkit)]
                 field.view.reserve_action::<CloseFind>();
                 #[cfg(axio_appkit)]
@@ -182,7 +236,10 @@ impl Axio {
             self.close_find();
             let reader = Editor::new(window, cx);
             #[cfg(axio_appkit)]
-            Self::reserve(&reader.view);
+            {
+                Self::reserve(&reader.view);
+                reader.set_scale(self.text_size.factor());
+            }
             #[cfg(axio_appkit)]
             reader.view.reserve_action::<CloseFind>();
             reader.set(&text, 9, usize::MAX, "", cx);
@@ -215,40 +272,54 @@ impl Axio {
                 axio_transcript_searching(self.transcript.raw.as_ptr(), target != Surface::Document)
             };
         }
-        self.update_find(match cmd {
-            Command::ShowReplace => 0,
-            Command::FindNext => 1,
-            Command::FindPrevious => -1,
-            _ => 2,
-        });
-        let this = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = this.update(cx, |app, cx| {
-                if select && let Some(reader) = &app.output {
-                    window.focus(&reader.view.focus_handle(cx), cx);
-                    reader.focus_text();
-                    // SAFETY: the output snapshot owns the read-only native text.
-                    #[cfg(axio_appkit)]
-                    unsafe {
-                        axio_select_output(reader.raw.as_ptr())
-                    };
-                    #[cfg(not(axio_appkit))]
-                    reader.select_all();
-                } else if app.find.is_some() {
-                    window.focus(&app.find_box.view.focus_handle(cx), cx);
-                    if opening {
-                        // SAFETY: the field stays attached for this main-thread call.
-                        #[cfg(axio_appkit)]
-                        unsafe {
-                            axio_focus_query(app.find_box.raw.as_ptr())
-                        }
-                        #[cfg(not(axio_appkit))]
-                        app.find_box.select_all();
-                    } else {
-                        app.find_box.focus_text();
-                    }
-                }
+        if self.find_pages().is_some() && matches!(cmd, Command::FindNext | Command::FindPrevious) {
+            self.step_pages(matches!(cmd, Command::FindNext), window, cx);
+        } else {
+            self.update_find(match cmd {
+                Command::ShowReplace => 0,
+                Command::FindNext => 1,
+                Command::FindPrevious => -1,
+                _ => 2,
             });
-        });
+        }
+        // Set GPUI focus in the same event as opening Find. A keystroke can
+        // arrive before the native field attaches on the following frame.
+        let field = if select {
+            self.output.as_ref().unwrap()
+        } else {
+            &self.find_box
+        };
+        window.focus(&field.view.focus_handle(cx), cx);
+        #[cfg(not(axio_appkit))]
+        {
+            field.focus_text();
+            if select || opening {
+                field.select_all();
+            }
+        }
+        #[cfg(axio_appkit)]
+        {
+            let this = cx.weak_entity();
+            let revision = field.revision();
+            window.on_next_frame(move |window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    if select
+                        && let Some(reader) = &app.output
+                        && reader.focused(window, cx)
+                    {
+                        reader.focus_text();
+                        // SAFETY: the output snapshot owns the read-only native text.
+                        unsafe { axio_select_output(reader.raw.as_ptr()) };
+                    } else if app.find.is_some() && app.find_box.focused(window, cx) {
+                        if opening && revision == app.find_box.revision() {
+                            // SAFETY: the field stays attached for this main-thread call.
+                            unsafe { axio_focus_query(app.find_box.raw.as_ptr()) };
+                        } else {
+                            app.find_box.focus_text();
+                        }
+                    }
+                });
+            });
+        }
     }
 }

@@ -30,6 +30,11 @@ pub fn position_suffix(s: &str) -> Option<(&str, usize, usize)> {
 pub struct Project {
     pub drafts: Option<crate::drafts::Recovery>,
     pub recoverable: bool,
+    pub organization: Option<crate::drafts::Organization>,
+    pub organization_unavailable: bool,
+    pub organized: Vec<crate::saved::Saved>,
+    pub positions: BTreeMap<String, usize>,
+    pub panes: Option<crate::drafts::Panes>,
     pub work: crate::work::Work,
     pub root: PathBuf,
     pub folder: PathBuf,
@@ -42,9 +47,11 @@ pub struct Project {
     pub collapsed: bool,
     pub dock: Option<Dock>,
     pub review: bool,
-    pub catalog: Option<Vec<crate::saved::Saved>>,
+    pub catalog: Option<crate::saved::Page>,
+    pub saved_matches: Option<(String, crate::saved::Page)>,
     pub loading: bool,
     pub comparing: bool,
+    pub change_scope: crate::changes::Scope,
     pub snapshot: Option<Result<crate::changes::Snapshot, &'static str>>,
     pub patch: Option<usize>,
     pub stale: bool,
@@ -66,20 +73,80 @@ pub struct Chat {
     pub note: String,
     pub title: String,
     pub unread: bool,
+    pub custom_title: String,
+    pub remember_pending: bool,
     pub pinned: bool,
     pub archived: bool,
     pub transcript: Option<Vec<crate::saved::Part>>,
+    pub earlier_parts: usize,
+    pub saved_cursor: Option<crate::saved::Cursor>,
+    pub saved_recall: Vec<String>,
 }
 
+const RECENT_PARTS: usize = 200;
+
 impl Chat {
+    pub fn saved_code_link(&self, part: usize, block: usize) -> String {
+        let mut link = format!("axio:saved-code/{part}/{block}");
+        if let Some(c) = &self.saved_cursor {
+            link.push_str(&format!("/{}/{}", c.page, c.snapshot));
+        }
+        link
+    }
+
+    pub fn saved_start(&self) -> usize {
+        self.transcript.as_ref().map_or(0, |parts| {
+            parts
+                .len()
+                .saturating_sub(RECENT_PARTS)
+                .saturating_sub(self.earlier_parts)
+        })
+    }
+
+    pub fn earlier(&mut self, before: usize) -> bool {
+        if before == 0 || before != self.saved_start() {
+            return false;
+        }
+        self.earlier_parts += before.min(RECENT_PARTS);
+        true
+    }
+
+    pub fn reveal_prompt(&mut self, query: &str) {
+        let start = self.saved_start();
+        if let Some(parts) = &self.transcript
+            && let Some(at) = parts[..start].iter().position(|part|
+                matches!(part, crate::saved::Part::Question(text) if text.to_lowercase().contains(query))
+            )
+        {
+            self.earlier_parts += ((start - at).div_ceil(RECENT_PARTS) * RECENT_PARTS).min(start);
+        }
+    }
+
     // Follow the transcript order, including spoken and restored questions.
     // Drafts and answers never enter recall.
     pub fn prompts(&self) -> Vec<&str> {
+        self.questions(false)
+    }
+
+    pub fn recall(&self) -> Vec<&str> {
+        self.questions(true)
+    }
+
+    fn questions(&self, recall: bool) -> Vec<&str> {
+        use crate::saved::Part;
         let mut questions = Vec::new();
-        if let Some(parts) = &self.transcript {
-            for part in parts.iter().skip(parts.len().saturating_sub(200)) {
-                if let crate::saved::Part::Question(text) = part {
-                    questions.push(text.as_str());
+        if recall && self.saved_cursor.is_some() {
+            questions.extend(self.saved_recall.iter().map(String::as_str));
+        } else if let Some(parts) = &self.transcript {
+            for part in parts {
+                match part {
+                    Part::Question(text) => questions.push(text.as_str()),
+                    Part::Fragment {
+                        question: true,
+                        text,
+                        ..
+                    } if !recall => questions.push(text.as_str()),
+                    _ => {}
                 }
             }
         }
@@ -153,6 +220,9 @@ impl Chat {
         !self.agent.history.is_empty() || self.transcript.is_some()
     }
     pub fn label(&self) -> String {
+        if !self.custom_title.is_empty() {
+            return self.custom_title.clone();
+        }
         if !self.title.is_empty() {
             return self.title.clone();
         }
@@ -282,7 +352,7 @@ impl Project {
         self.chat_mut().unread = false;
         self.work.expanded = false;
     }
-    pub fn restore(&mut self, row: crate::saved::Saved, text: String) -> usize {
+    pub fn restore(&mut self, row: crate::saved::Saved, parts: Vec<crate::saved::Part>) -> usize {
         if let Some(i) = self
             .work
             .chats
@@ -293,9 +363,10 @@ impl Project {
         }
         let mut chat = Chat {
             title: row.title,
-            transcript: Some(crate::saved::timeline(&text)),
+            transcript: Some(parts),
             ..Default::default()
         };
+        self.apply_organization(&mut chat, &row.id);
         chat.agent.session = Some(row.id);
         self.work.chats.push(chat);
         self.work.chats.len() - 1
@@ -317,6 +388,27 @@ impl Project {
             self.new_chat();
         }
     }
+    pub fn saved_page(&self, query: &str) -> Option<&crate::saved::Page> {
+        if query.is_empty() {
+            self.catalog.as_ref()
+        } else {
+            self.saved_matches
+                .as_ref()
+                .filter(|(q, _)| q == query)
+                .map(|(_, page)| page)
+        }
+    }
+
+    pub fn saved_hit(&self, chat: &Chat, query: &str) -> bool {
+        !query.is_empty()
+            && chat.saved_cursor.is_some()
+            && self.saved_page(query).is_some_and(|page| {
+                page.rows
+                    .iter()
+                    .any(|row| Some(&row.id) == chat.agent.session.as_ref())
+            })
+    }
+
     pub fn matching(&self, query: &str, archived: bool) -> Vec<usize> {
         let query = query.trim().to_lowercase();
         let project_match = self.root.to_string_lossy().to_lowercase().contains(&query);
@@ -330,7 +422,8 @@ impl Project {
                 chat.archived == archived
                     && (project_match
                         || chat.label().to_lowercase().contains(&query)
-                        || chat.prompt_preview(&query).is_some())
+                        || chat.prompt_preview(&query).is_some()
+                        || self.saved_hit(chat, &query))
             })
             .map(|(i, _)| i)
             .collect();
@@ -398,6 +491,35 @@ impl Project {
         self.folder = folder.to_owned();
         Ok(())
     }
+    pub fn create_file(&mut self, name: &str) -> io::Result<()> {
+        let path = Path::new(name);
+        if self.root.as_os_str().is_empty()
+            || name.len() > 4096
+            || name.trim() != name
+            || !visible(path)
+            || relative_name(path) != name
+            || !name.split('/').all(crate::disk::windows_name)
+        {
+            return Err(problem("Use a visible project path such as src/notes.txt."));
+        }
+        let folder = path.parent().ok_or_else(|| problem("Enter a file name."))?;
+        let parent = self.root.join(folder);
+        if !parent.is_dir() || parent.canonicalize()? != parent {
+            return Err(problem("Choose an existing folder inside this project."));
+        }
+        if self.buffers.contains_key(name) {
+            return Err(problem("That file already has an open tab."));
+        }
+        // Exclusive creation is the only write. Never truncate a file that appeared while typing.
+        drop(crate::disk::create(&self.root.join(path))?);
+        self.stale = true;
+        self.select(name)?;
+        self.review = false;
+        self.work.expanded = false;
+        self.dock = Some(Dock::Editor);
+        let _ = self.browse(folder);
+        Ok(())
+    }
     pub fn select(&mut self, name: &str) -> io::Result<()> {
         if self.root.as_os_str().is_empty() {
             return Err(problem("Open a project first."));
@@ -415,12 +537,15 @@ impl Project {
             };
             buffer.conflict = Some(Conflict::Unavailable);
         }
+        self.activate_file(name);
+        Ok(())
+    }
+    pub(super) fn activate_file(&mut self, name: &str) {
         if !self.tabs.iter().any(|tab| tab == name) {
             self.tabs.push(name.into());
             self.closed.retain(|tab| tab != name);
         }
         self.active = Some(name.into());
-        Ok(())
     }
     pub fn adjacent(&self, forward: bool) -> Option<&str> {
         let active = self.active.as_ref()?;
@@ -456,6 +581,10 @@ impl Project {
     }
     fn load(&mut self, name: &str) -> io::Result<()> {
         let text = read_text(&regular(&self.root, name)?)?;
+        self.install_text(name, text);
+        Ok(())
+    }
+    pub(super) fn install_text(&mut self, name: &str, text: String) {
         self.buffers.insert(
             name.into(),
             Buffer {
@@ -465,7 +594,6 @@ impl Project {
                 text,
             },
         );
-        Ok(())
     }
     pub fn reload(&mut self) -> io::Result<()> {
         let name = self
@@ -574,34 +702,48 @@ pub fn save_copy(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-// Show one replacement block, including intervening unchanged lines.
-pub fn diff(original: &str, working: &str) -> String {
-    let a: Vec<_> = original.split_inclusive('\n').collect();
-    let b: Vec<_> = working.split_inclusive('\n').collect();
-    let first = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-    let tail = a[first..]
-        .iter()
-        .rev()
-        .zip(b[first..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut result = String::new();
-    for (mark, lines) in [
-        ("  ", &a[..first]),
-        ("- ", &a[first..a.len() - tail]),
-        ("+ ", &b[first..b.len() - tail]),
-        ("  ", &a[a.len() - tail..]),
-    ] {
-        for line in lines {
-            result.push_str(mark);
-            result.push_str(line);
-            if !line.ends_with('\n') {
-                result.push_str(" ⏎ missing\n")
-            }
-        }
-    }
-    result
+// The view's text is the selectable content. Neither Find nor Copy sees
+// a change marker, even when the source itself starts with "+ " or "- ".
+pub struct Review {
+    pub text: String,
+    // One ASCII tag per logical line. Bit 7 denotes a missing line ending.
+    pub marks: Vec<u8>,
 }
+
+pub const NO_EOL: u8 = 0x80;
+
+fn review_lines(s: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (i, c) in s.match_indices(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        if c == "\r" && s[i + 1..].starts_with('\n') {
+            continue;
+        }
+        let end = i + c.len();
+        lines.push(&s[start..end]);
+        start = end;
+    }
+    if start < s.len() {
+        lines.push(&s[start..]);
+    }
+    lines
+}
+
+pub fn diff(original: &str, working: &str) -> Review {
+    let rows = crate::changes::line_edits(&review_lines(original), &review_lines(working));
+    let mut text = String::new();
+    let mut marks = Vec::with_capacity(rows.len());
+    for (tag, line) in rows {
+        if marks.last().is_some_and(|mark| mark & NO_EOL != 0) {
+            text.push('\n');
+        }
+        text.push_str(line);
+        let ended = line.ends_with(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']);
+        marks.push(if ended { tag } else { tag | NO_EOL });
+    }
+    Review { text, marks }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,11 +954,36 @@ pub(crate) fn fixture() -> Fixture {
 
 #[cfg(test)]
 #[test]
-fn diff_keeps_unchanged_suffix_and_reports_added_lines() {
-    assert_eq!(
-        diff("one\ntwo\nthree\n", "one\n2\n2b\nthree\n"),
-        "  one\n- two\n+ 2\n+ 2b\n  three\n"
+fn independent_edits_keep_middle_lines_once() {
+    let review = diff(
+        "one\n+ literal\ntwo\n雪\nlast\n",
+        "new\n+ literal\ntwo\n雪\nend\n",
     );
+    assert_eq!(review.text, "one\nnew\n+ literal\ntwo\n雪\nlast\nend\n");
+    assert_eq!(review.marks, b"-+   -+");
+}
+
+#[cfg(test)]
+#[test]
+fn diff_keeps_unchanged_suffix_and_reports_added_lines() {
+    let review = diff("one\ntwo\nthree\n", "one\n2\n2b\nthree\n");
+    assert_eq!(review.text, "one\ntwo\n2\n2b\nthree\n");
+    assert_eq!(review.marks, b" -++ ");
+}
+
+#[cfg(test)]
+#[test]
+fn review_keeps_line_endings_and_marks_missing_newlines_outside_the_source() {
+    let review = diff("a\r\nb\rc\u{2028}d\u{85}old", "a\r\nb\rc\u{2028}d\u{85}new");
+    assert_eq!(review.text, "a\r\nb\rc\u{2028}d\u{85}old\nnew");
+    assert_eq!(&review.marks[..4], b"    ");
+    assert_eq!(&review.marks[4..], [b'-' | NO_EOL, b'+' | NO_EOL]);
+    assert_eq!(diff("", "\n").marks, b"+");
+    assert_eq!(diff("x", "").marks, [b'-' | NO_EOL]);
+    assert!(diff("", "").marks.is_empty());
+    let review = diff("x\n- item", "x\n- item");
+    assert_eq!(review.text, "x\n- item");
+    assert_eq!(review.marks, [b' ', b' ' | NO_EOL]);
 }
 
 #[cfg(test)]
@@ -935,18 +1102,24 @@ fn reopening_a_saved_chat_leaves_a_draft_in_its_original_chat() {
         state: "ready",
         turns: 2,
     };
-    let i = p.restore(row.clone(), "first export".into());
+    let i = p.restore(
+        row.clone(),
+        vec![crate::saved::Part::Reply("first export".into())],
+    );
     assert_eq!(p.selected, 0);
     assert_eq!(p.chat().note, "not sent");
     p.choose_chat(i);
     assert_eq!(p.chat().agent.session.as_deref(), Some("local-01"));
     assert_eq!(
         p.chat().transcript.as_ref().unwrap(),
-        &[crate::saved::Part::Text("first export".into())]
+        &[crate::saved::Part::Reply("first export".into())]
     );
     assert_eq!(p.chat().label(), "Night shift");
     p.chat_mut().note = "follow-up".into();
-    assert_eq!(p.restore(row, "second export".into()), i);
+    assert_eq!(
+        p.restore(row, vec![crate::saved::Part::Reply("second export".into())]),
+        i
+    );
     assert_eq!(p.chat().note, "follow-up");
     assert_eq!(p.work.chats.len(), 2);
 }
@@ -1053,4 +1226,95 @@ pub(super) fn relative_name(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[test]
+fn new_file_opens_in_the_editor_without_writing_existing_drafts() {
+    let root = fixture();
+    let mut p = Project::open(&root).unwrap();
+    p.select("README.md").unwrap();
+    p.edit("unsaved".into());
+    p.create_file("src/の Notes.rs").unwrap();
+    assert_eq!(p.tabs, ["README.md", "src/の Notes.rs"]);
+    assert!(p.editing() && p.current().unwrap().text.is_empty() && !p.current().unwrap().dirty());
+    assert_eq!(p.buffers["README.md"].text, "unsaved");
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "read me"
+    );
+    assert!(p.entries.iter().any(|(name, _)| name == "src/の Notes.rs"));
+    p.edit("first".into());
+    p.save().unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("src/の Notes.rs")).unwrap(),
+        "first"
+    );
+    fs::remove_file(root.join("src/の Notes.rs")).unwrap();
+    assert!(p.create_file("src/の Notes.rs").is_err());
+    assert!(!root.join("src/の Notes.rs").exists());
+}
+
+#[test]
+fn new_file_rejects_existing_hidden_linked_missing_or_ambiguous_destinations() {
+    let root = fixture();
+    let outside = fixture();
+    let mut p = Project::open(&root).unwrap();
+    for name in [
+        "",
+        "   ",
+        "README.md",
+        "src//double",
+        "nested/missing",
+        "src/.hidden",
+        "src/../escape",
+        ".git/config",
+        "/abs",
+        "src/bad\nname",
+        "C:/outside",
+        "src/stream:target",
+    ] {
+        assert!(p.create_file(name).is_err(), "{name:?}");
+        assert!(p.tabs.is_empty());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&*outside, root.join("alias")).unwrap();
+        assert!(p.create_file("alias/escaped").is_err());
+    }
+    assert!(!outside.join("escaped").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "read me"
+    );
+    assert!(!root.join("nested").exists());
+    assert!(Project::default().create_file("without-a-project").is_err());
+}
+
+#[test]
+fn older_saved_prompts_can_be_revealed_without_turning_replies_into_prompts() {
+    use crate::saved::Part::*;
+    let mut chat = Chat {
+        transcript: Some(
+            (0..205)
+                .flat_map(|i| {
+                    [
+                        Question(format!("Question {i} ☃")),
+                        Reply(format!("Reply {i}")),
+                    ]
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    assert_eq!(chat.saved_start(), 210);
+    assert!(chat.prompt_preview("question 3 ☃").is_some());
+    assert!(chat.prompt_preview("reply 3").is_none());
+    assert!(!chat.earlier(1));
+    assert!(chat.earlier(210));
+    assert_eq!(chat.saved_start(), 10);
+    assert!(!chat.earlier(210));
+    chat.reveal_prompt("question 3 ☃");
+    assert_eq!(chat.saved_start(), 0);
+    assert!(!chat.earlier(0));
+    assert_eq!(chat.prompts().last().copied(), Some("Question 204 ☃"));
 }

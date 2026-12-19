@@ -663,8 +663,23 @@ impl Store {
     /// header cannot be read are passed over. Nothing is created or
     /// changed, and no lock is held when it returns.
     pub fn sessions(&self, workspace: &str, limit: usize) -> Result<Listing, Error> {
+        self.session_page_matching(workspace, 0, limit, |_| true)
+    }
+
+    /// Filter IDs before opening logs. Skip the newest matching sessions
+    /// in this workspace before reading summaries. Ties use the session ID.
+    pub fn session_page_matching(
+        &self,
+        workspace: &str,
+        offset: usize,
+        limit: usize,
+        include: impl Fn(&str) -> bool,
+    ) -> Result<Listing, Error> {
         let mut found = Vec::new();
         for id in self.ids()? {
+            if !include(&id) {
+                continue;
+            }
             let Ok(path) = self.path(&id, "jsonl") else {
                 continue;
             };
@@ -675,10 +690,11 @@ impl Store {
             }
         }
         found.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
-        let more = found.len().saturating_sub(limit);
-        found.truncate(limit);
+        let more = found.len().saturating_sub(offset).saturating_sub(limit);
         let sessions = found
             .into_iter()
+            .skip(offset)
+            .take(limit)
             .map(|(modified, id, header)| self.summary(id, header, modified))
             .collect();
         Ok(Listing { sessions, more })

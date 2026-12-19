@@ -20,6 +20,8 @@ mod config;
 mod context_use;
 #[path = "cli/controls.rs"]
 mod controls;
+#[path = "cli/desktop.rs"]
+mod desktop;
 #[path = "cli/endpoints.rs"]
 mod endpoints;
 #[path = "cli/environment.rs"]

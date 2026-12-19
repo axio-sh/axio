@@ -266,8 +266,13 @@ Examples:
   --json       Print JSON
   -h, --help   Show this help";
 
-pub(crate) const SESSIONS: &str = "Usage: axio sessions [--search TEXT] [--limit N] [--json]
+pub(crate) const SESSIONS: &str =
+    "Usage: axio sessions [--search TEXT | --search-stdin | --select-stdin] [--offset N] [--limit N] [--json]
        axio sessions export (ID | --latest) [--full] [--output FILE]
+       axio sessions export (ID | --latest) --json
+       axio sessions export ID --json --page (N | latest)
+           [--snapshot TOKEN] [--search-stdin] [--with-recall]
+       axio sessions export ID --json --page all --snapshot TOKEN
 
 List this folder's sessions, newest first: id, when each was last
 written in UTC, turns and first prompt. Reads the logs only and opens
@@ -281,27 +286,41 @@ Examples:
 
   --search TEXT  Only sessions with a prompt that contains TEXT,
                  ignoring case
+  --select-stdin Select 1–128 unique session IDs by lowercase SHA-256 hash, one per line from a pipe
+  --search-stdin Read the phrase from a pipe (one line, up to 4096 bytes)
+  --offset N     Skip N matching sessions before applying the limit
   --limit N      List at most N sessions (default 50)
   --json         One JSON object per line: id, modified, turns,
                  partial, state and first
   -h, --help     Show this help
-  export         Write a session as Markdown; see
+  export         Write Markdown or redacted JSON. See
                  axio sessions export --help";
 
 pub(crate) const EXPORT: &str =
     "Usage: axio sessions export (ID | --latest) [--full] [--output FILE]
+       axio sessions export (ID | --latest) --json
+       axio sessions export ID --json --page (N | latest)
+           [--snapshot TOKEN] [--search-stdin] [--with-recall]
+       axio sessions export ID --json --page all --snapshot TOKEN
 
-Write a session as Markdown to stdout: each prompt, reply and tool call
-of its active branch. Credentials are redacted; reasoning and settings
-are left out.
+Write the active branch of a session to stdout as Markdown by default.
+Include prompts, replies and tool calls. Credentials are redacted.
+Reasoning and settings are omitted.
 
 Examples:
   axio sessions export --latest
   axio sessions export --latest --full -o session.md
   axio sessions export ID > session.md
+  axio sessions export --latest --json
 
   ID | --latest  The session by id, unique start or log path, or the
                  latest in this folder
+  --json         Write redacted, role-tagged parts to stdout only
+  --page N       Read one page by exact ID, starting at 1, or latest
+  --page all     Stream one JSON line per page with --snapshot and no recall
+  --snapshot TOKEN  Keep the same history across page reads
+  --search-stdin With --page latest, look for a piped question phrase
+  --with-recall  Include up to 64 recent prompts on a paged read
   --full         Add each call's arguments and output
   -o, --output FILE
                  Write a new file instead; an existing one is kept
@@ -340,7 +359,10 @@ pub(crate) fn asked(command: &str, args: &[Option<&str>]) -> Option<&'static str
             return false;
         }
         value = command == "sessions"
-            && matches!(arg, Some("--search" | "--limit" | "--output" | "-o"));
+            && matches!(
+                arg,
+                Some("--search" | "--offset" | "--limit" | "--output" | "-o")
+            );
         matches!(arg, Some("-h" | "--help"))
     });
     if !requested {

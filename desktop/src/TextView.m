@@ -1,4 +1,5 @@
 #import "Match.h"
+#import "TextScale.h"
 
 extern void axio_text_changed(void *context, bool edited);
 
@@ -13,6 +14,7 @@ extern void axio_text_changed(void *context, bool edited);
 
 @interface AxioTextView : NSTextView
 @property(nonatomic) void *context;
+@property(nonatomic) CGFloat textScale;
 @property(nonatomic) BOOL draft;
 @property(nonatomic) BOOL agent;
 @property(nonatomic) uint64_t stamp;
@@ -21,6 +23,7 @@ extern void axio_text_changed(void *context, bool edited);
 @property(nonatomic) NSUInteger column;
 @property(nonatomic) BOOL field;
 @property(nonatomic, readonly) NSData *lineStarts;
+@property(nonatomic, copy) NSData *reviewMarks;
 @property(nonatomic, copy) NSArray<NSString *> *prompts;
 @end
 
@@ -51,6 +54,7 @@ extern void axio_text_changed(void *context, bool edited);
     _stamp++;
     _revision++;
     _prompts=nil;
+    _reviewMarks=nil;
     _starts=nil;
     _distance=0;
     [self breakUndoCoalescing];
@@ -266,6 +270,19 @@ static NSUInteger lineAt(NSData *lines, NSUInteger cursor) {
     return left;
 }
 
+// Mirrors project::Review. The high bit marks a line without a terminator.
+static NSString *reviewLabel(uint8_t mark) {
+    NSString *sign=(mark&0x7f)=='+'?@"+":(mark&0x7f)=='-'?@"−":@"";
+    return mark&0x80?[sign stringByAppendingString:@" EOF"]:sign;
+}
+static NSColor *reviewInk(uint8_t mark) {
+    switch (mark&0x7f) {
+        case '+': return [NSColor colorWithSRGBRed:.58 green:.92 blue:.74 alpha:1];
+        case '-': return [NSColor colorWithSRGBRed:1 green:.68 blue:.69 alpha:1];
+        default: return [NSColor colorWithWhite:.68 alpha:1];
+    }
+}
+
 @interface AxioLines : NSRulerView
 @end
 @implementation AxioLines
@@ -287,16 +304,26 @@ static NSUInteger lineAt(NSData *lines, NSUInteger cursor) {
     NSData *lines=text.lineStarts;
     const NSUInteger *starts=lines.bytes;
     NSUInteger current=lineAt(lines,text.selectedRange.location);
-    NSFont *font=[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    NSFont *font=[NSFont monospacedDigitSystemFontOfSize:11*text.textScale weight:NSFontWeightRegular];
     for (NSUInteger i=lineAt(lines,chars.location)-1; i<lines.length/sizeof(NSUInteger); i++) {
         NSUInteger start=starts[i];
         if (start>NSMaxRange(chars)) break;
         NSRect box=start==text.string.length ? layout.extraLineFragmentRect :
             [layout lineFragmentRectForGlyphAtIndex:[layout glyphIndexForCharacterAtIndex:start] effectiveRange:NULL];
         NSPoint point=[self convertPoint:NSMakePoint(0,NSMidY(box)+origin.y) fromView:text];
-        NSString *label=[NSString stringWithFormat:@"%lu",i+1];
-        NSDictionary *style=@{NSFontAttributeName:font, NSForegroundColorAttributeName:
-            (i+1==current ? text.insertionPointColor : [NSColor colorWithWhite:.57 alpha:1])};
+        NSString *label;
+        NSColor *ink;
+        if (text.reviewMarks) {
+            if (i>=text.reviewMarks.length) break;
+            uint8_t tag=((const uint8_t *)text.reviewMarks.bytes)[i];
+            label=reviewLabel(tag);
+            if (!label.length) continue;
+            ink=reviewInk(tag);
+        } else {
+            label=[NSString stringWithFormat:@"%lu",i+1];
+            ink=i+1==current ? text.insertionPointColor : [NSColor colorWithWhite:.57 alpha:1];
+        }
+        NSDictionary *style=@{NSFontAttributeName:font, NSForegroundColorAttributeName:ink};
         NSSize size=[label sizeWithAttributes:style];
         [label drawAtPoint:NSMakePoint(self.bounds.size.width-size.width-3,floor(point.y-size.height/2))
             withAttributes:style];
@@ -329,6 +356,7 @@ void *axio_text_create(void *context) {
     scroll.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     scroll.borderType=NSNoBorder;
     AxioTextView *text=[[AxioTextView alloc] initWithFrame:scroll.contentView.bounds];
+    text.textScale=1;
     text.context=context;
     text.richText=NO;
     text.importsGraphics=NO;
@@ -407,6 +435,23 @@ bool axio_draft_insert(void *view, uint64_t stamp, const char *s, size_t length)
     NSUndoManager *history=text.undoManager;
     if (!value || history.groupingLevel) return false;
     [text replaceRange:text.selectedRange withDraft:value];
+    return text.stamp!=stamp;
+}
+bool axio_selection(void *view, size_t *start, size_t *end) {
+    AxioTextView *text=textView(view);
+    if (text.hasMarkedText || text.selectedRanges.count!=1 || !text.selectedRange.length) return false;
+    NSRange selection=text.selectedRange;
+    *start=[[text.string substringToIndex:selection.location] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    *end=*start+[[text.string substringWithRange:selection] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    return true;
+}
+bool axio_append_context(void *view, const char *s, size_t length) {
+    AxioTextView *text=textView(view);
+    if (!text.agent || !text.editable || text.hasMarkedText || text.undoManager.groupingLevel || !length) return false;
+    NSString *value=[[NSString alloc] initWithBytes:s length:length encoding:NSUTF8StringEncoding];
+    if (!value) return false;
+    uint64_t stamp=text.stamp;
+    [text replaceRange:NSMakeRange(text.string.length,0) withDraft:value];
     return text.stamp!=stamp;
 }
 void axio_prompt_history(void *view,const char *bytes,size_t length) {
@@ -503,6 +548,29 @@ bool axio_jump_line(void *view,size_t line) {
 void axio_text_forget(void *view,const char *key) {
     [textView(view) forget:@(key)];
 }
+static void sizeRuler(AxioTextView *text) {
+    CGFloat width=text.reviewMarks || text.lineStarts.length/sizeof(NSUInteger)>9999 ? 56 : 36;
+    text.enclosingScrollView.verticalRulerView.ruleThickness=ceil(width*text.textScale);
+}
+
+static void applyFont(AxioTextView *text) {
+    CGFloat scale=text.textScale;
+    text.font=text.field?[NSFont systemFontOfSize:13*scale]:
+        text.draft?[NSFont systemFontOfSize:15*scale]:
+        [NSFont monospacedSystemFontOfSize:14*scale weight:NSFontWeightRegular];
+    if (text.field) text.textContainerInset=NSMakeSize(4,MAX(1,floor((32-ceil(text.font.ascender-text.font.descender))/2)));
+}
+
+void axio_text_scale(void *view,double scale) {
+    AxioTextView *text=textView(view);
+    if (text.textScale==scale) return;
+    AxioReadingPosition at=readingPosition(text);
+    text.textScale=scale;
+    applyFont(text);
+    if (text.enclosingScrollView.rulersVisible) sizeRuler(text);
+    restoreReadingPosition(text,at);
+}
+
 void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor,const char *key) {
     AxioTextView *text=textView(view);
     [text setAside];
@@ -511,13 +579,13 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
     text.textContainerInset=text.field?NSMakeSize(4,7):NSMakeSize(11,12);
     text.draft=mode==0||text.agent||text.field;
     text.editable=mode!=2 && mode!=9;
-    text.accessibilityLabel=mode==12?@"Find text in project":mode==11?@"Replace with":mode==10?@"Search agent activity":mode==9?@"Terminal output":mode==7?@"File name or path, optional line and column":mode==8?@"Search commands":mode==6?@"Find":mode==4?@"Search chats":mode==5?@"Chat name":text.agent?@"Agent prompt":mode==0?@"Draft":(mode==1?@"File editor":@"Review edits");
+    text.accessibilityLabel=mode==16?@"Search changed lines":mode==15?@"Search settings":mode==14?@"New file path":mode==12?@"Find text in project":mode==11?@"Replace with":mode==10?@"Search agent activity":mode==9?@"Terminal output":mode==7?@"File name or path, optional line and column":mode==8?@"Search commands":mode==6?@"Find":mode==4?@"Search chats":mode==5?@"Chat name":text.agent?@"Agent prompt":mode==0?@"Draft":(mode==1?@"File editor":@"Review edits");
     NSColor *bg=text.draft?[NSColor colorWithSRGBRed:27/255. green:29/255. blue:35/255. alpha:1]:
         [NSColor colorWithSRGBRed:18/255. green:20/255. blue:26/255. alpha:1];
     text.backgroundColor=bg;
     text.enclosingScrollView.backgroundColor=bg;
     text.string=[[NSString alloc] initWithBytes:s length:length encoding:NSUTF8StringEncoding];
-    text.font=text.field?[NSFont systemFontOfSize:13]:text.draft?[NSFont systemFontOfSize:15]:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
+    applyFont(text);
     text.textColor=[NSColor colorWithSRGBRed:.88 green:.90 blue:.95 alpha:1];
     // Replacing the string keeps the first character's attributes, so a
     // review that opens with a changed line would tint everything after it.
@@ -525,29 +593,14 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
     NSMutableDictionary *typing=[text.typingAttributes mutableCopy];
     [typing removeObjectForKey:NSBackgroundColorAttributeName];
     text.typingAttributes=typing;
-    if (mode==2) {
-        NSString *source=text.string;
-        [text.textStorage beginEditing];
-        [source enumerateSubstringsInRange:NSMakeRange(0,source.length)
-          options:NSStringEnumerationByLines usingBlock:^(NSString *line,NSRange range,NSRange whole,BOOL *stop){
-            if ([line hasPrefix:@"+ "]||[line hasPrefix:@"- "]) {
-                BOOL add=[line hasPrefix:@"+"];
-                NSColor *ink=add?[NSColor colorWithSRGBRed:.58 green:.92 blue:.74 alpha:1]:
-                    [NSColor colorWithSRGBRed:1 green:.68 blue:.69 alpha:1];
-                [text.textStorage addAttribute:NSForegroundColorAttributeName value:ink range:range];
-                [text.textStorage addAttribute:NSBackgroundColorAttributeName value:[ink colorWithAlphaComponent:.11] range:range];
-            }
-        }];
-        [text.textStorage endEditing];
-    }
     NSScrollView *pane=text.enclosingScrollView;
-    if (mode==1) {
+    if (mode==1 || mode==2) {
         if (!pane.hasVerticalRuler) {
             pane.verticalRulerView=[[AxioLines alloc] initWithScrollView:pane orientation:NSVerticalRuler];
             pane.hasVerticalRuler=YES;
             pane.verticalRulerView.clientView=text;
         }
-        pane.verticalRulerView.ruleThickness=text.lineStarts.length/sizeof(NSUInteger)>9999 ? 56 : 36;
+        sizeRuler(text);
         [pane.verticalRulerView setNeedsDisplay:YES];
     }
     pane.rulersVisible=mode==1;
@@ -555,6 +608,28 @@ void axio_text_set(void *view,const char *s,size_t length,int mode,size_t cursor
     [text scrollRangeToVisible:text.selectedRange];
     [text resume:@(key)];
     [text setNeedsDisplay:YES];
+}
+
+void axio_review_lines(void *view, const uint8_t *marks, size_t count) {
+    AxioTextView *text=textView(view);
+    text.reviewMarks=[NSData dataWithBytes:marks length:count];
+    NSString *source=text.string;
+    [text.textStorage beginEditing];
+    __block NSUInteger row=0;
+    [source enumerateSubstringsInRange:NSMakeRange(0,source.length)
+      options:NSStringEnumerationByLines|NSStringEnumerationSubstringNotRequired
+      usingBlock:^(NSString *line,NSRange range,NSRange whole,BOOL *stop) {
+        if (row>=count) { *stop=YES; return; }
+        uint8_t tag=marks[row++]&0x7f;
+        if (tag!='+' && tag!='-') return;
+        NSColor *ink=reviewInk(tag);
+        [text.textStorage addAttribute:NSForegroundColorAttributeName value:ink range:range];
+        [text.textStorage addAttribute:NSBackgroundColorAttributeName value:[ink colorWithAlphaComponent:.11] range:range];
+    }];
+    [text.textStorage endEditing];
+    sizeRuler(text);
+    text.enclosingScrollView.rulersVisible=YES;
+    [text.enclosingScrollView.verticalRulerView setNeedsDisplay:YES];
 }
 
 // Separate adjacent words at a caret, without changing literal selection replacements.

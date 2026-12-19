@@ -269,7 +269,7 @@ impl Axio {
             chat.cursor = 0;
             self.display_chat(window, cx);
         } else {
-            self.editor.set_prompts(&self.project().chat().prompts());
+            self.editor.set_prompts(&self.project().chat().recall());
         }
         self.replies.pending = Some(request);
         self.transcript.follow();

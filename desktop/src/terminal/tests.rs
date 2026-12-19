@@ -30,8 +30,13 @@ fn real_shell_owns_a_tty_in_project_and_handles_resize_interrupt_and_exit() {
     until(&mut t, "read me");
     until(&mut t, "16 86");
     t.resize(19, 76);
-    t.send(b"cd src; stty size; sleep 20\r").unwrap();
+    // The interactive shell can reclaim the terminal between two jobs.
+    // Keep the resize probe and the sleep in one foreground process group
+    // so Ctrl+C cannot land between them.
+    t.send(b"cd src; /bin/sh -c 'stty size; exec sleep 20'\r")
+        .unwrap();
     until(&mut t, "19 76");
+    assert!(!t.idle(), "the foreground job must still own the terminal");
     t.send(&[3]).unwrap();
     t.send(b"cat clock.rs\r").unwrap();
     until(&mut t, "before");

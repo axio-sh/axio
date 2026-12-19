@@ -1,5 +1,5 @@
-// Recovery is a lease for one project and window. Only draft text crosses
-// the boundary. Nothing here can run an agent or save a project file.
+// Recovery is a lease for one project and window. Chat organization uses
+// a separate opt-in and lease. Nothing here can run an agent or save a project file.
 use crate::project::{self, Buffer, Project};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod chats;
+pub use chats::Organization;
 mod controls;
+mod layout;
+use layout::Layout;
+pub use layout::Panes;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +27,7 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DISK: u64 = 26 * 1024 * 1024;
 const MAX_COUNT: usize = 128;
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -86,13 +91,64 @@ fn safe_file(path: &Path, meta: &fs::Metadata) -> bool {
     crate::disk::single(path, meta) && private(meta, 0o077)
 }
 
-fn folder(data: &Path, root: &Path) -> PathBuf {
-    data.join("desktop/drafts")
-        .join(fingerprint(root.as_os_str().as_encoded_bytes()))
+#[derive(Clone, Copy)]
+struct Location(&'static str, &'static str);
+const DRAFT_FILE: Location = Location("desktop/drafts", "drafts.json");
+const CHAT_FILE: Location = Location("desktop/chats", "chats.json");
+
+impl Location {
+    fn path(self, data: &Path, root: &Path) -> PathBuf {
+        data.join(self.0)
+            .join(fingerprint(root.as_os_str().as_encoded_bytes()))
+            .join(self.1)
+    }
+    fn available(self, data: &Path, root: &Path) -> bool {
+        let path = self.path(data, root);
+        path.symlink_metadata().is_ok() || path.with_file_name("pending").symlink_metadata().is_ok()
+    }
+}
+
+pub(super) fn data_root() -> Option<PathBuf> {
+    data_dir()
+        .ok()
+        .map(|path| path.canonicalize().unwrap_or(path))
 }
 
 pub fn sensitive_path(path: &str) -> bool {
     for part in path.to_ascii_lowercase().split('/') {
+        // A source file such as token.rs is often ordinary project code.
+        let (stem, extension) = part.split_once('.').unwrap_or((part, ""));
+        if matches!(
+            stem,
+            "password"
+                | "passwords"
+                | "passwd"
+                | "secret"
+                | "secrets"
+                | "token"
+                | "tokens"
+                | "private_key"
+                | "private-key"
+                | "api_key"
+                | "api-key"
+                | "apikey"
+                | "kubeconfig"
+        ) && matches!(
+            extension,
+            "" | "txt"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "csv"
+                | "ini"
+                | "conf"
+                | "xml"
+                | "dat"
+                | "bak"
+        ) {
+            return true;
+        }
         if [
             "id_rsa",
             "id_dsa",
@@ -116,7 +172,7 @@ pub fn sensitive_path(path: &str) -> bool {
     false
 }
 
-fn sensitive(key: &str, text: &str) -> bool {
+pub(super) fn sensitive(key: &str, text: &str) -> bool {
     if key.strip_prefix("f:").is_some_and(sensitive_path) || text.contains('\0') {
         return true;
     }
@@ -205,10 +261,14 @@ impl Draft {
 struct Batch {
     edits: BTreeMap<String, Draft>,
     skipped: usize,
+    layout: Option<Layout>,
 }
 impl Batch {
     fn collect(project: &Project) -> Self {
-        let mut batch = Self::default();
+        let mut batch = Self {
+            layout: Layout::collect(project),
+            ..Self::default()
+        };
         let mut budget = MAX_BYTES;
         let mut add = |key: String, text: &str, base: Option<String>| {
             if text.len() > budget || batch.edits.len() >= MAX_COUNT {
@@ -282,6 +342,9 @@ impl Version {
 
 struct Store {
     version: Option<Version>,
+    layout: Option<(Layout, u64)>,
+    expired_layout: Option<Layout>,
+    layout_enabled: bool,
     path: PathBuf,
     directory: File,
     #[cfg(windows)]
@@ -303,13 +366,14 @@ impl Drop for Store {
 
 impl Store {
     fn available(data: &Path, root: &Path) -> bool {
-        let dir = folder(data, root);
-        ["drafts.json", "pending"]
-            .iter()
-            .any(|name| dir.join(name).symlink_metadata().is_ok())
+        DRAFT_FILE.available(data, root)
     }
 
     fn lock(data: &Path, root: &Path) -> io::Result<Self> {
+        Self::lock_at(data, root, DRAFT_FILE)
+    }
+
+    fn lock_at(data: &Path, root: &Path, location: Location) -> io::Result<Self> {
         if !data.is_absolute()
             || !root.is_absolute()
             || data
@@ -322,19 +386,15 @@ impl Store {
             .ancestors()
             .find(|p| p.symlink_metadata().is_ok())
             .ok_or_else(reject)?;
-        let location = nearest
+        let resolved = nearest
             .canonicalize()?
             .join(data.strip_prefix(nearest).map_err(|_| reject())?);
-        if location.starts_with(root) || root.starts_with(location.join("desktop")) {
+        if resolved.starts_with(root) || root.starts_with(resolved.join("desktop")) {
             return Err(reject());
         }
-        let dir = folder(data, root);
-        for p in [
-            data,
-            &data.join("desktop"),
-            &data.join("desktop/drafts"),
-            &dir,
-        ] {
+        let mut dir = location.path(data, root);
+        dir.pop();
+        for p in [data, &data.join("desktop"), &data.join(location.0), &dir] {
             if !p.try_exists()? {
                 let mut b = fs::DirBuilder::new();
                 #[cfg(unix)]
@@ -356,13 +416,16 @@ impl Store {
         #[cfg(unix)]
         lock.try_lock()
             .map_err(|_| io::Error::other("Another window is using these drafts."))?;
-        let path = dir.canonicalize()?.join("drafts.json");
-        let mut store = Self {
+        let path = dir.canonicalize()?.join(location.1);
+        let store = Self {
             path,
             directory: lock,
             #[cfg(windows)]
             _lease: lease,
             version: None,
+            layout: None,
+            expired_layout: None,
+            layout_enabled: false,
             entries: BTreeMap::new(),
             expired: BTreeMap::new(),
             closed: false,
@@ -371,27 +434,37 @@ impl Store {
         Ok(store)
     }
 
-    fn open(data: &Path, root: &Path, now: u64) -> io::Result<Self> {
-        let mut s = Self::lock(data, root)?;
-        let file = match crate::disk::read(&s.path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(s),
+    fn document(&mut self, cap: u64) -> io::Result<Option<Value>> {
+        let file = match crate::disk::read(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             result => result?,
         };
         let meta = file.metadata()?;
-        if !safe_file(&s.path, &meta) || meta.len() > MAX_DISK {
+        if !safe_file(&self.path, &meta) || meta.len() > cap {
             return Err(reject());
         }
-        s.version = Some(Version::read(&s.path, &meta)?);
+        self.version = Some(Version::read(&self.path, &meta)?);
         let mut raw = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_DISK + 1).read_to_end(&mut raw)?;
+        file.take(cap + 1).read_to_end(&mut raw)?;
         if raw.len() as u64 != meta.len() {
             return Err(reject());
         }
         #[cfg(windows)]
         let raw = windows::protect(raw, false)?;
         let doc: Value = serde_json::from_slice(&raw)?;
+        if doc["version"] != 1 || doc["project"] != self.id() {
+            return Err(reject());
+        }
+        Ok(Some(doc))
+    }
+
+    fn open(data: &Path, root: &Path, now: u64) -> io::Result<Self> {
+        let mut s = Self::lock(data, root)?;
+        let Some(doc) = s.document(MAX_DISK)? else {
+            return Ok(s);
+        };
         let rows = doc["edits"].as_object().ok_or_else(reject)?;
-        if doc["version"] != 1 || doc["project"] != s.id() || rows.len() > MAX_COUNT {
+        if rows.len() > MAX_COUNT {
             return Err(reject());
         }
         let mut total = 0;
@@ -412,8 +485,11 @@ impl Store {
                 s.entries.insert(key.clone(), (edit, time));
             }
         }
-        if rows.len() != s.entries.len() || rows.is_empty() {
-            s.version = s.write(&s.entries)?;
+        s.layout = Layout::read(&doc["layout"], now);
+        if rows.len() != s.entries.len()
+            || (s.layout.is_none() && (rows.is_empty() || !doc["layout"].is_null()))
+        {
+            s.version = s.write(&s.entries, s.layout.as_ref())?;
         }
         Ok(s)
     }
@@ -458,7 +534,7 @@ impl Store {
         }
         Ok(())
     }
-    fn remove(&mut self, name: &str) -> io::Result<()> {
+    fn remove(&self, name: &str) -> io::Result<()> {
         self.validate()?;
         let path = self.path.with_file_name(name);
         match path.symlink_metadata() {
@@ -470,8 +546,21 @@ impl Store {
             _ => Err(reject()),
         }
     }
+    fn preflight_erase(&self) -> io::Result<()> {
+        self.validate()?;
+        match self.path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(m) if safe_file(&self.path, &m) => Ok(()),
+            _ => Err(reject()),
+        }
+    }
     fn erase(&mut self) -> io::Result<()> {
-        self.remove("drafts.json")?;
+        self.remove(
+            self.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(reject)?,
+        )?;
         self.closed = true;
         self.entries.clear();
         Ok(())
@@ -488,9 +577,13 @@ impl Store {
         }
         Ok(())
     }
-    fn write(&self, entries: &BTreeMap<String, (Draft, u64)>) -> io::Result<Option<Version>> {
+    fn write(
+        &self,
+        entries: &BTreeMap<String, (Draft, u64)>,
+        layout: Option<&(Layout, u64)>,
+    ) -> io::Result<Option<Version>> {
         self.unchanged()?;
-        if entries.is_empty() {
+        if entries.is_empty() && layout.is_none() {
             if self.version.is_some() {
                 fs::remove_file(&self.path)?;
                 self.sync_directory()?;
@@ -501,10 +594,18 @@ impl Store {
             .iter()
             .map(|(k, (d, t))| (k.clone(), json!({"changed":t,"text":d.text,"base":d.base})))
             .collect();
-        let bytes = serde_json::to_vec(&json!({"version":1,"project":self.id(),"edits":edits}))?;
+        let mut doc = json!({"version":1,"project":self.id(),"edits":edits});
+        if let Some((state, time)) = layout {
+            doc["layout"] = json!({"state":state.json(),"changed":time});
+        }
+        self.replace(&doc, MAX_DISK)
+    }
+    fn replace(&self, doc: &Value, cap: u64) -> io::Result<Option<Version>> {
+        self.unchanged()?;
+        let bytes = serde_json::to_vec(doc)?;
         #[cfg(windows)]
         let bytes = windows::protect(bytes, true)?;
-        if bytes.len() as u64 > MAX_DISK {
+        if bytes.len() as u64 > cap {
             return Err(reject());
         }
         let temp = self.path.with_file_name("pending");
@@ -525,6 +626,10 @@ impl Store {
     #[cfg(test)]
     fn save(&mut self, p: &Project, now: u64) -> io::Result<usize> {
         self.update(Batch::collect(p), now)
+    }
+    // A worker may hold a snapshot from before a change to the user's consent.
+    fn accepts(&self, batch: &Batch) -> bool {
+        self.layout_enabled == batch.layout.is_some()
     }
     fn update(&mut self, batch: Batch, now: u64) -> io::Result<usize> {
         self.unchanged()?;
@@ -549,8 +654,23 @@ impl Store {
                 entries.insert(key, (edit, time));
             }
         }
-        if entries != self.entries {
-            self.version = self.write(&entries)?;
+        let layout = batch.layout.and_then(|state| {
+            let time = self
+                .layout
+                .as_ref()
+                .filter(|(old, _)| *old == state)
+                .map_or(now, |(_, t)| *t);
+            if now.saturating_sub(time) >= TTL || self.expired_layout.as_ref() == Some(&state) {
+                self.expired_layout = Some(state);
+                None
+            } else {
+                self.expired_layout = None;
+                Some((state, time))
+            }
+        });
+        if entries != self.entries || layout != self.layout {
+            self.version = self.write(&entries, layout.as_ref())?;
+            self.layout = layout;
             self.entries = entries;
         }
         Ok(skipped)

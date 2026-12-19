@@ -56,7 +56,49 @@ impl Default for Work {
         }
     }
 }
+impl Project {
+    // A review may modify this working tree. Keep it exclusive until its
+    // child has exited, including the interval after Stop closes the pipe.
+    pub fn allows_turn(&self, mode: agent::Mode) -> bool {
+        let selected = &self.chat().agent;
+        if self.root.as_os_str().is_empty() || selected.running() || self.chat().archived {
+            return false;
+        }
+        let mut running = self
+            .work
+            .chats
+            .iter()
+            .map(|c| &c.agent)
+            .filter(|a| a.running());
+        let Some(other) = running.next() else {
+            return true;
+        };
+        mode == agent::Mode::ReadOnly
+            && running.next().is_none()
+            && !other.reviewing()
+            && other.target().is_some()
+            && (selected.session.is_none() || selected.session != other.session)
+    }
+
+    #[cfg(any(feature = "voice-demo", test))]
+    pub fn visible_turn(&self) -> Option<u64> {
+        if self.chat().agent.running() {
+            return self.chat().agent.target();
+        }
+        let mut active = self.work.chats.iter().filter(|c| c.agent.running());
+        let target = active.next()?.agent.target();
+        if active.next().is_some() {
+            None
+        } else {
+            target
+        }
+    }
+}
+
 impl Work {
+    pub fn active_count(&self) -> usize {
+        self.chats.iter().filter(|c| c.agent.running()).count()
+    }
     pub fn running(&self) -> bool {
         self.chats.iter().any(|c| c.agent.running())
     }
@@ -156,17 +198,30 @@ impl Axio {
                         && (app.project().dock.is_none() || !app.compact(window));
                     let mut busy = false;
                     let mut redraw = false;
+                    let mut unsaved = false;
                     for (i, p) in app.projects.iter_mut().enumerate() {
+                        let mut ended = false;
+                        let mut assigned = Vec::new();
                         let work = &mut p.work;
                         for (n, chat) in work.chats.iter_mut().enumerate() {
                             let running = chat.agent.running();
+                            #[cfg(axio_appkit)]
+                            let waiting = chat.agent.pending_review().is_some();
                             if chat.agent.pump() {
+                                if chat.remember_pending && chat.agent.session.is_some() {
+                                    assigned.push(n);
+                                }
                                 redraw = true;
+                                #[cfg(axio_appkit)]
+                                if !waiting && chat.agent.pending_review().is_some() {
+                                    transcript::announce("An agent action needs review.");
+                                }
                             }
                             if running
                                 && !chat.agent.running()
                                 && let Some(_answer) = chat.agent.history.last()
                             {
+                                ended = true;
                                 chat.unread = !visible || i != app.index || n != p.selected;
                                 p.stale |= outdates(Activity::TurnEnded);
                                 #[cfg(axio_appkit)]
@@ -189,8 +244,23 @@ impl Axio {
                             redraw = true;
                         }
                         busy |= work.busy();
+                        for n in assigned {
+                            unsaved |= !matches!(p.remember_chat(n, drafts::now()), Ok(false));
+                        }
+                        if ended {
+                            p.check_disk();
+                        }
+                    }
+                    if unsaved {
+                        app.fail("Some chat settings could not be saved. Check project settings.");
                     }
                     if redraw {
+                        if let Some(picker) = &mut app.picker
+                            && let Some(filter) = picker.activity
+                            && filter != picker::Filter::All
+                        {
+                            picker.filter_activity(filter, &app.projects);
+                        }
                         cx.notify();
                     }
                     app.watching = busy;
@@ -271,7 +341,20 @@ impl Axio {
             None => {}
         }
     }
-    #[cfg(not(feature = "voice-demo"))]
+    #[cfg(feature = "voice-local")]
+    pub fn agent_draft_ready(&self) -> bool {
+        self.index != 0
+            && self.project().allows_turn(agent::Mode::ReadOnly)
+            && !self.confirming
+            && self.voice.active.is_none()
+            && !self.recording
+            && self.voice.hands_free.is_none()
+            && !self.replies.busy()
+            && !self.project().chat().note.trim().is_empty()
+            && std::env::var_os("AXIO_VOICE_AGENT").as_deref() == Some(std::ffi::OsStr::new("1"))
+    }
+
+    #[cfg(any(not(feature = "voice-demo"), feature = "voice-local"))]
     pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project().chat().agent.running() || scripted() {
             return;
@@ -301,6 +384,41 @@ impl Axio {
         })
         .detach();
     }
+    pub fn next_activity(
+        &mut self,
+        filter: picker::Filter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = (self.index, self.project().selected);
+        let target =
+            self.projects
+                .iter()
+                .enumerate()
+                .skip(1)
+                .flat_map(|(i, p)| {
+                    p.work.chats.iter().enumerate().filter_map(move |(n, c)| {
+                        (!c.archived && filter.includes(c)).then_some((i, n))
+                    })
+                })
+                .min_by_key(|&pos| (pos <= here, pos));
+        let Some((i, n)) = target else {
+            self.tell(if filter == picker::Filter::Unread {
+                "No unread replies."
+            } else {
+                "No agent is waiting for review."
+            });
+            return;
+        };
+        let agent = &mut self.projects[i].work.chats[n].agent;
+        if filter == picker::Filter::Review
+            && let Some((run, r)) = agent.pending_review()
+        {
+            agent.show_review(run, r.request, true);
+        }
+        self.act(Command::Chat(i, n), window, cx);
+    }
+
     pub fn confirm_stop(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirming
             || window.has_active_prompt()
@@ -342,8 +460,122 @@ impl Axio {
         .detach();
     }
 
+    pub fn review_action(
+        &mut self,
+        id: u64,
+        request: u64,
+        allow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirming || window.has_active_prompt() {
+            return;
+        }
+        if !allow {
+            self.project_mut()
+                .chat_mut()
+                .agent
+                .decide(id, request, false);
+            return;
+        }
+        let p = self.project();
+        let Some(review) = ready_action(p, id, request) else {
+            self.fail("Review the current request and save any edits to its file first.");
+            return;
+        };
+        let (title, detail, accept) = if review.shell() {
+            (
+                "Run this command once?",
+                format!(
+                    "{}\n\n{}\n\nRuns with your account permissions, including access beyond this folder. Output can go to the provider.",
+                    p.root.display(),
+                    review.preview
+                ),
+                "Run once",
+            )
+        } else {
+            (
+                "Apply the reviewed change?",
+                format!(
+                    "Project\n{}\n\nFile\n{}\n\nThis writes the reviewed version to disk.",
+                    p.root.display(),
+                    review.path
+                ),
+                "Apply once",
+            )
+        };
+        let decision = window.prompt(
+            PromptLevel::Warning,
+            title,
+            Some(&detail),
+            &[PromptButton::cancel("Cancel"), PromptButton::new(accept)],
+            cx,
+        );
+        self.confirming = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let accepted = matches!(decision.await, Ok(1));
+            let _ = this.update_in(cx, move |app, _, cx| {
+                app.confirming = false;
+                if accepted {
+                    app.capture();
+                    if ready_action(app.project(), id, request).is_none()
+                        || !app.project_mut().chat_mut().agent.decide(id, request, true)
+                    {
+                        app.fail("The request or editor changed. No approval was sent.");
+                    } else {
+                        app.transcript.follow();
+                        app.project_mut().stale = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.project();
+        if self.index == 0 || !p.editing() || p.review || self.confirming || self.work().expanded {
+            self.tell("Open a project file to add a selection.");
+            return;
+        }
+        let Some(range) = self.document.selection() else {
+            self.tell("Select the text to include in your draft first.");
+            return;
+        };
+        let path = p.active.as_deref().unwrap();
+        let block = excerpt(path, &p.buffers[path].text, range, p.chat().note.len());
+        self.append_to_draft(block, "Selection added", window, cx);
+    }
+
+    pub fn append_to_draft(
+        &mut self,
+        block: Result<String, &'static str>,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match block {
+            Err(message) => self.fail(message),
+            Ok(text) if self.editor.append_context(&text) => {
+                self.capture_prompt();
+                if self.compact(window) {
+                    self.project_mut().dock = None;
+                }
+                self.focus_editor(window, cx);
+                self.tell(format!("{message} to the draft. Check it before sending."));
+            }
+            Ok(_) => self.fail("Finish editing the draft before adding a selection."),
+        }
+    }
+
     pub fn confirm_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.index == 0 || self.work().running() || self.confirming || self.work().expanded {
+        if self.index == 0 || self.confirming || self.work().expanded || window.has_active_prompt()
+        {
+            return;
+        }
+        if !self.project().allows_turn(agent::Mode::ReadOnly) {
+            self.tell("Draft kept. Wait for the active turn or open Activity.");
             return;
         }
         let prompt = self.project().chat().note.clone();
@@ -354,7 +586,22 @@ impl Axio {
         let model = self.project().chat().agent.model();
         let index = self.index;
         let selected = self.project().selected;
-        let detail = consent_detail(&self.project().root);
+        let session = self.project().chat().agent.session.clone();
+        let can_review = self.project().allows_turn(agent::Mode::Review);
+        let mut detail = if scripted() {
+            "The local scripted provider will run through the bundled engine.".to_owned()
+        } else {
+            consent_detail(&self.project().root)
+        };
+        let mut choices = vec![
+            PromptButton::cancel("Cancel"),
+            PromptButton::new("Read only"),
+        ];
+        if can_review {
+            choices.push(PromptButton::new("Review actions"));
+        } else {
+            detail.push_str("\n\nAnother chat is running in this folder. Both turns must be read only. Each uses its own session.");
+        }
         let title = format!("Send via {}?", model.unwrap_or("the configured Axio model"));
         let decision = window.prompt(
             PromptLevel::Info,
@@ -363,23 +610,24 @@ impl Axio {
             } else {
                 &title
             },
-            Some(if scripted() {
-                "The local scripted provider will run through the bundled engine."
-            } else {
-                &detail
-            }),
-            &[PromptButton::cancel("Cancel"), PromptButton::new("Send")],
+            Some(&detail),
+            &choices,
             cx,
         );
         self.confirming = true;
         cx.spawn_in(window, async move |this, cx| {
-            let send = matches!(decision.await, Ok(1));
+            let mode = match decision.await {
+                Ok(1) => Some(agent::Mode::ReadOnly),
+                Ok(2) if can_review => Some(agent::Mode::Review),
+                _ => None,
+            };
             let _ = this.update_in(cx, move |app, window, cx| {
                 app.confirming = false;
-                if !send
-                    || app.index != index
+                let Some(mode) = mode else { return };
+                if app.index != index
                     || app.project().selected != selected
-                    || app.work().running()
+                    || app.project().chat().agent.session != session
+                    || !app.project().allows_turn(mode)
                 {
                     return;
                 }
@@ -390,7 +638,7 @@ impl Axio {
                     return;
                 }
                 let result = executable().and_then(|path| {
-                    let cmd = agent::command(&path, &app.project().root, model);
+                    let cmd = agent::command(&path, &app.project().root, model, mode);
                     app.project_mut().chat_mut().agent.start(cmd, &prompt)
                 });
                 match result {
@@ -412,9 +660,81 @@ impl Axio {
     }
 }
 
+fn excerpt(
+    path: &str,
+    source: &str,
+    range: std::ops::Range<usize>,
+    draft: usize,
+) -> Result<String, &'static str> {
+    let text = source
+        .get(range.clone())
+        .filter(|s| !s.is_empty())
+        .ok_or("Select some text first.")?;
+    let line = source[..range.start]
+        .replace("\r\n", "\n")
+        .matches(['\n', '\r'])
+        .count()
+        + 1;
+    context_block(path, text, &format!(":{line}"), "", draft)
+}
+
+pub(super) fn context_block(
+    path: &str,
+    text: &str,
+    suffix: &str,
+    language: &str,
+    draft: usize,
+) -> Result<String, &'static str> {
+    if text.len() > 65536 {
+        return Err("Select a smaller excerpt to fit the 64 KiB prompt limit.");
+    }
+    let normalized = text.replace('\r', "\n");
+    if drafts::sensitive(&format!("f:{}", path.replace('\\', "/")), text)
+        || path.chars().any(char::is_control)
+        || markdown::clean(path) != path
+        || markdown::clean(&normalized) != normalized
+    {
+        return Err(
+            "The selection may contain credentials or hidden characters. Review it before copying manually.",
+        );
+    }
+    let ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat((ticks + 1).max(3));
+    let gap = if draft == 0 { "" } else { "\n\n" };
+    let end = if text.ends_with('\n') { "" } else { "\n" };
+    let chunk = format!("{gap}{path}{suffix}\n{fence}{language}\n{text}{end}{fence}\n");
+    if draft + chunk.len() > 65536 {
+        return Err("Select a smaller excerpt to fit the 64 KiB prompt limit.");
+    }
+    Ok(chunk)
+}
+
+// A run id is unique across all windows and projects, even after a chat is removed.
+pub(super) fn ready_action(p: &Project, id: u64, request: u64) -> Option<&agent::Review> {
+    let (run, r) = p.chat().agent.pending_review()?;
+    if !r.open || run != id || r.request != request {
+        return None;
+    }
+    if !r.shell()
+        && p.buffers.iter().any(|(path, buf)| {
+            (buf.dirty() || buf.conflict.is_some())
+                && (Path::new(path) == Path::new(&r.path)
+                    || p.root.join(path).canonicalize().is_ok_and(|file| {
+                        p.root
+                            .join(&r.path)
+                            .canonicalize()
+                            .is_ok_and(|other| file == other)
+                    }))
+        })
+    {
+        return None;
+    }
+    Some(r)
+}
+
 fn consent_detail(root: &std::path::Path) -> String {
     format!(
-        "Project on this device\n{}\n\nThe provider may receive your prompt, conversation, project instructions and saved files, including hidden files such as .env. Usage may incur charges.\n\nAxio saves the session locally. The agent cannot edit files or run shell commands.",
+        "Project on this device\n{}\n\nThe provider may receive your prompt, conversation, project instructions and saved files, including hidden files such as .env. Usage may incur charges.\n\nAxio saves the session locally. Read only blocks edits and commands. Review actions asks before each file change or shell command. Tool results go back to the provider.",
         root.display()
     )
 }
@@ -472,11 +792,7 @@ fn status_counts_only_this_window_and_reports_the_selected_turn() {
 
 #[cfg(feature = "voice-demo")]
 pub fn workspace_status(projects: &[Project], selected: usize) -> String {
-    let running = projects
-        .iter()
-        .flat_map(|p| &p.work.chats)
-        .filter(|c| c.agent.running())
-        .count();
+    let running: usize = projects.iter().map(|p| p.work.active_count()).sum();
     let agent = &projects[selected].chat().agent;
     let state = if agent.running() && agent.target().is_none() {
         "Stopping"
@@ -484,4 +800,22 @@ pub fn workspace_status(projects: &[Project], selected: usize) -> String {
         agent.history.last().map_or("idle", |a| a.status)
     };
     format!("Window · {running} running · This chat · {state}")
+}
+
+#[test]
+fn excerpt_is_literal_bounded_and_only_contains_the_selected_text() {
+    let src = "private\r\n🌊\n~~~\nmore";
+    assert_eq!(
+        excerpt("tide.rs", src, 9..13, 3).unwrap(),
+        "\n\ntide.rs:2\n```\n🌊\n```\n"
+    );
+    assert_eq!(
+        excerpt("a.md", "```", 0..3, 0).unwrap(),
+        "a.md:1\n````\n```\n````\n"
+    );
+    assert!(excerpt("a.txt", src, 10..13, 0).is_err());
+    assert!(excerpt("a.txt", src, 0..0, 0).is_err());
+    assert!(excerpt("a.txt", src, 9..13, 65530).is_err());
+    assert!(excerpt("secrets.json", src, 9..13, 0).is_err());
+    assert!(excerpt("a.txt", "password=private", 0..16, 0).is_err());
 }

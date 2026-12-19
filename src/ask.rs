@@ -1,6 +1,7 @@
 //! `axio ask`: one task without a terminal. It never prompts. Calls that
 //! the approval rules allow run; calls that need approval are refused,
-//! because no one can answer, and reported to the model and the user.
+//! and reported to the model and the user. The opt-in Desktop pipe can
+//! answer a single request at a time for selected tools.
 
 use std::cell::{RefCell, RefMut};
 use std::ffi::OsString;
@@ -30,6 +31,7 @@ use crate::reasoning::{self, View};
 use crate::session::{self, Choice, Found};
 use crate::{context, report, stdio};
 
+mod desktop;
 pub(crate) mod json;
 
 const SYNTAX: Syntax = if cfg!(windows) {
@@ -45,6 +47,7 @@ const FINISH_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 struct Options {
+    desktop_review: bool,
     strict: bool,
     help: bool,
     json: bool,
@@ -62,6 +65,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
         .into_owned()
     };
     let mut options = Options {
+        desktop_review: false,
         strict: false,
         help: false,
         json: false,
@@ -104,6 +108,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                 }
                 "--strict" if inline.is_none() => {
                     options.strict = true;
+                    continue;
+                }
+                "--desktop-review" if inline.is_none() => {
+                    options.desktop_review = true;
                     continue;
                 }
                 "--json" if inline.is_none() => {
@@ -207,6 +215,19 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         Ok(options) => options,
         Err(message) => return report(2, &message),
     };
+    if options.desktop_review
+        && (!print_mode
+            || !options.json
+            || !options.strict
+            || options.prompt.is_some()
+            || io::stdin().is_terminal()
+            || io::stdout().is_terminal())
+    {
+        return report(
+            2,
+            "Desktop review requires --print --json --strict and piped input and output.",
+        );
+    }
     let places = match Places::from_env() {
         Ok(places) => places,
         Err(error) => return report(2, &format!("{error}.")),
@@ -265,6 +286,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
         None if io::stdin().is_terminal() => {
             Err((2, "Expected a prompt as an argument or on stdin."))
         }
+        None if options.desktop_review => desktop::prompt(&token),
         None if print_mode => crate::read_print_prompt(stdio::input(&token)),
         None => crate::read_prompt(stdio::input(&token)),
     };
@@ -401,6 +423,7 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>, print_mode: bool) -> u8
     };
     let instructions = context::instructions(&found, environment.as_deref());
     let output = Output {
+        review: options.desktop_review.then_some(0),
         strict: options.strict,
         json: options.json,
         listed,
@@ -437,6 +460,7 @@ struct Tools {
 /// How the run reports: as text, or as JSON events starting with `listed`
 /// after `turn.started`. `spent` is what the session spent before.
 struct Output {
+    review: Option<u64>,
     strict: bool,
     json: bool,
     listed: Vec<Value>,
@@ -476,6 +500,7 @@ fn strict_error(calls: &[Called], lingering: bool) -> Option<String> {
 /// What the run reports and records, shared by the event sink and the
 /// executor.
 struct Host<'t> {
+    review: Option<u64>,
     json: bool,
     /// The `settings` and `instructions` events, written after
     /// `turn.started`.
@@ -513,6 +538,7 @@ impl Run {
     ) -> u8 {
         let json = output.json;
         let host = RefCell::new(Host {
+            review: output.review,
             json,
             listed: output.listed,
             out: Out {
@@ -762,6 +788,15 @@ fn answer(
                 continue;
             }
         };
+        let verdict = desktop::review(
+            &mut host.borrow_mut(),
+            files,
+            &name,
+            call.arguments,
+            &call_id,
+            verdict,
+        )?;
+        batch.check()?;
         if verdict.decision != Decision::Allow {
             let message = host.borrow_mut().refuse(call_id, name, verdict);
             batch.refuse(index, message)?;

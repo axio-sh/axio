@@ -1,3 +1,5 @@
+mod browse;
+pub(crate) use browse::Browser;
 mod dock;
 mod picker;
 mod sidebar;
@@ -43,15 +45,18 @@ fn grid_size(
         (width / cell.width).clamp(25., 320.) as u16,
     )
 }
-fn terminal_cell(cx: &App) -> gpui::Size<gpui::Pixels> {
+fn terminal_cell(cx: &App, scale: f32) -> gpui::Size<gpui::Pixels> {
     let system = cx.text_system();
     let font = system.resolve_font(&gpui::font(mono_family()));
-    let font_size = px(13.);
+    let font_size = px(13.) * scale;
     let width = system
         .advance(font, font_size, '0')
-        .map_or(px(8.), |s| s.width);
+        .map_or(px(8.) * scale, |s| s.width);
     let height = system.ascent(font, font_size) + system.descent(font, font_size).abs();
-    size(width.max(px(1.)), px(f32::from(height).ceil().max(18.)))
+    size(
+        width.max(px(1.)),
+        px(f32::from(height).max(18. * scale).ceil()),
+    )
 }
 
 struct ResizeTerminal;
@@ -78,7 +83,7 @@ fn chat_layout(
     // scroller takes over at eight lines or when the window is short.
     let editor = (content.min(line * 8.) + px(24.))
         .min(available - px(32.))
-        .max(px(46.));
+        .max(px(46.).max(line + px(24.)));
     let terminal = if panel {
         requested
             .map_or_else(
@@ -94,7 +99,8 @@ fn chat_layout(
 }
 
 // The empty conversation has a title and a hint, plus a mark on tall layouts.
-fn greeting(room: gpui::Pixels, panel: bool) -> (bool, bool) {
+fn greeting(room: gpui::Pixels, panel: bool, scale: f32) -> (bool, bool) {
+    let room = room / scale.max(1.);
     (room >= px(110.), !panel && room >= px(162.))
 }
 
@@ -122,7 +128,7 @@ fn column() -> Div {
 }
 fn muted(label: impl Into<gpui::SharedString>) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(type_size(12.))
         .text_color(TEXT_MUTED)
         .child(label.into())
 }
@@ -167,6 +173,7 @@ enum Icon {
     Pin,
     Archive,
     More,
+    Settings,
     Folder,
     Note,
     Sidebar,
@@ -287,6 +294,14 @@ fn icon(which: Icon) -> impl IntoElement {
                         (7, 3),
                     ],
                     &[(11, 12), (11, 16)],
+                ],
+                Icon::Settings => &[
+                    &[(1, 5), (4, 5)],
+                    &[(9, 5), (17, 5)],
+                    &[(4, 3), (8, 3), (8, 7), (4, 7), (4, 3)],
+                    &[(1, 13), (10, 13)],
+                    &[(14, 13), (17, 13)],
+                    &[(10, 11), (14, 11), (14, 15), (10, 15), (10, 11)],
                 ],
                 Icon::More => &[&[(2, 9), (5, 9)], &[(8, 9), (11, 9)], &[(14, 9), (17, 9)]],
                 Icon::Terminal => &[
@@ -497,7 +512,13 @@ impl Axio {
                 cx,
             )
         } else {
-            button("show", "Show in Finder", Icon::Reveal, Command::Reveal, cx)
+            button(
+                "show",
+                keys::hint("Show in Finder", "Show project folder"),
+                Icon::Reveal,
+                Command::Reveal,
+                cx,
+            )
         };
         column()
             .flex_1()
@@ -508,7 +529,7 @@ impl Axio {
             .child(mark(48.))
             .child(
                 div()
-                    .text_size(px(28.))
+                    .text_size(type_size(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mt(px(18.))
                     .mb(px(32.))
@@ -733,7 +754,25 @@ impl Axio {
                     } else {
                         STATUS_NEUTRAL_FG
                     }))
-                    .child(muted(info).truncate())
+                    .when(
+                        !self.project().review && self.document.selection().is_some(),
+                        |s| {
+                            s.child(
+                                button(
+                                    "add-selection",
+                                    "Add selection",
+                                    Icon::Chat,
+                                    Command::AddSelection,
+                                    cx,
+                                )
+                                .aria_label("Add selected file text to the draft"),
+                            )
+                        },
+                    )
+                    .when(
+                        self.project().review || self.document.selection().is_none(),
+                        |s| s.child(muted(info).truncate()),
+                    )
                     .child(div().flex_1())
                     .child(muted(format!(
                         "Ln {}, Col {}   ·   UTF-8",
@@ -754,6 +793,8 @@ impl Render for Axio {
         {
             self.project_mut().chat_mut().unread = false;
         }
+        let scale = self.text_size.factor();
+        window.set_rem_size(px(16.) * scale);
         self.sync_transcript();
         let viewport = window.viewport_size();
         let width = sidebar_width(self.sidebar_width, viewport.width);
@@ -791,7 +832,7 @@ impl Render for Axio {
             && self.output.is_none()
             && let Some(t) = self.work_mut().shell.as_mut()
         {
-            let (rows, cols) = grid_size(area, term_height, terminal_cell(cx));
+            let (rows, cols) = grid_size(area, term_height, terminal_cell(cx, scale));
             t.resize(rows, cols);
         }
         let p = self.project();
@@ -958,6 +999,8 @@ impl Render for Axio {
                     find::Surface::Document if p.review => "Review",
                     find::Surface::Document => "File",
                     find::Surface::Terminal => "Output",
+                    _ if self.find_pages().is_some() && self.page_find.indexed() => "All pages",
+                    _ if self.find_pages().is_some() => "This page",
                     _ => "Conversation",
                 };
                 s.child(
@@ -1105,7 +1148,7 @@ impl Render for Axio {
             .key_context("Axio")
             .bg(SURFACE_CANVAS)
             .text_color(TEXT_PRIMARY)
-            .text_size(px(13.))
+            .text_size(type_size(13.))
             .track_focus(&self.focus)
             .map(|view| {
                 #[cfg(axio_appkit)]
@@ -1138,12 +1181,23 @@ impl Render for Axio {
                     });
                     if let Some((i, n)) = first {
                         app.act(Command::Chat(i, n), window, cx);
+                    } else if app.index != 0 {
+                        let query = query.trim().to_lowercase();
+                        if let Some(row) = app.project().saved_rows(&query).first() {
+                            app.act(Command::Restore(app.index, row.id.clone()), window, cx);
+                        } else {
+                            app.act(Command::SearchSaved, window, cx);
+                        }
                     }
                 }
             }))
             .on_action(handle!(QuickOpen, QuickOpen))
             .on_action(handle!(ProjectSearch, ProjectSearch))
             .on_action(handle!(Commands, Commands))
+            .on_action(handle!(Settings, Settings))
+            .on_action(handle!(NewFile, NewFile))
+            .on_action(handle!(NextReview, NextReview))
+            .on_action(handle!(NextUnread, NextUnread))
             .on_action(cx.listener(|app, _: &PickPrevious, _, cx| {
                 app.update_picker(-1, cx);
                 cx.notify();
@@ -1198,10 +1252,13 @@ impl Render for Axio {
             .on_action(handle!(Close, Close))
             .on_action(handle!(CloseWindow, CloseWindow))
             .on_action(handle!(Quit, CloseWindow))
+            .on_action(handle!(LargerText, LargerText))
+            .on_action(handle!(SmallerText, SmallerText))
+            .on_action(handle!(DefaultText, DefaultText))
             .on_action(handle!(Narrower, Narrower))
             .on_action(handle!(Wider, Wider))
             .when(self.sidebar, |s| {
-                s.child(self.navigation(width, viewport.height < px(600.), cx))
+                s.child(self.navigation(width, viewport.height < px(600.), window, cx))
                     .child(
                         div()
                             .id("sidebar-divider")
@@ -1418,7 +1475,7 @@ impl Axio {
                 button("hide-term", "", Icon::Down, Command::Terminal, cx)
                     .aria_label("Hide terminal"),
             );
-        let cell = terminal_cell(cx);
+        let cell = terminal_cell(cx, self.text_size.factor());
         let origin = self.grid_origin.clone();
         let (rows, cols) = screen.size();
         let locate = move |app: &Axio, position: gpui::Point<gpui::Pixels>| {
@@ -1435,11 +1492,12 @@ impl Axio {
             .key_context("Terminal TerminalGrid")
             .role(Role::Terminal)
             .aria_label("Project shell")
+            .when(window.is_a11y_active(), |s| s.aria_value(screen.contents()))
             .flex_1()
             .px(px(13.))
             .overflow_hidden()
             .font_family(mono_family())
-            .text_size(px(13.))
+            .text_size(type_size(13.))
             .line_height(cell.height)
             .cursor_text()
             .child(
@@ -1618,6 +1676,7 @@ impl Axio {
             "Default model"
         };
         let mut controls = row().pb(px(3.)).px(px(5.)).gap(px(6.));
+        let can_send = p.allows_turn(agent::Mode::ReadOnly);
         if work::scripted() || a.running() {
             controls = controls.child(muted(model).ml(px(8.)));
         } else {
@@ -1628,12 +1687,23 @@ impl Axio {
         }
         controls = controls
             .child(div().flex_1())
-            .when(!work.running() && !p.chat().note.trim().is_empty(), |s| {
+            .when(can_send && !p.chat().note.trim().is_empty(), |s| {
                 s.child(muted(keys::hint("⌘↩", "Ctrl+Enter")).mr(px(4.)))
             })
             .child(if a.running() {
                 button("stop", "Stop", Icon::Stop, Command::Stop, cx).bg(ACTION_DANGER)
-            } else if let Some(i) = work.chats.iter().position(|chat| chat.agent.running()) {
+            } else if work.active_count() > 1 {
+                button(
+                    "running",
+                    "Activity",
+                    Icon::History,
+                    Command::ActivityList,
+                    cx,
+                )
+                .bg(STATUS_SUCCESS_BG)
+            } else if let Some(i) = work.chats.iter().position(|chat| chat.agent.running())
+                && (!can_send || p.chat().note.trim().is_empty())
+            {
                 button(
                     "running",
                     "View run",
@@ -1645,7 +1715,7 @@ impl Axio {
             } else if p.chat().note.trim().is_empty() {
                 row()
                     .id("send-empty")
-                    .role(Role::Button)
+                    .role(Role::Label)
                     .aria_label("Send · type a prompt first")
                     .h(px(32.))
                     .px(px(10.))
@@ -1656,10 +1726,67 @@ impl Axio {
                     .child(icon(Icon::Up))
                     .child("Send")
             } else {
-                primary(button("send", "Send", Icon::Up, Command::Ask, cx))
-                    .aria_label("Send for confirmation, Command Return")
+                primary(button("send", "Send", Icon::Up, Command::Ask, cx)).aria_label(keys::hint(
+                    "Send for confirmation, Command Return",
+                    "Send for confirmation, Control Enter",
+                ))
             });
         controls
+    }
+
+    fn composer_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some((run, r)) = self.project().chat().agent.pending_review() else {
+            return self.prompt_controls(window, cx);
+        };
+        let request = r.request;
+        let primary_action = if r.open {
+            button(
+                "approve",
+                if r.shell() { "Run…" } else { "Apply…" },
+                Icon::Check,
+                Command::DecideAction(run, request, true),
+                cx,
+            )
+        } else {
+            button(
+                "review-action",
+                if r.shell() {
+                    "Review command"
+                } else {
+                    "Review change"
+                },
+                if r.shell() {
+                    Icon::Terminal
+                } else {
+                    Icon::Diff
+                },
+                Command::ReviewAction(run, request, true),
+                cx,
+            )
+        };
+        row()
+            .h(px(35.))
+            .px(px(5.))
+            .gap(px(4.))
+            .child(button("stop", "", Icon::Stop, Command::Stop, cx).aria_label("Stop turn"))
+            .when(r.open, |s| {
+                s.child(button(
+                    "back-chat",
+                    "Chat",
+                    Icon::Chat,
+                    Command::ReviewAction(run, request, false),
+                    cx,
+                ))
+            })
+            .child(div().flex_1())
+            .child(button(
+                "decline",
+                "Decline",
+                Icon::Close,
+                Command::DecideAction(run, request, false),
+                cx,
+            ))
+            .child(primary(primary_action))
     }
 
     fn conversation(
@@ -1672,7 +1799,7 @@ impl Axio {
         let work = self.work();
         let p = self.project();
         let empty = !p.chat().has_messages();
-        let (show_greeting, show_mark) = greeting(room, work.panel);
+        let (show_greeting, show_mark) = greeting(room, work.panel, self.text_size.factor());
         let messages = if empty && !show_greeting {
             column()
         } else if empty {
@@ -1686,7 +1813,8 @@ impl Axio {
                 .when(show_mark, |s| s.child(mark(40.)))
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_center()
+                        .text_size(type_size(26.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if cfg!(feature = "voice-local") {
                             "What’s on your mind?"
@@ -1744,8 +1872,12 @@ impl Axio {
             .flex_shrink_0()
             .child(
                 button("finder", location, Icon::Folder, Command::Reveal, cx)
-                    .aria_label(format!("Show {} in Finder", p.root.display()))
-                    .text_size(px(12.))
+                    .aria_label(format!(
+                        "{} · {}",
+                        keys::hint("Show in Finder", "Show project folder"),
+                        p.root.display()
+                    ))
+                    .text_size(type_size(12.))
                     .min_w_0()
                     .flex_shrink(1.),
             )
@@ -1754,15 +1886,19 @@ impl Axio {
                 !empty
                     && p.chat().note.is_empty()
                     && p.dock.is_none()
-                    && window.viewport_size().width > px(840.),
+                    && window.viewport_size().width > px(840.) * self.text_size.factor(),
                 |s| s.child(muted("↑  Recall prompt").mr(px(8.))),
             )
             .child(dot(STATUS_INFO_FG))
             .child(
-                muted(if cfg!(feature = "voice-local") {
+                muted(if p.chat().agent.reviewing() {
+                    "Review each action"
+                } else if p.chat().agent.running() {
+                    "Read-only agent"
+                } else if cfg!(feature = "voice-local") {
                     "On this device"
                 } else {
-                    "Read-only agent"
+                    "Read only by default"
                 })
                 .text_color(STATUS_INFO_FG)
                 .flex_shrink_0(),
@@ -1877,6 +2013,34 @@ impl Axio {
                 fallback()
             }
         };
+        #[cfg(feature = "voice-local")]
+        let context = if self.agent_draft_ready() && !work::scripted() {
+            row()
+                .h(px(33.))
+                .flex_shrink_0()
+                .child(button(
+                    "agent-model",
+                    if p.chat().agent.chatgpt {
+                        "ChatGPT"
+                    } else {
+                        "Default model"
+                    },
+                    Icon::Down,
+                    Command::Model,
+                    cx,
+                ))
+                .child(div().flex_1())
+                .child(
+                    button("agent-send", "Send to agent…", Icon::Up, Command::Ask, cx).aria_label(
+                        keys::hint(
+                            "Send draft to agent for confirmation, Command Return",
+                            "Send draft to agent for confirmation, Control Enter",
+                        ),
+                    ),
+                )
+        } else {
+            context
+        };
         let prompt = div()
             .w_full()
             .h(editor_height)
@@ -1890,9 +2054,16 @@ impl Axio {
             .w_full()
             .child(prompt)
             .when(work.running() && !p.chat().note.is_empty(), |s| {
-                s.child(muted("Draft only · send when the turn ends").ml(px(8.)))
+                s.child(
+                    muted(if p.allows_turn(agent::Mode::ReadOnly) {
+                        "Another chat is running · read only available"
+                    } else {
+                        "Draft kept · wait for an active turn to finish"
+                    })
+                    .ml(px(8.)),
+                )
             })
-            .child(self.prompt_controls(window, cx));
+            .child(self.composer_actions(window, cx));
         // The conversation spans the pane so its scroller sits at the edge.
         // It keeps its own text in the same column as the composer.
         let column_width = |d: Div| d.w_full().max_w(px(736.)).flex_shrink_0();
@@ -1979,11 +2150,14 @@ fn long_prompts_keep_their_controls_and_leave_room_for_the_terminal() {
 
 #[test]
 fn short_transcripts_drop_the_empty_greeting_before_it_clips() {
-    assert_eq!(greeting(px(32.), false), (false, false));
-    assert_eq!(greeting(px(110.), true), (true, false));
-    assert_eq!(greeting(px(130.), false), (true, false));
-    assert_eq!(greeting(px(162.), false), (true, true));
-    assert_eq!(greeting(px(900.), true), (true, false));
+    assert_eq!(greeting(px(32.), false, 1.), (false, false));
+    assert_eq!(greeting(px(110.), true, 1.), (true, false));
+    assert_eq!(greeting(px(130.), false, 1.), (true, false));
+    assert_eq!(greeting(px(162.), false, 1.), (true, true));
+    assert_eq!(greeting(px(900.), true, 1.), (true, false));
+    assert_eq!(greeting(px(150.), false, 1.5), (false, false));
+    assert_eq!(greeting(px(210.), false, 1.5), (true, false));
+    assert_eq!(greeting(px(310.), false, 1.5), (true, true));
 }
 
 #[test]
@@ -2012,5 +2186,34 @@ fn terminal_size_respects_the_prompt_and_measured_cells() {
         assert!(big + prompt + px(CHROME + PROMPT_CHROME + 72.) <= px(h) || big == px(102.));
         assert_eq!(limits(-300.).1, px(102.));
         assert!(big >= px(102.));
+    }
+}
+
+#[test]
+fn large_text_never_clips_the_first_editable_line() {
+    for (width, height) in [(730., 470.), (1180., 774.), (2560., 1440.)] {
+        for scale in [0.85, 1., 1.5] {
+            let line = px(20. * scale);
+            for extra in [0., 43., 145.] {
+                for lines in [1., 8., 20.] {
+                    for requested in [None, Some(px(5.)), Some(px(1800.))] {
+                        let (editor, term) = chat_layout(
+                            px(height),
+                            true,
+                            false,
+                            px(extra),
+                            (line * lines, line),
+                            requested,
+                        );
+                        assert!(editor >= line + px(24.), "editor={editor:?} line={line:?}");
+                        assert!(editor + term + px(CHROME + PROMPT_CHROME + extra) <= px(height));
+                        let space = px(width) - sidebar_width(px(420.), px(width)) - px(46.);
+                        let (rows, cols) =
+                            grid_size(space, term, size(px(8. * scale), px(18. * scale)));
+                        assert!(rows >= 2 && cols >= 25);
+                    }
+                }
+            }
+        }
     }
 }
