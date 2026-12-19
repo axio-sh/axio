@@ -7,6 +7,10 @@ host=$(rustc -vV | awk '/^host:/ {print $2}')
 (cd .. && cargo fetch --locked --target "$host")
 cargo fetch --locked --target "$host"
 
+if [[ $host != *-apple-darwin ]]; then
+    exit 0
+fi
+
 # GPUI's Apple shader build runs unfiltered cargo metadata from its own
 # published crate. Resolve that lockfile too, using the exact crate Cargo
 # selected for this host rather than guessing a registry cache path.

@@ -25,6 +25,7 @@ pub const SURFACE_SUNKEN: Rgba = solid(0x12141a);
 pub const SURFACE_INPUT: Rgba = solid(0x1b1d23);
 pub const SURFACE_PROMPT: Rgba = solid(0x20293b);
 pub const SURFACE_TERMINAL: Rgba = solid(0x101217);
+#[cfg(any(test, not(feature = "voice-demo")))]
 pub const SURFACE_DISABLED: Rgba = solid(0x292e3a);
 pub const SURFACE_SIDEBAR_START: Rgba = solid(0x142347);
 pub const SURFACE_SIDEBAR_END: Rgba = solid(0x131925);

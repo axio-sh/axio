@@ -1,22 +1,41 @@
 mod agent;
 mod changes;
+#[cfg(feature = "voice-local")]
+mod conversation;
+mod disk;
+mod drafts;
+#[cfg(axio_appkit)]
 mod editor;
+#[cfg(not(axio_appkit))]
+mod portable;
+#[cfg(feature = "window-trial")]
+#[path = "../tests/window/trial.rs"]
+mod window_trial;
+#[cfg(not(axio_appkit))]
+use portable as editor;
+mod find;
 mod keys;
 mod markdown;
+mod picker;
 mod project;
+mod recovery;
 mod saved;
+#[cfg(feature = "voice-local")]
+mod speech;
 mod terminal;
 mod theme;
 mod transcript;
 mod ui;
+#[cfg(any(test, feature = "voice-demo"))]
+mod voice;
 mod work;
 mod workspace;
 
 use editor::Editor;
 use gpui::{
     App, Bounds, Context, Focusable, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions,
-    PromptButton, PromptLevel, QuitMode, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, point, prelude::*, px, size,
+    PromptButton, PromptLevel, QuitMode, Window, WindowBounds, WindowOptions, actions, point,
+    prelude::*, px, size,
 };
 use project::{Dock, Project};
 use std::{
@@ -27,10 +46,27 @@ use std::{
 actions!(
     axio,
     [
+        JumpLatest,
+        SubmitField,
+        QuickOpen,
+        ProjectSearch,
+        Commands,
+        PickNext,
+        PickPrevious,
+        PickSelected,
         ShowTerminal,
+        TallerTerminal,
+        ShorterTerminal,
+        ResetTerminal,
         ShowFiles,
         ShowChanges,
         FindChat,
+        ShowFind,
+        ShowReplace,
+        ReplaceOne,
+        FindNext,
+        FindPrevious,
+        CloseFind,
         StartChat,
         CancelField,
         AskAgent,
@@ -40,6 +76,16 @@ actions!(
         Open,
         Save,
         CopyTo,
+        ActivityList,
+        DraftRecovery,
+        RemoveProject,
+        SaveDraft,
+        RecoverDraft,
+        Recover,
+        NextFile,
+        PreviousFile,
+        CloseFile,
+        ReopenFile,
         FocusChat,
         FocusFile,
         FocusNext,
@@ -62,15 +108,44 @@ actions!(
     ]
 );
 
+#[cfg(feature = "voice-demo")]
+actions!(axio, [DemoDictate, DemoQuestion, DemoCancel, DemoStatus]);
+
 #[derive(Clone)]
 enum Command {
+    Latest,
+    QuickOpen,
+    ProjectSearch,
+    OpenHit(picker::search::Hit),
+    Commands,
+    #[cfg(feature = "voice-demo")]
+    Voice(voice::Input),
+    #[cfg(feature = "voice-local")]
+    ToggleReplies,
+    #[cfg(feature = "voice-local")]
+    StartConversation,
+    #[cfg(feature = "voice-local")]
+    SpeakNow,
+    FindOutput,
+    SelectOutput,
+    ShowReplace,
+    ReplaceOne,
+    ReplaceAll,
+    ShowFind,
+    FindNext,
+    FindPrevious,
+    CloseFind,
     Pick,
     Terminal,
+    TallerTerminal,
+    ShorterTerminal,
+    ResetTerminal,
     Expand,
     Interrupt,
     Restart,
     Ask,
     Stop,
+    #[cfg(not(feature = "voice-demo"))]
     Model,
     NewChat,
     Chat(usize, usize),
@@ -100,9 +175,20 @@ enum Command {
     Sample,
     Project(usize),
     File(String),
+    FileAt(String, usize, usize),
     Folder(PathBuf),
     Save,
     CopyTo,
+    ActivityList,
+    DraftRecovery,
+    RemoveProject,
+    SaveDraft,
+    RecoverDraft,
+    Recover,
+    NextFile,
+    PreviousFile,
+    CloseFile,
+    ReopenFile,
     Review,
     Draft,
     Sidebar,
@@ -140,12 +226,32 @@ impl Notice {
     }
 }
 
+#[cfg(feature = "voice-demo")]
+enum VoiceMessage {
+    Status,
+    Text(String),
+}
+
 struct Axio {
     projects: Vec<Project>,
     index: usize,
+    #[cfg(feature = "voice-demo")]
+    voice: voice::Session,
+    #[cfg(feature = "voice-local")]
+    recording: bool,
+    #[cfg(feature = "voice-local")]
+    replies: conversation::Replies,
+    #[cfg(feature = "voice-demo")]
+    voice_message: Option<VoiceMessage>,
     editor: Editor,
     document: Editor,
+    output: Option<Editor>,
+    find_box: Editor,
+    replacement: Option<Editor>,
+    find: Option<find::Surface>,
+    find_count: String,
     field: Editor,
+    picker: Option<picker::Picker>,
     transcript: transcript::Transcript,
     // What the conversation view last showed, to skip unchanged redraws.
     shown: u64,
@@ -153,6 +259,7 @@ struct Axio {
     archived: bool,
     manage: bool,
     positions: BTreeMap<(usize, String), usize>,
+    tabs_scroll: gpui::ScrollHandle,
     dock_width: gpui::Pixels,
     sidebar: bool,
     sidebar_width: gpui::Pixels,
@@ -161,6 +268,8 @@ struct Axio {
     sample: Option<PathBuf>,
     focus: gpui::FocusHandle,
     terminal_focus: gpui::FocusHandle,
+    terminal_height: Option<gpui::Pixels>,
+    grid_origin: std::rc::Rc<std::cell::Cell<gpui::Point<gpui::Pixels>>>,
     sidebar_focus: gpui::FocusHandle,
     dock_focus: gpui::FocusHandle,
     confirming: bool,
@@ -176,20 +285,42 @@ impl Axio {
     }
     // Keys the app answers itself wherever a native view has the keyboard.
     // The key context decides whether Tab is bound where the view sits.
+    #[cfg(axio_appkit)]
     fn reserve(native: &gpui::NativeView) {
+        native.reserve_action::<JumpLatest>();
+        native.reserve_action::<QuickOpen>();
+        native.reserve_action::<ProjectSearch>();
+        native.reserve_action::<Commands>();
         native.reserve_action::<ShowFiles>();
         native.reserve_action::<ShowChanges>();
         native.reserve_action::<FindChat>();
+        native.reserve_action::<ShowFind>();
+        native.reserve_action::<ShowReplace>();
+        native.reserve_action::<FindNext>();
+        native.reserve_action::<FindPrevious>();
         native.reserve_action::<StartChat>();
         native.reserve_action::<Undo>();
         native.reserve_action::<Redo>();
         native.reserve_action::<Open>();
         native.reserve_action::<ShowTerminal>();
+        native.reserve_action::<TallerTerminal>();
+        native.reserve_action::<ShorterTerminal>();
+        native.reserve_action::<ResetTerminal>();
         native.reserve_action::<AskAgent>();
         native.reserve_action::<StopAgent>();
         native.reserve_action::<Reload>();
         native.reserve_action::<Save>();
         native.reserve_action::<CopyTo>();
+        native.reserve_action::<ActivityList>();
+        native.reserve_action::<DraftRecovery>();
+        native.reserve_action::<RemoveProject>();
+        native.reserve_action::<SaveDraft>();
+        native.reserve_action::<RecoverDraft>();
+        native.reserve_action::<Recover>();
+        native.reserve_action::<NextFile>();
+        native.reserve_action::<PreviousFile>();
+        native.reserve_action::<CloseFile>();
+        native.reserve_action::<ReopenFile>();
         native.reserve_action::<FocusChat>();
         native.reserve_action::<FocusFile>();
         native.reserve_action::<FocusNext>();
@@ -205,24 +336,84 @@ impl Axio {
         native.reserve_action::<Quit>();
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        window.set_window_title("Axio");
         let editor = Editor::new(window, cx);
+        #[cfg(feature = "voice-demo")]
+        {
+            #[cfg(axio_appkit)]
+            editor.view.reserve_action::<DemoDictate>();
+            #[cfg(axio_appkit)]
+            editor.view.reserve_action::<DemoQuestion>();
+            #[cfg(axio_appkit)]
+            editor.view.reserve_action::<DemoCancel>();
+            #[cfg(axio_appkit)]
+            editor.view.reserve_action::<DemoStatus>();
+            cx.observe_window_activation(window, |app, window, cx| {
+                if !window.is_window_active() {
+                    app.cancel_voice();
+                    #[cfg(feature = "voice-local")]
+                    app.interrupt_reply();
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active()
+                && app.project().editing()
+                && app.project_mut().check_disk()
+            {
+                if app.project().review {
+                    let b = app.project().current().unwrap();
+                    app.document
+                        .set(&project::diff(b.baseline(), &b.text), 2, 0, "", cx);
+                    app.update_find(2);
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let document = Editor::new(window, cx);
+        #[cfg(axio_appkit)]
+        document.view.reserve_action::<CloseFind>();
         let field = Editor::new(window, cx);
-        for view in [&editor, &document, &field] {
+        let find_box = Editor::new(window, cx);
+        find_box.set("", 6, 0, "", cx);
+        #[cfg(axio_appkit)]
+        find_box.view.reserve_action::<CloseFind>();
+        for view in [&editor, &document, &field, &find_box] {
+            let is_find = std::ptr::eq(view, &find_box);
+            #[cfg(axio_appkit)]
             let native = &view.view;
+            #[cfg(axio_appkit)]
             Self::reserve(native);
+            #[cfg(axio_appkit)]
             if std::ptr::eq(view, &field) {
+                native.reserve_action::<SubmitField>();
                 native.reserve_action::<CancelField>();
+                native.reserve_action::<PickNext>();
+                native.reserve_action::<PickPrevious>();
+                native.reserve_action::<PickSelected>();
             }
             let changes = view.changes.clone();
             cx.spawn_in(window, async move |this, cx| {
                 loop {
-                    changes.next().await;
+                    let edited = changes.next().await;
                     if this
                         .update_in(cx, |app, window, cx| {
-                            app.capture();
-                            app.notice.settle();
-                            window.set_window_edited(app.projects.iter().any(Project::dirty));
+                            if edited && app.picker.is_some() {
+                                app.update_picker(0, cx);
+                            } else if edited && is_find {
+                                app.update_find(0);
+                            } else if edited {
+                                if app.find == Some(find::Surface::Document) {
+                                    app.update_find(2);
+                                }
+                                app.capture();
+                                app.notice.settle();
+                                window.set_window_edited(app.projects.iter().any(Project::dirty));
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -234,7 +425,9 @@ impl Axio {
             .detach();
         }
         let transcript = transcript::Transcript::new(window, cx);
+        #[cfg(axio_appkit)]
         Self::reserve(&transcript.view);
+        #[cfg(axio_appkit)]
         transcript.view.reserve_action::<ActivateLink>();
         let links = transcript.links.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -258,19 +451,40 @@ impl Axio {
         });
         let sample = std::env::current_exe()
             .ok()
-            .and_then(|p| p.ancestors().nth(4).map(|p| p.join("Nocturne")))
+            .and_then(|p| {
+                p.ancestors()
+                    .nth(if cfg!(target_os = "macos") { 4 } else { 1 })
+                    .map(|p| p.join("Nocturne"))
+            })
             .filter(|p| p.join("guide.json").is_file());
         let mut app = Self {
             projects: vec![Project::default()],
             index: 0,
+            #[cfg(all(feature = "voice-demo", not(feature = "voice-local")))]
+            voice: voice::Session::default(),
+            #[cfg(feature = "voice-local")]
+            voice: voice::Session::conversational(),
+            #[cfg(feature = "voice-local")]
+            replies: conversation::Replies::default(),
+            #[cfg(feature = "voice-local")]
+            recording: false,
+            #[cfg(feature = "voice-demo")]
+            voice_message: None,
             editor,
             document,
+            output: None,
+            find_box,
+            replacement: None,
+            find: None,
+            find_count: String::new(),
             field,
+            picker: None,
             transcript,
             shown: 0,
             input: None,
             archived: false,
             manage: false,
+            tabs_scroll: gpui::ScrollHandle::default(),
             dock_width: px(400.),
             sidebar: true,
             sidebar_width: px(242.),
@@ -279,6 +493,8 @@ impl Axio {
             sample,
             focus: cx.focus_handle(),
             terminal_focus: cx.focus_handle().tab_stop(true),
+            terminal_height: None,
+            grid_origin: Default::default(),
             sidebar_focus: cx.focus_handle(),
             dock_focus: cx.focus_handle(),
             confirming: false,
@@ -302,15 +518,19 @@ impl Axio {
     }
     fn fail(&mut self, text: impl Into<String>) {
         let text = text.into();
+        #[cfg(axio_appkit)]
         transcript::announce(&text);
         self.notice = Notice { text, error: true };
     }
-    fn capture(&mut self) {
+    fn capture_prompt(&mut self) {
         let cursor = self.editor.cursor();
         let note = self.editor.text();
         let chat = self.project_mut().chat_mut();
         chat.note = note;
         chat.cursor = cursor;
+    }
+    fn capture(&mut self) {
+        self.capture_prompt();
         if self.project().editing() && !self.project().review {
             let name = self.project().active.clone().unwrap();
             self.positions
@@ -328,6 +548,7 @@ impl Axio {
             &format!("chat {} {}", self.index, self.project().selected),
             cx,
         );
+        self.editor.set_prompts(&chat.prompts());
         self.focus_editor(window, cx);
     }
     fn file_key(&self) -> String {
@@ -339,9 +560,16 @@ impl Axio {
         self.display_chat(window, cx);
         if p.editing() {
             let buf = p.current().unwrap();
+            if let Some(i) = p
+                .tabs
+                .iter()
+                .position(|path| Some(path) == p.active.as_ref())
+            {
+                self.tabs_scroll.scroll_to_item(i);
+            }
             if p.review {
                 self.document
-                    .set(&project::diff(&buf.original, &buf.text), 2, 0, "", cx);
+                    .set(&project::diff(buf.baseline(), &buf.text), 2, 0, "", cx);
             } else {
                 let cursor = self
                     .positions
@@ -424,7 +652,14 @@ impl Axio {
     }
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.capture();
-        if !self.projects.iter().any(|p| p.dirty() || p.work.busy()) {
+        let mut incomplete = false;
+        for project in &self.projects {
+            incomplete |= !matches!(project.flush_recovery(false), Ok(0));
+        }
+        if !incomplete && !self.projects.iter().any(|p| p.dirty() || p.work.busy()) {
+            for project in &self.projects {
+                let _ = project.flush_recovery(true);
+            }
             return true;
         }
         if self.closing {
@@ -434,7 +669,13 @@ impl Axio {
         let result = window.prompt(
             PromptLevel::Warning,
             "Close this workspace?",
-            Some("Unsaved edits and drafts will be lost. Active agent turns and terminals in all projects will stop."),
+            Some(if incomplete {
+                "Some drafts could not be backed up. Save a copy before closing to keep them. All active turns and terminals will stop."
+            } else if self.projects.iter().any(|p|p.drafts.is_some()){
+                "Only projects with recovery enabled keep eligible drafts. Other unsaved edits will be lost. All active turns and terminals will stop."
+            } else {
+                "Unsaved edits and drafts will be lost. Active agent turns and terminals in all projects will stop."
+            }),
             &[
                 PromptButton::cancel("Keep working"),
                 PromptButton::new("Close workspace"),
@@ -448,6 +689,7 @@ impl Axio {
                 if discard {
                     // Finish child cleanup before the platform can terminate the app.
                     for project in &mut app.projects {
+                        let _ = project.flush_recovery(true);
                         project.selected = 0;
                         project.work = Default::default();
                     }
@@ -460,7 +702,9 @@ impl Axio {
     }
     fn open(&mut self, path: &Path) -> bool {
         match Project::open(path) {
-            Ok(p) => {
+            Ok(mut p) => {
+                // A delayed folder choice also invalidates a pending file lookup.
+                self.picker = None;
                 self.index = if let Some(i) = self
                     .projects
                     .iter()
@@ -468,6 +712,7 @@ impl Axio {
                 {
                     i
                 } else {
+                    p.check_recovery();
                     self.projects.push(p);
                     self.projects.len() - 1
                 };
@@ -526,10 +771,11 @@ impl Axio {
         })
         .detach();
     }
-    fn copy_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_to(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project();
         let chat = p.selected;
-        let note = !p.editing();
+        let note = matches!(cmd, Command::SaveDraft) || !p.editing();
+        let clear = note && matches!(cmd, Command::Save);
         let text = if note {
             p.chat().note.clone()
         } else {
@@ -551,10 +797,13 @@ impl Axio {
             let result = path.await;
             let _ = this.update_in(cx, move |app, window, cx| {
                 app.capture();
+                if target != 0 && app.projects[target].root != root {
+                    return;
+                }
                 match result {
                     Ok(Ok(Some(path))) => match project::save_copy(&path, &text) {
                         Ok(()) => {
-                            if note && app.projects[target].work.chats[chat].note == text {
+                            if clear && app.projects[target].work.chats[chat].note == text {
                                 app.projects[target].work.chats[chat].note.clear();
                                 if target == app.index && app.project().selected == chat {
                                     app.display_chat(window, cx);
@@ -632,10 +881,220 @@ impl Axio {
         })
         .detach();
     }
-    fn act(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(feature = "voice-demo")]
+    fn target(&self) -> voice::Target {
+        voice::Target {
+            project: self.index,
+            chat: self.project().selected,
+            stamp: self.editor.draft_stamp(),
+            turn: self.project().chat().agent.target(),
+            project_turn: self.work().chats.iter().find_map(|c| c.agent.target()),
+        }
+    }
+
+    #[cfg(feature = "voice-demo")]
+    fn voice_allowed(&self, window: &Window) -> bool {
+        window.is_window_active()
+            && !window.has_active_prompt()
+            && !self.confirming
+            && self.input.is_none()
+            && self.picker.is_none()
+            && self.index != 0
+            && !self.work().expanded
+            && !(self.project().dock.is_some() && self.compact(window))
+    }
+
+    #[cfg(feature = "voice-demo")]
+    fn demo(&mut self, input: voice::Input, window: &mut Window, cx: &mut Context<Self>) {
+        use voice::Input;
+        #[cfg(feature = "voice-local")]
+        if self.voice.hands_free.is_some() {
+            if matches!(input, Input::Cancel) {
+                self.cancel_voice();
+                self.interrupt_reply();
+                self.voice_message("Conversation ended. Mic off.".into());
+            }
+            return;
+        }
+        if !self.voice_allowed(window) {
+            self.cancel_voice();
+            return;
+        }
+        #[cfg(feature = "voice-local")]
+        if matches!(input, Input::Toggle(_)) && speech::microphone() {
+            self.cancel_voice();
+            self.voice_message("Hold a voice button to use the microphone.".into());
+            return;
+        }
+        #[cfg(feature = "voice-local")]
+        let previous = self.voice.active;
+        #[cfg(feature = "voice-local")]
+        if matches!(
+            input,
+            Input::Press(_) | Input::Toggle(_) | Input::Typed | Input::Cancel
+        ) {
+            self.interrupt_reply();
+        }
+        let draft = matches!(input, Input::Typed).then(|| self.editor.text());
+        let effect = self
+            .voice
+            .handle(input, self.target(), draft.as_deref().unwrap_or_default());
+        #[cfg(feature = "voice-local")]
+        match (previous, self.voice.active) {
+            (None, Some(h)) => self.listen(h.id, window, cx),
+            (Some(h), None) => {
+                speech::end(h.id, false);
+                self.recording = false;
+            }
+            (Some(old), Some(h)) if h.released && !old.released => {
+                speech::end(h.id, true);
+                self.recording = false;
+            }
+            _ => {}
+        }
+        if matches!(input, Input::Cancel) {
+            self.cancel_voice();
+            self.voice_message("Cancelled.".into());
+        } else {
+            self.apply_voice(effect, draft.is_some(), window, cx);
+        }
+    }
+
+    #[cfg(feature = "voice-demo")]
+    fn cancel_voice(&mut self) {
+        #[cfg(feature = "voice-local")]
+        if let Some(h) = self.voice.active {
+            speech::end(h.id, false);
+            self.recording = false;
+        }
+        self.voice.cancel();
+    }
+
+    #[cfg(feature = "voice-demo")]
+    fn voice_message(&mut self, message: String) {
+        #[cfg(axio_appkit)]
+        transcript::announce(&message);
+        self.voice_message = Some(VoiceMessage::Text(message));
+    }
+
+    #[cfg(feature = "voice-demo")]
+    fn apply_voice(
+        &mut self,
+        effect: voice::Effect<'_>,
+        _typed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use voice::Effect;
+        let message = match effect {
+            Effect::None => return,
+            Effect::Insert(target, text) => {
+                if self.editor.dictate(target, text) {
+                    self.capture_prompt();
+                    keys::hint(
+                        "Inserted text. Undo with ⌘Z.",
+                        "Inserted text. Undo with Ctrl+Z.",
+                    )
+                    .to_owned()
+                } else {
+                    "The prompt changed. Try dictating again.".to_owned()
+                }
+            }
+            #[cfg(feature = "voice-local")]
+            Effect::EndConversation => "Conversation ended. Mic off.".into(),
+            #[cfg(feature = "voice-local")]
+            Effect::Talk(question) => {
+                self.converse(question, _typed, window, cx);
+                return;
+            }
+            Effect::Status => {
+                #[cfg(any(axio_appkit, feature = "voice-local"))]
+                let status = work::workspace_status(&self.projects, self.index);
+                #[cfg(feature = "voice-local")]
+                self.read_aloud(&status.replace(" · ", ". "), window, cx);
+                #[cfg(axio_appkit)]
+                transcript::announce(&status);
+                self.voice_message = Some(VoiceMessage::Status);
+                return;
+            }
+            Effect::ViewRun(id) => {
+                if let Some(chat) = self
+                    .work()
+                    .chats
+                    .iter()
+                    .position(|c| c.agent.target() == Some(id))
+                {
+                    self.act(Command::Chat(self.index, chat), window, cx);
+                }
+                return;
+            }
+            Effect::ConfirmStop(id) => {
+                self.voice_message = None;
+                self.confirm_stop(id, window, cx);
+                return;
+            }
+            Effect::Refused => "No change. Focus the prompt or try “workspace status”.".to_owned(),
+        };
+        self.voice_message(message);
+    }
+
+    fn prepare(&mut self, cmd: &Command) {
+        #[cfg(feature = "voice-local")]
+        {
+            if matches!(
+                cmd,
+                Command::ToggleReplies | Command::StartConversation | Command::SpeakNow
+            ) {
+                return;
+            }
+            if self.voice.hands_free.is_some() && !matches!(cmd, Command::Voice(_)) {
+                self.interrupt_reply();
+            }
+            if matches!(
+                cmd,
+                Command::Chat(..)
+                    | Command::NewChat
+                    | Command::Archive
+                    | Command::Sample
+                    | Command::Project(_)
+                    | Command::RemoveProject
+                    | Command::DraftRecovery
+                    | Command::Pick
+                    | Command::Restore(_)
+                    | Command::CloseWindow
+                    | Command::Ask
+                    | Command::Stop
+            ) {
+                self.interrupt_reply();
+            }
+        }
+        #[cfg(feature = "voice-demo")]
+        {
+            if matches!(cmd, Command::Voice(_)) {
+                return;
+            }
+            self.cancel_voice();
+            self.voice_message = None;
+        }
+        if matches!(
+            cmd,
+            Command::FindOutput
+                | Command::SelectOutput
+                | Command::ShowReplace
+                | Command::ReplaceOne
+                | Command::ReplaceAll
+                | Command::ShowFind
+                | Command::FindNext
+                | Command::FindPrevious
+                | Command::CloseFind
+        ) {
+            return;
+        }
+        if self.find.is_some() {
+            self.close_find();
+        }
         self.capture();
         self.notice.settle();
-        let mut reload = false;
         if !matches!(
             cmd,
             Command::Ask
@@ -649,9 +1108,100 @@ impl Axio {
         if !matches!(cmd, Command::Manage | Command::Pin) {
             self.manage = false;
         }
+    }
+
+    fn act(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&cmd, Command::OpenHit(_))
+            && !self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.current_search(&self.field.text()))
+        {
+            return;
+        }
+        let position = match &cmd {
+            Command::FileAt(_, line, column) => Some((*line, *column)),
+            Command::File(_) => self.picker.as_ref().and_then(|p| p.position),
+            _ => None,
+        };
+        let search = (matches!(cmd, Command::Chat(..)) && self.input == Some(Field::Search))
+            .then(|| self.field.text().trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if self.picker.is_some()
+            && !matches!(
+                cmd,
+                Command::Commands
+                    | Command::QuickOpen
+                    | Command::ProjectSearch
+                    | Command::ActivityList
+            )
+        {
+            self.dismiss_picker(window, cx);
+            if matches!(cmd, Command::CancelField | Command::Close) {
+                return;
+            }
+        }
+        self.prepare(&cmd);
+        let mut reload = false;
         match cmd {
+            #[cfg(feature = "voice-demo")]
+            Command::Voice(input) => self.demo(input, window, cx),
+            #[cfg(feature = "voice-local")]
+            Command::StartConversation => self.start_conversation(window, cx),
+            #[cfg(feature = "voice-local")]
+            Command::SpeakNow => {
+                if self.voice.hands_free.is_some() && self.replies.busy() {
+                    self.interrupt_reply();
+                    self.focus_editor(window, cx);
+                }
+            }
+            #[cfg(feature = "voice-local")]
+            Command::ToggleReplies => {
+                self.replies.muted = !self.replies.muted;
+                self.replies.quiet();
+                self.focus_editor(window, cx);
+            }
+            Command::FindOutput
+            | Command::SelectOutput
+            | Command::ShowReplace
+            | Command::ReplaceOne
+            | Command::ReplaceAll
+            | Command::ShowFind
+            | Command::FindNext
+            | Command::FindPrevious
+            | Command::CloseFind => self.find_action(cmd, window, cx),
+            Command::Latest => {
+                self.act(Command::Draft, window, cx);
+                self.transcript.latest();
+            }
+            Command::QuickOpen | Command::ProjectSearch if self.index == 0 => {
+                self.pick(false, window, cx)
+            }
+            Command::OpenHit(hit) => self.open_hit(hit, &self.field.text(), window, cx),
+            Command::QuickOpen
+            | Command::ProjectSearch
+            | Command::Commands
+            | Command::ActivityList => self.open_picker(cmd, window, cx),
             Command::Pick => self.pick(false, window, cx),
             Command::Terminal => self.toggle_terminal(window, cx),
+            Command::TallerTerminal | Command::ShorterTerminal if self.work().panel => {
+                let height = window.viewport_size().height;
+                let current = self
+                    .terminal_height
+                    .unwrap_or_else(|| ui::terminal_height(height, false));
+                self.work_mut().expanded = false;
+                let step = if matches!(cmd, Command::TallerTerminal) {
+                    px(54.)
+                } else {
+                    px(-54.)
+                };
+                self.terminal_height = Some(ui::clamp_height(height, current + step));
+            }
+            Command::ResetTerminal => self.terminal_height = None,
+            Command::TallerTerminal | Command::ShorterTerminal => self.tell(keys::hint(
+                "Open the terminal with ⌘J.",
+                "Open the terminal with Ctrl+J.",
+            )),
             Command::Expand => {
                 self.work_mut().expanded = !self.work().expanded;
                 window.focus(&self.terminal_focus, cx);
@@ -665,16 +1215,28 @@ impl Axio {
             }
             Command::Ask if self.input == Some(Field::Rename) => self.apply_title(window, cx),
             Command::Ask if self.input.is_some() => self.cancel_field(window, cx),
+            Command::Ask if cfg!(feature = "voice-demo") && !work::scripted() => {
+                self.tell("Sending is off in the voice demo.")
+            }
             Command::Ask if self.index == 0 => self.pick(false, window, cx),
             Command::Ask => self.confirm_agent(window, cx),
-            Command::Stop => self.project_mut().chat_mut().agent.stop(),
+            Command::Stop => {
+                if let Some(id) = self.project().chat().agent.target() {
+                    self.confirm_stop(id, window, cx);
+                }
+            }
+            #[cfg(not(feature = "voice-demo"))]
             Command::Model => self.choose_model(window, cx),
             Command::ReusePrompt(i) => {
                 if let Some(a) = self.project().chat().agent.history.get(i)
                     && self.project().chat().note.is_empty()
                 {
-                    self.project_mut().chat_mut().note = a.prompt.clone();
-                    reload = true;
+                    self.focus_editor(window, cx);
+                    if self.editor.insert(self.editor.draft_stamp(), &a.prompt) {
+                        self.capture_prompt();
+                    } else {
+                        self.tell("Focus the empty prompt and try again.");
+                    }
                 }
             }
             Command::Manage => self.manage = !self.manage,
@@ -698,6 +1260,18 @@ impl Axio {
                     self.display(window, cx);
                 }
                 self.switch_to_chat(window, cx);
+                if let Some(query) = search
+                    && self
+                        .project()
+                        .chat()
+                        .prompt_preview(&query.to_lowercase())
+                        .is_some()
+                {
+                    self.sync_transcript();
+                    self.find_box.set(&query, 6, 0, "", cx);
+                    self.find_action(Command::ShowFind, window, cx);
+                    self.update_find(0);
+                }
             }
             Command::NewChat if self.index == 0 => self.pick(false, window, cx),
             Command::NewChat => {
@@ -776,15 +1350,51 @@ impl Axio {
                     reload = true
                 }
             }
-            Command::File(name) => match self.project_mut().select(&name) {
-                Ok(()) => {
-                    self.work_mut().expanded = false;
-                    self.project_mut().dock = Some(Dock::Editor);
-                    self.project_mut().review = false;
-                    reload = true
+            Command::PreviousFile | Command::NextFile | Command::ReopenFile => {
+                let p = self.project();
+                let file = match cmd {
+                    Command::ReopenFile => p.closed.last().map(String::as_str),
+                    _ => p.adjacent(matches!(cmd, Command::NextFile)),
+                };
+                if let Some(name) = file {
+                    self.act(Command::File(name.to_owned()), window, cx);
+                } else {
+                    self.tell(if matches!(cmd, Command::ReopenFile) {
+                        "No recently closed files."
+                    } else {
+                        keys::hint("Open a file with ⌘P.", "Open a file with Ctrl+P.")
+                    });
                 }
-                Err(e) => self.fail(e.to_string()),
-            },
+            }
+            Command::CloseFile if self.project().editing() => {
+                let key = self.file_key();
+                match self.project_mut().close_file() {
+                    Ok(()) => {
+                        self.document.forget(&key);
+                        reload = true;
+                    }
+                    Err(e) => self.fail(e.to_string()),
+                }
+            }
+            Command::CloseFile => self.tell("No file in the editor."),
+            Command::File(name) | Command::FileAt(name, _, _) => {
+                match self.project_mut().select(&name) {
+                    Ok(()) => {
+                        self.work_mut().expanded = false;
+                        self.project_mut().dock = Some(Dock::Editor);
+                        self.project_mut().review = false;
+                        if let Some((line, column)) = position {
+                            self.display(window, cx);
+                            if !self.document.jump_to(line, column) {
+                                self.tell(format!("No position at line {line}, column {column}."));
+                            }
+                        } else {
+                            reload = true
+                        }
+                    }
+                    Err(e) => self.fail(e.to_string()),
+                }
+            }
             Command::Folder(dir) => {
                 if let Err(e) = self.project_mut().browse(&dir) {
                     self.fail(e.to_string())
@@ -843,6 +1453,7 @@ impl Axio {
             }
             Command::Review => {
                 if self.project().active.is_some() {
+                    self.project_mut().check_disk();
                     self.project_mut().review = !self.project().review;
                     self.project_mut().dock = Some(Dock::Editor);
                     self.work_mut().expanded = false;
@@ -858,7 +1469,13 @@ impl Axio {
                 }
                 Err(e) => self.fail(e.to_string()),
             },
-            Command::CopyTo | Command::Save => self.copy_to(window, cx),
+            Command::DraftRecovery | Command::RemoveProject => {
+                self.manage_drafts(matches!(cmd, Command::RemoveProject), window, cx)
+            }
+            Command::CopyTo | Command::Save | Command::SaveDraft => self.copy_to(cmd, window, cx),
+            Command::Recover | Command::RecoverDraft => {
+                self.recover_copy(matches!(cmd, Command::Recover), window, cx)
+            }
             Command::Sidebar => self.sidebar = !self.sidebar,
             Command::Narrower | Command::Wider => {
                 self.sidebar = true;
@@ -908,23 +1525,41 @@ impl Axio {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    use std::{cell::Cell, process::ExitCode, rc::Rc};
+    let result = Rc::new(Cell::new(ExitCode::FAILURE));
+    let startup = result.clone();
+    let trial = cfg!(feature = "window-trial")
+        && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--window-trial"));
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             cx.bind_keys(keys::bindings());
             cx.set_menus([
                 Menu::new("Axio").items([MenuItem::action("Quit Axio", Quit)]),
                 Menu::new("File").items([
                     MenuItem::action("Open Project…", Open),
+                    MenuItem::action("Quick Open…", QuickOpen),
+                    MenuItem::action("Find in Project…", ProjectSearch),
                     MenuItem::action("New Chat", StartChat),
                     MenuItem::action("Find Chat", FindChat),
                     MenuItem::action("Focus Chat", FocusChat),
+                    MenuItem::action("Jump to Latest Reply", JumpLatest),
                     MenuItem::action("Focus File", FocusFile),
                     MenuItem::separator(),
                     MenuItem::action("Save", Save),
                     MenuItem::action("Save Copy…", CopyTo),
+                    MenuItem::action("Save Draft Copy…", SaveDraft),
+                    MenuItem::action("Recover Draft…", RecoverDraft),
+                    MenuItem::action("Recover File Edits…", Recover),
+                    MenuItem::action("Draft Recovery…", DraftRecovery),
+                    MenuItem::action("Remove Project…", RemoveProject),
                     MenuItem::action("Reload from Disk…", Reload),
+                    MenuItem::separator(),
+                    MenuItem::action("Next File", NextFile),
+                    MenuItem::action("Previous File", PreviousFile),
+                    MenuItem::action("Close File", CloseFile),
+                    MenuItem::action("Reopen Closed File", ReopenFile),
                     MenuItem::separator(),
                     MenuItem::action("Close Pane", Close),
                     MenuItem::action("Close Window", CloseWindow),
@@ -937,15 +1572,31 @@ fn main() {
                     MenuItem::os_action("Copy", Copy, OsAction::Copy),
                     MenuItem::os_action("Paste", Paste, OsAction::Paste),
                     MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                    MenuItem::separator(),
+                    MenuItem::action("Find…", ShowFind),
+                    MenuItem::action("Find and Replace…", ShowReplace),
+                    MenuItem::action("Find Next", FindNext),
+                    MenuItem::action("Find Previous", FindPrevious),
                 ]),
                 Menu::new("Agent").items([
+                    MenuItem::action("Activity…", ActivityList),
+                    #[cfg(not(feature = "voice-demo"))]
                     MenuItem::action("Send Prompt…", AskAgent),
-                    MenuItem::action("Stop Turn", StopAgent),
+                    #[cfg(all(feature = "voice-demo", not(feature = "voice-local")))]
+                    MenuItem::action("Ask About Local Agents", DemoStatus),
+                    #[cfg(feature = "voice-local")]
+                    MenuItem::action("Ask on This Device", DemoStatus),
+                    MenuItem::action("Stop Turn…", StopAgent),
                 ]),
                 Menu::new("View").items([
+                    MenuItem::action("Commands…", Commands),
+                    MenuItem::separator(),
                     MenuItem::action("Toggle Files", ShowFiles),
                     MenuItem::action("Toggle Changes", ShowChanges),
                     MenuItem::action("Toggle Terminal", ShowTerminal),
+                    MenuItem::action("Increase Terminal Height", TallerTerminal),
+                    MenuItem::action("Decrease Terminal Height", ShorterTerminal),
+                    MenuItem::action("Reset Terminal Height", ResetTerminal),
                     MenuItem::action("Toggle Sidebar", Sidebar),
                     MenuItem::action("Narrow Sidebar", Narrower),
                     MenuItem::action("Widen Sidebar", Wider),
@@ -956,9 +1607,12 @@ fn main() {
                 ]),
             ]);
             let bounds = Bounds::centered(None, size(px(1180.), px(774.)), cx);
-            cx.open_window(
+            let window = cx.open_window(
                 WindowOptions {
-                    titlebar: Some(TitlebarOptions {
+                    show: !trial,
+                    focus: !trial,
+                    #[cfg(target_os = "macos")]
+                    titlebar: Some(gpui::TitlebarOptions {
                         title: Some("Axio".into()),
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(18.), px(18.))),
@@ -968,10 +1622,32 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| Axio::new(window, cx)),
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
+            );
+            cx.spawn(async move |cx| match window.await {
+                Ok(_window) => {
+                    #[cfg(feature = "window-trial")]
+                    if trial {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            window_trial::run(_window, cx);
+                        }));
+                        cx.update(|cx| cx.quit());
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    startup.set(ExitCode::SUCCESS);
+                }
+                Err(error) => {
+                    eprintln!("Could not open the Axio window. {error:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            if !trial {
+                cx.activate(true);
+            }
         });
+    result.get()
 }
 
 #[cfg(test)]
@@ -994,3 +1670,9 @@ mod tests {
         assert!(confirmation.text.is_empty());
     }
 }
+
+#[cfg(test)]
+mod platform_test;
+
+#[cfg(all(feature = "voice-local", not(axio_apple_voice)))]
+mod local;

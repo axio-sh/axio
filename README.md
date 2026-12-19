@@ -19,9 +19,12 @@ repository does not install it or replace an existing executable.
 Start with [your first task](docs/guides/first-task.md) or
 [troubleshooting](docs/guides/troubleshooting.md).
 
-On macOS, you can also [build Axio Desktop](desktop/README.md) to ask
-about saved code, edit files and use a terminal in one window. This
-experimental app builds separately from the CLI and its release archives.
+On macOS, Linux and Windows, you can also [build Axio Desktop](desktop/README.md)
+to ask about saved code, search a project, edit files and use a terminal in
+one window. Try the [sample project](desktop/README.md#try-it-without-a-provider)
+without signing in. [Draft recovery](desktop/README.md#opt-in-to-project-recovery)
+is optional per project. [Local dictation and spoken replies](desktop/README.md#try-the-voice-demo-offline)
+require a separate trial build. The alpha archives contain only the CLI.
 
 Run `axio --help` for common tasks or `axio COMMAND --help` for
 examples and options, such as `axio sessions export --help`. You can

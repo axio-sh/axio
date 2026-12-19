@@ -56,6 +56,7 @@ static const CGFloat kPad=12;
 @property(nonatomic) void *context;
 @property(nonatomic) NSDictionary<NSString *, NSColor *> *palette;
 @property(nonatomic) BOOL follow;
+@property(nonatomic) BOOL searching;
 @end
 
 @implementation AxioTranscript {
@@ -205,6 +206,11 @@ static const CGFloat kPad=12;
     NSClipView *clip=self.enclosingScrollView.contentView;
     return NSMaxY(clip.bounds)>=NSHeight(self.frame)-24;
 }
+- (void)latest {
+    [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
+    [self sizeToFit];
+    [self scrollPoint:NSMakePoint(0,MAX(0,NSHeight(self.frame)-NSHeight(self.enclosingScrollView.contentView.bounds)))];
+}
 // Replace the conversation from the first block that changed. Text above
 // it is untouched, so a reply can grow without moving what is being read
 // or losing a selection there.
@@ -218,7 +224,10 @@ static const CGFloat kPad=12;
     NSUInteger same=0;
     while (same<_lines.count && same<lines.count && [_lines[same] isEqualToString:lines[same]]) same++;
     if (!reset && same==_lines.count && same==lines.count) return;
-    BOOL follow=reset||_follow||[self atEnd];
+    BOOL follow=reset||_follow||(!_searching && [self atEnd]);
+    NSPoint origin=self.enclosingScrollView.contentView.bounds.origin;
+    NSRange selected=self.selectedRange;
+    NSString *match=_searching && selected.length ? [self.string substringWithRange:selected] : nil;
     _follow=NO;
     NSTextStorage *storage=self.textStorage;
     NSUInteger start=same<_starts.count?_starts[same].unsignedIntegerValue:storage.length;
@@ -235,10 +244,12 @@ static const CGFloat kPad=12;
         if ([block isKindOfClass:NSDictionary.class]) [storage appendAttributedString:[self build:block]];
     }
     [storage endEditing];
-    if (follow) {
-        [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
-        [self sizeToFit];
-        [self scrollPoint:NSMakePoint(0,MAX(0,NSHeight(self.frame)-NSHeight(self.enclosingScrollView.contentView.bounds)))];
+    if (_searching && !follow) {
+        if (match && NSMaxRange(selected)<=storage.length &&
+            [match isEqualToString:[storage.string substringWithRange:selected]]) self.selectedRange=selected;
+        [self scrollPoint:origin];
+    } else if (follow) {
+        [self latest];
     }
 }
 
@@ -339,6 +350,9 @@ void axio_transcript_set(void *view,const char *key,const char *lines,size_t len
 void axio_transcript_follow(void *view) {
     transcript(view).follow=YES;
 }
+void axio_transcript_latest(void *view) {
+    [transcript(view) latest];
+}
 bool axio_transcript_step(void *view,bool forward) {
     return [transcript(view) step:forward];
 }
@@ -355,4 +369,8 @@ void axio_announce(const char *text) {
     if (!target) return;
     NSAccessibilityPostNotificationWithUserInfo(target,NSAccessibilityAnnouncementRequestedNotification,
         @{NSAccessibilityAnnouncementKey:@(text),NSAccessibilityPriorityKey:@(NSAccessibilityPriorityMedium)});
+}
+
+void axio_transcript_searching(void *view, bool searching) {
+    transcript(view).searching=searching;
 }

@@ -32,12 +32,20 @@ impl Axio {
             (answer.cause, answer.details).hash(&mut state);
             answer.tools.hash(&mut state);
         }
+        #[cfg(feature = "voice-local")]
+        chat.dialogue.revision.hash(&mut state);
         let seen = state.finish();
         if seen != self.shown {
             let key = format!("chat {} {}", self.index, self.project().selected);
             self.transcript
                 .set(&key, &transcript::blocks(chat, reusable));
             self.shown = seen;
+            if matches!(
+                self.find,
+                Some(find::Surface::Conversation | find::Surface::Prompt)
+            ) {
+                self.update_find(2);
+            }
         }
     }
     // Act on a link from the conversation. A reply chooses the link's text,
@@ -86,7 +94,13 @@ impl Axio {
             return;
         }
         match markdown::target(&self.project().root, href) {
-            markdown::Target::File(path) => self.act(Command::File(path), window, cx),
+            markdown::Target::File(path) => {
+                let command = match markdown::link_position(href, &path) {
+                    Some((line, column)) => Command::FileAt(path, line, column),
+                    None => Command::File(path),
+                };
+                self.act(command, window, cx)
+            }
             markdown::Target::Web(address) => {
                 let answer = window.prompt(
                     PromptLevel::Info,
@@ -256,6 +270,7 @@ impl Axio {
                         if app.index == index
                             && p.selected == selected
                             && app.input.is_none()
+                            && app.picker.is_none()
                             && !app.confirming
                         {
                             p.choose_chat(restored);

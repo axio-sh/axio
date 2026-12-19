@@ -2,6 +2,7 @@ use super::*;
 use crate::{project::Chat, terminal::Terminal};
 use std::time::Duration;
 
+#[cfg(unix)]
 pub fn shutdown(
     child: &mut std::process::Child,
     signal: i32,
@@ -29,7 +30,7 @@ pub fn shutdown(
 
 // Runs `start` while this process ignores SIGINT, as it does when a script
 // starts the app as a background job. Tests that change it take turns.
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub fn ignoring_interrupts<T>(start: impl FnOnce() -> T) -> T {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,6 +88,7 @@ pub const DOCTOR: &[u8] = b"axio doctor";
 /// Gives a child the default SIGINT. An ignored signal stays ignored across
 /// exec, and a script's background job starts the app that way. The engine
 /// then cannot install its interrupt handler and refuses to run.
+#[cfg(unix)]
 pub fn default_interrupt(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: signal is async-signal-safe, as code between fork and exec must be.
@@ -100,17 +102,29 @@ pub fn default_interrupt(cmd: &mut std::process::Command) {
     }
 }
 
+#[cfg(windows)]
+pub fn default_interrupt(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
 pub fn scripted() -> bool {
     std::env::var_os("AXIO_DEV_SCRIPT").is_some_and(|p| !p.is_empty())
 }
 
 pub fn executable() -> std::io::Result<PathBuf> {
     let path = std::env::current_exe()?;
-    let contents = path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| std::io::Error::other("Missing application bundle"))?;
-    Ok(contents.join("Helpers/axio"))
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(path.with_file_name(if cfg!(windows) { "axio.exe" } else { "axio" }))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let contents = path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| std::io::Error::other("Missing application bundle"))?;
+        Ok(contents.join("Helpers/axio"))
+    }
 }
 
 impl Axio {
@@ -135,27 +149,33 @@ impl Axio {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
                     .await;
-                let Ok(next) = this.update_in(cx, |app, _, cx| {
+                let Ok(next) = this.update_in(cx, |app, window, cx| {
+                    let visible = window.is_window_active()
+                        && app.picker.is_none()
+                        && !app.work().expanded
+                        && (app.project().dock.is_none() || !app.compact(window));
                     let mut busy = false;
                     let mut redraw = false;
                     for (i, p) in app.projects.iter_mut().enumerate() {
                         let work = &mut p.work;
-                        for chat in &mut work.chats {
+                        for (n, chat) in work.chats.iter_mut().enumerate() {
                             let running = chat.agent.running();
                             if chat.agent.pump() {
                                 redraw = true;
                             }
                             if running
                                 && !chat.agent.running()
-                                && let Some(answer) = chat.agent.history.last()
+                                && let Some(_answer) = chat.agent.history.last()
                             {
+                                chat.unread = !visible || i != app.index || n != p.selected;
                                 p.stale |= outdates(Activity::TurnEnded);
+                                #[cfg(axio_appkit)]
                                 transcript::announce(
                                     format!(
                                         "{}: reply {}. {}",
                                         chat.label(),
-                                        answer.status.to_lowercase(),
-                                        answer.cause
+                                        _answer.status.to_lowercase(),
+                                        _answer.cause
                                     )
                                     .trim_end_matches(['.', ' ']),
                                 );
@@ -203,7 +223,7 @@ impl Axio {
             match Terminal::launch(root, &home, 12, 80) {
                 Ok(shell) => self.work_mut().shell = Some(shell),
                 Err(e) => {
-                    self.fail(format!("Could not start zsh. {e}"));
+                    self.fail(format!("Could not start the shell. {e}"));
                     cx.notify();
                     return;
                 }
@@ -244,10 +264,14 @@ impl Axio {
         self.show_terminal(window, cx);
         match &self.work().shell {
             Some(shell) if shell.idle() => self.send_keys(DOCTOR, window, cx),
+            #[cfg(windows)]
+            Some(_) => self.tell("At the shell prompt, type axio doctor to check your setup."),
+            #[cfg(unix)]
             Some(_) => self.fail("The terminal is busy. Type axio doctor there once it is free."),
             None => {}
         }
     }
+    #[cfg(not(feature = "voice-demo"))]
     pub fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project().chat().agent.running() || scripted() {
             return;
@@ -277,6 +301,47 @@ impl Axio {
         })
         .detach();
     }
+    pub fn confirm_stop(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirming
+            || window.has_active_prompt()
+            || self.project().chat().agent.target() != Some(id)
+        {
+            return;
+        }
+        let project = self.index;
+        let chat = self.project().selected;
+        let detail = format!(
+            "Project {} · Chat {}. The partial reply will remain here.",
+            self.project().root.display(),
+            chat + 1
+        );
+        let decision = window.prompt(
+            PromptLevel::Warning,
+            "Stop this turn?",
+            Some(&detail),
+            &[
+                PromptButton::cancel("Cancel"),
+                PromptButton::new("Stop turn"),
+            ],
+            cx,
+        );
+        self.confirming = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let accepted = matches!(decision.await, Ok(1));
+            let _ = this.update_in(cx, move |app, _, cx| {
+                app.confirming = false;
+                if accepted
+                    && (app.index, app.project().selected) == (project, chat)
+                    && !app.project_mut().chat_mut().agent.stop_target(id)
+                {
+                    app.tell("That turn has already ended.");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn confirm_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.index == 0 || self.work().running() || self.confirming || self.work().expanded {
             return;
@@ -330,6 +395,7 @@ impl Axio {
                 });
                 match result {
                     Ok(()) => {
+                        app.project_mut().chat_mut().unread = false;
                         app.project_mut().chat_mut().note.clear();
                         app.transcript.follow();
                         app.display_chat(window, cx);
@@ -348,7 +414,7 @@ impl Axio {
 
 fn consent_detail(root: &std::path::Path) -> String {
     format!(
-        "Project on this Mac\n{}\n\nThe provider may receive your prompt, conversation, project instructions and saved files, including hidden files such as .env. Usage may incur charges.\n\nAxio saves the session locally. The agent cannot edit files or run shell commands.",
+        "Project on this device\n{}\n\nThe provider may receive your prompt, conversation, project instructions and saved files, including hidden files such as .env. Usage may incur charges.\n\nAxio saves the session locally. The agent cannot edit files or run shell commands.",
         root.display()
     )
 }
@@ -380,4 +446,42 @@ fn consent_distinguishes_checkouts_and_explains_hidden_file_access() {
     assert!(one.contains("/work/one/example"));
     assert!(one.contains("hidden files"));
     assert!(one.contains("provider"));
+}
+
+#[cfg(feature = "voice-demo")]
+#[test]
+fn status_counts_only_this_window_and_reports_the_selected_turn() {
+    let mut projects = [Project::default(), Project::default()];
+    assert_eq!(
+        workspace_status(&projects, 1),
+        "Window · 0 running · This chat · idle"
+    );
+    let mut answer = agent::Answer::default();
+    answer.status = "Stopped";
+    projects[1].chat_mut().agent.history.push(answer);
+    assert_eq!(
+        workspace_status(&projects, 1),
+        "Window · 0 running · This chat · Stopped"
+    );
+    projects[1].new_chat();
+    assert_eq!(
+        workspace_status(&projects, 1),
+        "Window · 0 running · This chat · idle"
+    );
+}
+
+#[cfg(feature = "voice-demo")]
+pub fn workspace_status(projects: &[Project], selected: usize) -> String {
+    let running = projects
+        .iter()
+        .flat_map(|p| &p.work.chats)
+        .filter(|c| c.agent.running())
+        .count();
+    let agent = &projects[selected].chat().agent;
+    let state = if agent.running() && agent.target().is_none() {
+        "Stopping"
+    } else {
+        agent.history.last().map_or("idle", |a| a.status)
+    };
+    format!("Window · {running} running · This chat · {state}")
 }

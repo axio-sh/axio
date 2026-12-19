@@ -6,9 +6,9 @@ changes, runs your checks and shows you exactly what it did. It should be
 fast enough to feel like a native command, careful enough to trust with
 real work and open enough to fit the tools you already use.
 
-The terminal agent comes first. The [macOS workspace](../desktop/README.md)
-uses the same engine. Editors, scripts, CI and remote clients should be
-able to use it too.
+The terminal agent comes first. [Axio Desktop](../desktop/README.md)
+uses the same engine on macOS, Linux and Windows. Editors, scripts, CI
+and remote clients should be able to use it too.
 
 ## What working with Axio should feel like
 
@@ -82,10 +82,19 @@ the capability specification and earns its place with evidence.
   local overhead, show cache effectiveness and spend per task, and make
   every background request visible.
 
+## Desktop voice trial
+
+The [offline voice experiment](../desktop/README.md#try-the-voice-demo-offline)
+supports dictation, local agent status, hands-free conversation and
+spoken replies in a separate development build. The trial starts with
+generated speech. Microphone use requires explicit opt-in. A user must
+still confirm an agent action manually.
+
 ## Deliberately later
 
-Desktop distribution, mobile, voice, hosted services, a public extension catalogue and
-team features stay out of the first releases. The engine and protocol must
+Desktop distribution, mobile, voice in release builds, hosted services,
+a public extension catalogue and team features stay out of the first
+releases. The engine and protocol must
 not prevent them. Reconsider each when the terminal workflow is a reliable
 daily tool and a concrete user need or partner asks for it.
 

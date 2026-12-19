@@ -8,7 +8,7 @@
 - (NSWindow *)keyWindow { return self.testWindow ?: [super keyWindow]; }
 @end
 
-void axio_text_changed(void *context) {}
+void axio_text_changed(void *context, bool edited) {}
 
 static void load(void *view, const char *value, int mode, const char *key) {
     axio_text_set(view, value, strlen(value), mode, strlen(value), key);
@@ -60,6 +60,50 @@ int main(void) {
         load(chat, "", 3, "chat one");
         load(file, "source", 1, "file a");
         load(field, "", 4, "");
+
+        load(chat, "", 3, "recover");
+        uint64_t revision=axio_revision(chat);
+        axio_text_focus(chat);
+        axio_text_focus(file);
+        expect(axio_recover(chat,revision,"🍃",strlen("🍃")), "save panel focus changes must not lose a valid restore");
+        expect(shows(chat,@"🍃") && !textView(chat).undoManager.groupingLevel, "recovery is a complete edit");
+        expect(!axio_recover(chat,axio_revision(chat),"x",1), "never overwrite a prompt");
+        undo(chat);
+        expect(shows(chat,@""), "single undo removes restored draft");
+        expect(!axio_recover(chat,revision,"x",1), "edit and undo must invalidate late recovery");
+        revision=axio_revision(chat);
+        load(chat, "", 3, "different");
+        expect(!axio_recover(chat,revision,"x",1), "same text in different chat");
+        load(file,"old",1,"source");
+        expect(axio_recover(file,axio_revision(file),"new",3), "recover a clean file");
+        undo(file);
+        expect(shows(file,@"old"), "file recovery must undo in one step");
+        load(file,"review",2,"");
+        expect(!axio_recover(file,axio_revision(file),"x",1), "review is read only");
+        load(file, "source", 1, "file a");
+
+        load(chat, "", 3, "recall");
+        const char *prompts="[\"Earlier ☃\",\"Latest α\"]";
+        axio_prompt_history(chat,prompts,strlen(prompts));
+        axio_text_focus(chat);
+        [textView(chat) moveUp:nil];
+        expect(shows(chat, @"Latest α"), "up in empty prompt recalls latest");
+        [textView(chat) moveUp:nil];
+        expect(shows(chat, @"Earlier ☃"), "up moves to earlier prompt");
+        [textView(chat) moveDown:nil];
+        expect(shows(chat, @"Latest α"), "down returns to newer prompt");
+        [textView(chat) moveDown:nil];
+        expect(shows(chat, @""), "down at newest restores empty draft");
+        undo(chat);
+        expect(shows(chat, @"Latest α"), "recall is undoable in one step");
+        [textView(chat) setSelectedRange:NSMakeRange(textView(chat).string.length,0)];
+        enterText(chat, @"!");
+        [textView(chat) moveUp:nil];
+        expect(shows(chat, @"Latest α!"), "history overwrote an edited draft");
+        load(chat,"",3,"different chat");
+        [textView(chat) moveUp:nil];
+        expect(shows(chat,@""), "recall crossed chats");
+        load(chat, "", 3, "chat one");
 
         // Each draft keeps its own history while another one is shown.
         enterText(chat, @"abc");
@@ -123,6 +167,142 @@ int main(void) {
         load(field, "rename", 5, "");
         undo(field);
         expect(shows(field, @"rename"), "search undo reached rename");
+
+        load(field, "tide", 6, "");
+        axio_focus_query(field);
+        expect(NSApp.keyWindow.firstResponder==textView(field) &&
+            NSEqualRanges(textView(field).selectedRange, NSMakeRange(0,4)),
+            "reopening Find must select the previous query");
+        enterText(field, @"reef");
+        expect(shows(field, @"reef"), "reopening Find appended the next query");
+
+        [(__bridge NSView *)field removeFromSuperview];
+        axio_focus_query(field);
+        expect(NSEqualRanges(textView(field).selectedRange,NSMakeRange(0,4)),
+            "a Find field awaiting attachment must also select the query");
+        [window.contentView addSubview:(__bridge NSView *)field];
+
+        load(chat, "", 3, "reuse");
+        enterText(chat, @"unsent");
+        undo(chat);
+        const char *prompt="an earlier prompt";
+        expect(axio_draft_insert(chat, axio_draft_stamp(chat), prompt, strlen(prompt)), "reuse failed");
+        expect(!textView(chat).undoManager.groupingLevel, "insertion left a group open");
+        undo(chat);
+        expect(shows(chat, @""), "undo failed to remove the reused prompt");
+        redo(chat);
+        expect(shows(chat, @"an earlier prompt"), "redo failed to restore the reused prompt");
+
+        load(chat, "one", 3, "measure");
+        double line=0;
+        double first=axio_text_height(chat, &line);
+        expect(line>0 && first>=line, "missing line height");
+        load(chat, "one\n", 3, "measure");
+        expect(axio_text_height(chat, &line)>first, "trailing newline did not grow");
+        NSString *wide=[@"word " stringByPaddingToLength:100 withString:@"word " startingAtIndex:0];
+        load(chat, wide.UTF8String, 3, "measure");
+        double wrapped=axio_text_height(chat, &line);
+        expect(wrapped>first, "soft wraps did not grow");
+        [(__bridge NSScrollView *)chat setFrameSize:NSMakeSize(225, 60)];
+        expect(axio_text_height(chat, &line)>wrapped, "narrowing the editor did not reflow");
+        load(chat, "", 3, "measure");
+        expect(axio_text_height(chat, &line)==first, "empty draft did not shrink");
+
+        load(chat, "local", 0, "scratchpad");
+        axio_text_focus(chat);
+        expect(!axio_draft_stamp(chat) && !axio_draft_insert(chat, 1, "bad", 3),
+            "scratchpad allowed as a prompt");
+        load(chat, "Hold here", 3, "words");
+        expect(axio_dictate(chat, axio_draft_stamp(chat), "explain this.", 13), "dictation failed");
+        expect(shows(chat, @"Hold here explain this."), "dictation ran words together");
+        undo(chat);
+        expect(shows(chat, @"Hold here"), "separator must undo with the words");
+        textView(chat).selectedRange=NSMakeRange(5,4);
+        expect(axio_dictate(chat, axio_draft_stamp(chat), "there", 5), "replace failed");
+        expect(shows(chat, @"Hold there"), "selection replacement added a space");
+
+        load(chat, "A", 3, "typing");
+        expect(axio_draft_insert(chat, axio_draft_stamp(chat), "B", 1), "insert failed");
+        expect(!textView(chat).undoManager.groupingLevel, "dictation left a group open");
+        enterText(chat, @"C");
+        undo(chat);
+        expect(shows(chat, @"AB"), "undo combined typing with dictation");
+        undo(chat);
+        expect(shows(chat, @"A"), "second undo did not remove dictation");
+
+        load(chat, "🌊 old", 3, "dictation");
+        axio_text_focus(chat);
+        textView(chat).selectedRange=NSMakeRange(3,3);
+        uint64_t stamp=axio_draft_stamp(chat);
+        const char *phrase="send now 🐚";
+        expect(stamp && axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "dictation rejected");
+        expect(shows(chat, @"🌊 send now 🐚"), "dictation replaced wrong text");
+        expect(!axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "duplicate final");
+        expect(!textView(chat).undoManager.groupingLevel, "insertion left a group open");
+        undo(chat);
+        expect(shows(chat, @"🌊 old"), "dictation was not one edit");
+        redo(chat);
+        expect(shows(chat, @"🌊 send now 🐚"), "redo lost transcript");
+        stamp=axio_draft_stamp(chat);
+        textView(chat).selectedRange=NSMakeRange(0,0);
+        expect(!axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "selection moved");
+        stamp=axio_draft_stamp(chat);
+        // Typing follows the redo in a new event, without an application loop.
+        [textView(chat).undoManager beginUndoGrouping];
+        enterText(chat, @"x");
+        undo(chat);
+        expect(!axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "edited then undid");
+        stamp=axio_draft_stamp(chat);
+        axio_text_focus(file);
+        expect(!axio_draft_stamp(file) && !axio_draft_stamp(chat), "wrong target");
+        axio_text_focus(chat);
+        expect(!axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "focus left and returned");
+        stamp=axio_draft_stamp(chat);
+        load(chat, "🌊 send now 🐚", 3, "another draft");
+        expect(!axio_draft_insert(chat, stamp, phrase, strlen(phrase)), "draft changed");
+
+        load(file, "one\r\n  🌊\r\nthree", 1, "indent");
+        axio_text_focus(file);
+        AxioTextView *code=textView(file);
+        code.selectedRange=NSMakeRange(0,11);
+        [code insertTab:nil];
+        expect(shows(file,@"  one\r\n    🌊\r\nthree"), "indent only selected lines, preserve CRLF");
+        expect(NSEqualRanges(code.selectedRange,NSMakeRange(0,15)), "keep selected lines");
+        [code insertBacktab:nil];
+        expect(shows(file,@"one\r\n  🌊\r\nthree"), "outdent both lines");
+        undo(file);
+        expect(shows(file,@"  one\r\n    🌊\r\nthree"), "one undo for outdent");
+        undo(file);
+        expect(shows(file,@"one\r\n  🌊\r\nthree"), "one undo for indent");
+        load(file,"    x\n ",1,"spaces");
+        [code insertTab:nil];
+        expect(shows(file,@"    x\n    "), "advance to next space indent");
+        [code insertBacktab:nil];
+        expect(shows(file,@"    x\n") && code.selectedRange.location==6, "outdent caret");
+        load(file,"\tx",1,"tabs");
+        [code insertNewline:nil];
+        expect(shows(file,@"\tx\n\t"), "new lines should inherit tabs");
+        undo(file);
+        expect(shows(file,@"\tx"), "one undo for line and indentation");
+        load(file,"  one\r\ntwo",1,"crlf");
+        code.selectedRange=NSMakeRange(5,0);
+        [code insertNewline:nil];
+        expect(shows(file,@"  one\r\n  \r\ntwo"), "preserve newline style");
+        NSScrollView *pane=(__bridge NSScrollView *)file;
+        expect(pane.rulersVisible && pane.hasVerticalRuler, "source should have line numbers");
+        load(file,"fn visible_text() {\n    // readable even with a gutter\n}",1,"gutter");
+        [pane layoutSubtreeIfNeeded];
+        NSBitmapImageRep *image=[pane bitmapImageRepForCachingDisplayInRect:pane.bounds];
+        [pane cacheDisplayInRect:pane.bounds toBitmapImageRep:image];
+        BOOL ink=NO;
+        for (NSInteger y=0; y<image.pixelsHigh && !ink; y+=2)
+            for (NSInteger x=image.pixelsWide/6; x<image.pixelsWide/2 && !ink; x+=2)
+                ink=[image colorAtX:x y:y].blueComponent>.65;
+        expect(ink, "line number gutter covered the source");
+        load(file,"+ review",2,"");
+        [code insertTab:nil];
+        expect(!pane.rulersVisible && shows(file,@"+ review"), "review remains reader only");
+        expect(!((__bridge NSScrollView *)chat).rulersVisible, "no numbers on prompt");
 
         // Old histories are dropped, and their buffers still open cleanly.
         for (int i = 0; i < 80; i++) {

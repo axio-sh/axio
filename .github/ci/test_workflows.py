@@ -63,6 +63,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(ci.count("changes.py report"), 1)
         self.assertEqual(ci.count("privacy.py"), 1)
 
+    def test_desktop_has_separate_native_linux_and_windows_checks(self):
+        job = jobs(workflow("ci.yml"))["desktop"]
+        self.assertIn("os: [ubuntu-latest, windows-latest]", job)
+        self.assertIn("shell: bash", job)
+        self.assertIn("./desktop/check.sh --voice-local", job)
+        self.assertIn("./desktop/fetch.sh", job)
+
+    def test_linux_window_check_requires_a_real_rendered_editor(self):
+        job = jobs(workflow("ci.yml"))["desktop"]
+        self.assertIn("mesa-vulkan-drivers", job)
+        self.assertIn("xvfb-run -a ./desktop/check.sh --window", job)
+        gate = (WORKFLOWS.parents[1] / "desktop/check.sh").read_text(encoding="utf-8")
+        self.assertIn("--features window-trial", gate)
+        self.assertIn("--window-trial", gate)
+        self.assertIn("Window trial passed.", gate)
+
+    def test_linux_audio_checks_use_generated_speech_without_a_microphone(self):
+        job = jobs(workflow("ci.yml"))["desktop"]
+        for arg in ["libspeexdsp1", "espeak-ng", "AXIO_SPEEXDSP", "AXIO_ESPEAK_NG", "libsdl2-2.0-0", "AXIO_SDL2"]:
+            self.assertIn(arg, job)
+        self.assertNotIn("AXIO_VOICE_SOURCE=microphone", job)
+        gate = (WORKFLOWS.parents[1] / "desktop/check.sh").read_text(encoding="utf-8")
+        self.assertIn("--features audio-fixtures", gate)
+        self.assertIn("SDL_AUDIODRIVER=dummy", gate)
+        self.assertIn("local::duplex::fixture", gate)
+
     def test_desktop_is_verified_on_macos_without_changing_cli_builds(self):
         ci = jobs(workflow("ci.yml"))
         self.assertIn("fetch-depth: 2", ci["macos"])

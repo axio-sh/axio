@@ -2,6 +2,38 @@ use super::*;
 use crate::project::fixture;
 use std::time::{Duration, Instant};
 
+#[test]
+fn activity_clock_advances_during_quiet_turns_then_freezes() {
+    let dir = fixture();
+    let mut a = Agent::default();
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "agent::tests::sleeping_process"])
+            .env("AXIO_TEST_SLEEP", "yes");
+        c
+    };
+    #[cfg(unix)]
+    let mut cmd = Command::new("/bin/sleep");
+    #[cfg(unix)]
+    cmd.env_clear().arg("60");
+    cmd.current_dir(&*dir);
+    a.start(cmd, "wait").unwrap();
+    a.flight.as_mut().unwrap().started -= Duration::from_secs(65);
+    assert!(a.pump());
+    assert_eq!(a.elapsed(), "1:05");
+    assert_eq!(a.activity(), "Starting · 1:05 · quiet 1:05");
+    assert!(!a.pump(), "quiet polling must not redraw every frame");
+    let id = a.target().unwrap();
+    assert!(a.stop_target(id));
+    finish(&mut a);
+    assert_eq!(a.last().status, "Stopped");
+    let stopped = a.elapsed();
+    assert!(!a.pump());
+    assert_eq!(a.elapsed(), stopped);
+    assert!(a.target().is_none());
+}
+
 fn finish(a: &mut Agent) {
     let end = Instant::now() + Duration::from_secs(6);
     while a.running() {
@@ -51,6 +83,7 @@ fn bundled_engine_streams_resumes_and_stops_without_accessing_an_account() {
     }
     assert!(a.running());
     assert_eq!(a.last().text, "first");
+    let previous = a.target().unwrap();
     finish(&mut a);
     assert!(a.last().complete(), "{:?}", a.last().status);
     let session = a.session.clone().unwrap();
@@ -67,6 +100,12 @@ fn bundled_engine_streams_resumes_and_stops_without_accessing_an_account() {
         a.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
+    let current = a.target().unwrap();
+    assert_ne!(previous, current);
+    assert!(!a.stop_target(previous));
+    assert_eq!(a.target(), Some(current));
+    assert!(a.stop_target(current));
+    assert!(!a.stop_target(current));
     a.stop();
     finish(&mut a);
     assert_eq!(a.last().text, "partial");
@@ -249,6 +288,7 @@ fn redaction_bounds_what_it_shows() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_turn_that_cannot_start_says_why_and_keeps_only_redacted_output() {
     let dir = fixture();
     let mut cmd = Command::new("/bin/sh");
@@ -328,6 +368,7 @@ fn engine_reads_a_project_file_and_refuses_to_replace_a_busy_turn() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_engine_started_while_the_app_ignores_interrupts_can_still_be_interrupted() {
     let dir = fixture();
     let mut cmd = Command::new("/bin/sh");
@@ -345,6 +386,7 @@ fn an_engine_started_while_the_app_ignores_interrupts_can_still_be_interrupted()
 }
 
 #[test]
+#[cfg(unix)]
 fn closing_a_running_turn_allows_the_child_to_record_its_interruption() {
     let dir = fixture();
     let mut cmd = Command::new("/bin/sh");
@@ -358,4 +400,77 @@ fn closing_a_running_turn_allows_the_child_to_record_its_interruption() {
     }
     drop(agent);
     assert!(dir.join("interrupted").exists());
+}
+
+#[test]
+#[ignore = "requires locally built engine"]
+fn overlapping_projects_resume_without_crossing_turns_or_recovering_sent_questions() {
+    let folders = [fixture(), fixture()];
+    let data = [fixture(), fixture()];
+    let mut agents = [Agent::default(), Agent::default()];
+    let mut sessions = [None, None];
+    let mut previous = [None, None];
+    for round in 0..8 {
+        let interrupt = matches!(round, 2 | 5);
+        for (i, agent) in agents.iter_mut().enumerate() {
+            let script = data[i].join("script.json");
+            let pause = if i == 0 && interrupt { 15000 } else { 20 };
+            let reply = serde_json::json!({"replies":[[{"text":format!("project {i} round {round}")},{"pause_ms":pause}]]});
+            std::fs::write(&script, reply.to_string()).unwrap();
+            let question = format!("local {i} request {round}");
+            agent
+                .start(fixture_command(&folders[i], &data[i], &script), &question)
+                .unwrap();
+            assert_eq!(agent.pending_prompt(), Some(question.as_str()));
+            if let Some(old) = previous[i] {
+                assert!(!agent.stop_target(old));
+            }
+            previous[i] = agent.target();
+        }
+        assert!(!agents[0].stop_target(previous[1].unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while agents
+            .iter()
+            .any(|a| a.running() && a.last().text.is_empty())
+        {
+            assert!(
+                Instant::now() < deadline,
+                "neither stream should block the other"
+            );
+            for agent in &mut agents {
+                agent.pump();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if interrupt {
+            assert!(agents[0].stop_target(previous[0].unwrap()));
+        }
+        for (i, agent) in agents.iter_mut().enumerate() {
+            finish(agent);
+            assert_eq!(agent.pending_prompt(), None);
+            assert_eq!(agent.last().text, format!("project {i} round {round}"));
+            assert_eq!(agent.last().complete(), !(i == 0 && interrupt));
+            assert!(agent.session.is_some());
+            if round == 0 {
+                sessions[i] = agent.session.clone();
+            }
+            assert_eq!(agent.session, sessions[i]);
+        }
+        assert_ne!(sessions[0], sessions[1]);
+    }
+}
+#[cfg(windows)]
+#[test]
+fn sleeping_process() {
+    if std::env::var_os("AXIO_TEST_SLEEP").is_some() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn diagnostics_hide_windows_profile_components() {
+    let line = format!(r"missing D:\{}\{}\workspace\notes", "Users", "sample-user");
+    let shown = redact(&line, None);
+    assert!(!shown.contains("sample-user"));
+    assert!(shown.contains("notes"));
 }

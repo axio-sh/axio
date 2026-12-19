@@ -2,10 +2,12 @@
 // and prints stored blobs, so no filter, diff driver, monitor or hook in
 // the project can run. Axio compares raw bytes on disk itself.
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -67,6 +69,12 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
     let (Some("true"), Some(index_path)) = (lines.next(), lines.next()) else {
         return Err("This project is not a Git working tree.");
     };
+    #[cfg(windows)]
+    let saved = {
+        let _ = index_path;
+        None
+    };
+    #[cfg(unix)]
     let saved = fs::metadata(root.join(index_path))
         .map(|m| (m.mtime(), m.mtime_nsec()))
         .ok();
@@ -183,7 +191,7 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
     let mut paths: Vec<&String> = head.keys().chain(index.keys()).collect();
     paths.sort();
     paths.dedup();
-    paths.retain(|p| visible(p));
+    paths.retain(|p| crate::project::visible(Path::new(p)));
 
     // Read worktree sides first, then fetch only the HEAD blobs that differ.
     let mut spent = 0;
@@ -302,14 +310,6 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
 fn regular(mode: &str) -> bool {
     mode == "100644" || mode == "100755"
 }
-fn visible(path: &str) -> bool {
-    let path = Path::new(path);
-    !path.as_os_str().is_empty()
-        && path.components().all(|c| {
-            matches!(c, Component::Normal(part)
-                if part.to_str().is_some_and(|n| !n.starts_with('.') && !n.chars().any(char::is_control)))
-        })
-}
 fn stat(lines: &str) -> Option<[i64; 6]> {
     let mut found = [None; 6];
     for (key, value) in lines
@@ -337,6 +337,12 @@ fn stat(lines: &str) -> Option<[i64; 6]> {
 }
 // Git's own rule: a file whose stat matches the index, written before the
 // index was saved, still holds the staged blob.
+#[cfg(windows)]
+fn clean(_root: &Path, _path: &str, _entry: &Entry, _saved: Option<(i64, i64)>) -> bool {
+    // Windows file IDs and timestamps cannot be compared to POSIX index stats.
+    false
+}
+#[cfg(unix)]
 fn clean(root: &Path, path: &str, entry: &Entry, saved: Option<(i64, i64)>) -> bool {
     let (Some(s), Some(saved), Ok(m)) = (entry.stat, saved, root.join(path).symlink_metadata())
     else {
@@ -391,14 +397,17 @@ fn read(root: &Path, name: &str) -> Side {
         return Side::Missing;
     };
     // A linked folder on the way could lead outside the project.
-    if !meta.is_file() || file.canonicalize().ok().as_deref() != Some(&file) {
+    if !meta.is_file()
+        || !crate::disk::plain(&meta)
+        || file.canonicalize().ok().as_deref() != Some(&file)
+    {
         return Side::Other;
     }
     if meta.len() > LIMIT as u64 {
         return Side::Large(meta.len() as usize);
     }
     let mut data = Vec::new();
-    match fs::File::open(&file).and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut data)) {
+    match crate::disk::read(&file).and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut data)) {
         Ok(n) if n > LIMIT => Side::Large(n),
         Ok(_) => Side::Bytes(data),
         Err(_) => Side::Other,
@@ -446,6 +455,34 @@ struct Run {
     out: Vec<u8>,
     capped: bool,
 }
+fn git_command() -> Command {
+    #[cfg(unix)]
+    let mut cmd = Command::new("/usr/bin/git");
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let base = std::env::var_os("ProgramFiles")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| r"C:\Program Files".into());
+        let mut c = Command::new(base.join("Git/cmd/git.exe"));
+        c.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        c
+    };
+    cmd.env_clear();
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    #[cfg(windows)]
+    {
+        cmd.env("GIT_CONFIG_GLOBAL", "NUL");
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", &root)
+                .env("PATH", Path::new(&root).join("System32"));
+        }
+    }
+    cmd
+}
 fn git(
     root: &Path,
     args: &[&str],
@@ -453,13 +490,10 @@ fn git(
     cap: usize,
     deadline: Instant,
 ) -> Result<Run, &'static str> {
-    let mut cmd = Command::new("/usr/bin/git");
+    let mut cmd = git_command();
     cmd.current_dir(root)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -620,6 +654,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::process::Command;
 
     struct Repo(PathBuf);
@@ -642,12 +677,9 @@ mod tests {
             repo
         }
         fn git(&self, args: &[&str]) -> String {
-            let out = Command::new("git")
+            let out = git_command()
                 .current_dir(&self.0)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .args([
                     "-c",
                     "user.name=Test",
@@ -753,6 +785,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn never_runs_repository_programs_or_writes_the_index() {
         let repo = Repo::new();
         let marker = repo.0.join("ran");
@@ -815,6 +848,9 @@ mod tests {
         let outside = Repo::new();
         outside.write("secret.txt", "secret\n");
         fs::remove_file(repo.0.join("link.txt")).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(repo.0.join("link.txt")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(outside.0.join("secret.txt"), repo.0.join("link.txt")).unwrap();
 
         let snap = inspect(&repo.0).unwrap();
@@ -827,6 +863,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn trusts_index_stat_only_for_untouched_files() {
         let repo = Repo::new();
         repo.write("a.txt", "one\n");

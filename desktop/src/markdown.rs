@@ -82,6 +82,7 @@ impl Block {
         self.runs.iter().map(|r| r.text.as_str()).collect()
     }
     // One line of JSON, which the native view reads a block at a time.
+    #[cfg(any(test, axio_appkit))]
     pub fn line(&self) -> String {
         let kind = match self.kind {
             Kind::Paragraph => "p",
@@ -290,6 +291,22 @@ pub enum Target {
     Refused,
 }
 
+/// Resolve locations only after target() has identified the local file.
+/// A real file name ending in :digits wins over a line suffix.
+pub fn link_position(href: &str, file: &str) -> Option<(usize, usize)> {
+    let href = href.trim();
+    let number = |s: &str| s.parse::<usize>().ok().filter(|n| *n != 0);
+    if let Some((_, lines)) = href.split_once("#L") {
+        return Some((number(lines.split('-').next()?)?, 1));
+    }
+    let path = href.split(['#', '?']).next()?;
+    if Path::new(path).ends_with(file) {
+        return None;
+    }
+    let (_, line, column) = crate::project::position_suffix(path)?;
+    Some((line, column))
+}
+
 pub fn target(root: &Path, href: &str) -> Target {
     let href = href.trim();
     let lower = href.to_ascii_lowercase();
@@ -327,7 +344,7 @@ pub fn target(root: &Path, href: &str) -> Target {
             && file.is_file()
             && let Ok(relative) = file.strip_prefix(&root)
         {
-            return Target::File(relative.to_string_lossy().into_owned());
+            return Target::File(crate::project::relative_name(relative));
         }
     }
     Target::Refused
@@ -342,6 +359,35 @@ mod tests {
             .iter()
             .map(|b| (b.kind, b.level, b.text()))
             .collect()
+    }
+
+    #[test]
+    fn compiler_links_keep_the_column_but_never_split_a_literal_filename() {
+        assert_eq!(
+            link_position("./src/tide.rs:12:4", "src/tide.rs"),
+            Some((12, 4))
+        );
+        assert_eq!(
+            link_position("src/tide.rs#L12-L16", "src/tide.rs"),
+            Some((12, 1))
+        );
+        assert_eq!(link_position("src/note:2:4", "src/note:2:4"), None);
+        assert_eq!(link_position("src/tide.rs:0:4", "src/tide.rs"), None);
+    }
+
+    #[test]
+    fn line_references_respect_real_colons_and_fragments() {
+        for (href, path, line) in [
+            ("src/tide.rs#L7", "src/tide.rs", Some(7)),
+            ("./src/tide.rs:12:2", "src/tide.rs", Some(12)),
+            ("src/雪.rs:5", "src/雪.rs", Some(5)),
+            ("notes:4", "notes:4", None),
+            ("notes:0", "notes", None),
+            ("notes#other", "notes", None),
+            ("notes#L3-L5", "notes", Some(3)),
+        ] {
+            assert_eq!(link_position(href, path).map(|(line, _)| line), line);
+        }
     }
 
     #[test]
@@ -466,6 +512,7 @@ mod tests {
         std::fs::write(root.join("src/tide.rs"), "").unwrap();
         std::fs::write(root.join("top.rs"), "").unwrap();
         std::fs::write(scratch.join("secret.txt"), "").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(scratch.join("secret.txt"), root.join("escape")).unwrap();
         let file = |s: &str| Target::File(s.into());
         let results = [

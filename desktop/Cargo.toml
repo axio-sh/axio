@@ -6,16 +6,39 @@ rust-version = "1.100"
 publish = false
 license = "Apache-2.0"
 
+[features]
+portable-ui = []
+window-trial = ["portable-ui"]
+audio-fixtures = ["portable-ui", "voice-local"]
+voice-demo = []
+voice-local = ["voice-demo", "dep:libloading"]
+
 [dependencies]
-libc = "0.2"
+libloading = { version = "0.8.9", optional = true }
 serde_json = "1"
+sha2 = "0.11"
+unicode-segmentation = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 vt100 = "=0.18.1"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO",
+    "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading",
+] }
 
 [profile.dev]
 debug = 0
 incremental = false
 
 [workspace]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

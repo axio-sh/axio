@@ -47,7 +47,7 @@ permission modes keep working names until the first terminal release.
 | AUT-031 | Rebrandable command and paths |  | 14 | Deferred |
 | AUT-032 | Self-hosted multi-client agent server |  | 14 | Deferred |
 | AUT-033 | Chat platform bridge |  | 14 | Deferred |
-| AUT-034 | Hands-free voice mode |  | 14 | Deferred |
+| AUT-034 | Hands-free voice mode |  | 14 | In progress |
 | AUT-035 | Scoped worker command |  | 13 | Planned |
 | AUT-036 | CI review workflow |  | 14 | Deferred |
 | AUT-037 | Native desktop application |  | 14 | Partially implemented |
@@ -694,7 +694,7 @@ permission modes keep working names until the first terminal release.
 
 - **Need.** A personal server hosting sessions for web, terminal and
   desktop clients.
-- **Behaviour.** The macOS app can use a local CLI process per turn.
+- **Behaviour.** Axio Desktop uses a local CLI process per agent turn.
   A server remains deferred until a client needs persistent shared access.
   Attaching multiple clients to one session is covered by AUT-041.
 - **Scope.** —
@@ -717,14 +717,64 @@ permission modes keep working names until the first terminal release.
 
 ## AUT-034 · Hands-free voice mode
 
-- **Need.** Working with Axio by voice.
-- **Behaviour.** Not planned. Voice is deliberately later.
-- **Scope.** —
-- **Depends on.** —
+- **Need.** Dictate a prompt or ask about work without sending a turn.
+- **Behaviour.** Choose dictation or a question before speaking. Dictation
+  edits only the focused draft. A question can read status, show the
+  project’s active turn or ask to stop the selected turn. Free-form
+  questions can start a local conversation with optional spoken replies.
+  Speech cannot start a provider turn or confirm an action.
+- **Scope.** Separate desktop development builds with fixed text or local
+  recognition. The latter defaults to generated speech. Using a microphone
+  requires an explicit opt-in and a visible hold or an explicitly
+  started foreground conversation. macOS also checks for an existing
+  microphone grant. On Linux and Windows the OS controls device access.
+  No background listening, screen capture or cloud fallback.
+- **Depends on.** AUT-037
 - **Acceptance.**
-  1. Reconsider when a concrete user need is recorded.
-- **Verification.** Manual check
-- **Stage.** 14 · **Status.** Deferred · **Docs.** [Deliberately later](../vision.md#deliberately-later)
+  1. Insert a final transcript at the original selection as one undoable
+     edit. Cancel without changing text. Reject late or misdirected results.
+  2. Answer status questions from speech and text using this window’s
+     agents. Keep actions separate from generated text. Confirm a stop manually and
+     recheck the exact turn before interrupting it.
+  3. Keep only recent completed exchanges in the local model context.
+     Display streaming text. Speak only finished replies, honour mute and
+     ignore late results after cancellation or a change of chat.
+  4. In hands-free mode, finish a turn after a pause. In the original
+     focused chat, allow speech to interrupt playback with visible mic
+     state and echo cancellation. Pause playback on probable voice onset,
+     resume if unconfirmed and keep the beginning of the follow-up.
+     If voice processing is unavailable, wait until playback finishes.
+     Accept a spoken stop, Escape or a click. Never initiate agent controls.
+  5. Verify opt-in capture, interruption, consent for the destination
+     and the absence of silent fallbacks on a physical microphone.
+- **Verification.** Run `./desktop/check.sh --voice-local` for the
+  [event tests](../../desktop/src/voice.rs), [scripted turns](../../desktop/src/agent/tests.rs),
+  [native edits](../../desktop/tests/TextViewUndo.m),
+  [generated speech](../../desktop/tests/SpeechTrial.swift),
+  [conversation state](../../desktop/src/conversation.rs) and
+  [on-device round trip](../../desktop/tests/ConversationTrial.swift).
+  [Portable trial tests](../../desktop/src/local/tests.rs) check PCM,
+  cancellation and release, source selection, refusal of components
+  resolved inside opened projects and context transport on Windows and
+  Linux. [Local generation](../../desktop/src/local/output.rs)
+  checks partial text, process exit and invalid or oversized replies.
+  [Interruption tests](../../desktop/src/local/duplex.rs) cover first-word
+  retention, false starts, audio drift and replayed text. Run the
+  [Linux audio checks](../../desktop/README.md#windows-and-linux-local-voice-trial)
+  for generated voices with delayed echo and dummy playback. Without a
+  paired echo filter the portable adapter waits through playback.
+  [Batch recognition](../../desktop/src/local/batch.rs) bounds speech in
+  memory and sends a single WAV to an explicitly configured local process.
+  Run `./desktop/check.sh --models` for [offline recognition, conversation
+  and synthesis](../../desktop/src/local/model_trial.rs) using installed
+  models. The optional echo check also tests first-word preservation
+  through transcription. Verify speech quality, timing and hardware
+  separately per platform.
+  On macOS run `./desktop/check.sh --speech` to measure the response to generated
+  speech on silent playback, including batched input and false starts.
+  These cover 1–4 where installed assets allow. Check 5 separately with
+  an authorised microphone before release.
+- **Stage.** 14 · **Status.** In progress · **Docs.** [Offline demo](../../desktop/README.md#try-the-voice-demo-offline)
 
 ## AUT-035 · Scoped worker command
 
@@ -763,7 +813,14 @@ permission modes keep working names until the first terminal release.
   project. Confirm before sending. Use the CLI's session store and show
   whether a turn completed, stopped or failed, what each tool step acted
   on and why a turn failed.
-- **Scope.** Local macOS source build. Packaging for distribution is separate.
+- **Scope.** Local macOS, Windows and Linux source builds. Packaging for
+  distribution is separate. Windows and Linux share the
+  [Rust text surfaces](../../desktop/src/portable/mod.rs) and
+  [editing tests](../../desktop/src/portable/model.rs). Native gates exercise
+  [terminal integration](../../desktop/src/terminal/tests.rs), recovery and
+  the matching engine. Windows uses a per-tab pseudoconsole and DPAPI.
+  Native platform checks and interactive accessibility testing remain
+  necessary before release.
 - **Depends on.** AUT-007, AUT-008
 - **Acceptance.**
   1. Stream and interrupt turns, resume the same session and refuse agent
@@ -771,17 +828,62 @@ permission modes keep working names until the first terminal release.
   2. Retain unsaved files across switches and detect conflicting disk edits.
   3. Run, resize and interrupt a separate manual terminal in each project.
   4. Find and reopen saved sessions in the window after restart.
-- **Verification.** Run `./desktop/check.sh` on macOS. The
+  5. Find next and previous matches in a file, review or conversation
+     without losing the reading position to a streaming reply.
+  6. Search commands and open project files by name and line. Recall a
+     question in its own chat without replacing an edited draft. Search
+     loaded prompts and jump back to the latest reply.
+  7. Switch, close and reopen files, flag external edits and replace
+     matches as one undoable edit. Save and recover a draft copy on
+     request without sending or overwriting a working file.
+  8. Resize the terminal, select output and search a stable copy of
+     retained rows without typing into the shell.
+  9. Show the latest agent turn per open chat, elapsed time and
+     unread results. Opening activity never sends or stops a turn.
+  10. Find text across visible files and unsaved edits. Open a matching
+      line and step through matches. Show logical line numbers, indent
+      selected lines and continue the current indentation on Return.
+  11. Ask before keeping local recovery copies for one project. Restore
+      prompts without sending and file edits without saving. Respect
+      external changes and let the user remove copies or close a project.
+  12. Navigate to a one-based line and column from Quick Open or a file
+      link. Count composed characters. In the Rust editor, move and
+      select across wrapped rows, group consecutive typing and deletion,
+      and keep paste and dictation separate in the undo history.
+- **Verification.** Run `./desktop/check.sh` on each desktop platform.
+  Use `--voice-local` for the optional offline adapter. The
   [scripted agent tests](../../desktop/src/agent/tests.rs),
   [editor tests](../../desktop/src/project.rs) and
   [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3.
   The [native undo test](../../desktop/tests/TextViewUndo.m) checks that
   each file and draft keeps its own undo and redo across review and
   chat and file switches, and that only the focused editor changes.
+  It also checks undo after prompt reuse, recall and growth as text wraps.
+  For 7, the editor and native tests check tab order, dirty buffers,
+  missing files, recovery limits, stale edits, Unicode replacement
+  and undo. For 8, PTY, layout and native tests check selection,
+  wrapped rows, scrollback and read-only output. For 9, picker and
+  agent tests check ordering, exact chat targeting and elapsed time.
+  For 10, [project search tests](../../desktop/src/picker/search.rs)
+  and the native undo test cover edited text, Unicode, file boundaries,
+  indentation, rendering and undo. For 11, [recovery tests](../../desktop/src/drafts/tests.rs)
+  cover reopening after process exit, conflicting edits, expiry, unsafe
+  stores, late writes and project removal. For 12, run
+  `./desktop/check.sh --window` in a graphical session. The
+  [window test](../../desktop/tests/window/trial.rs) drives the Rust
+  editor with a disposable project. The
+  [native editor test](../../desktop/tests/TextViewReview.m) and
+  [Rust model tests](../../desktop/src/portable/model.rs) verify Unicode
+  positions and out-of-range jumps. The scripted agent tests
+  exercise repeated simultaneous turns and cancellation in two folders.
+  [Navigation tests](../../desktop/src/picker.rs) cover path matching,
+  exclusions and keyboard selection for 6. The editor tests cover prompt
+  matching. The native tests cover line offsets and jumping to the end.
   The [native review test](../../desktop/tests/TextViewReview.m) checks
-  that review colours stay on changed lines, and a
+  review colours and, with the [native conversation test](../../desktop/tests/TranscriptView.m),
+  Unicode matching, wraparound and stable streaming selections for 5. A
   [layout test](../../desktop/src/ui.rs) keeps room for the composer
-  beside an open terminal.
+  beside an open terminal as the prompt grows to eight lines.
   [Shortcut tests](../../desktop/src/keys.rs) cover the key table, where
   Tab moves focus instead of being typed, region order and what ⌘W
   closes. [Colour tests](../../desktop/src/theme.rs) hold each text and

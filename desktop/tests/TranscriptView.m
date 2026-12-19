@@ -1,3 +1,4 @@
+#import "../src/Find.m"
 #import "../src/Transcript.m"
 
 static NSMutableArray<NSString *> *followed;
@@ -139,6 +140,23 @@ int main(void) {
         growing[2] = block(@"p", @[run(paragraph, 0, nil)], nil);
         show(view, "chat 1 3", growing);
         expect(top(view) == reading, "the view moved while the growing block was being read");
+
+        text.searching=YES;
+        size_t current=0;
+        expect(axio_find(view,"Sentence 119",12,0,&current)==1, "last sentence not found");
+        NSRange match=text.selectedRange;
+        CGFloat anchored=top(view);
+        [paragraph appendString:[@" Continuing the reply." stringByPaddingToLength:3000 withString:@" more" startingAtIndex:0]];
+        growing[2]=block(@"p", @[run(paragraph,0,nil)],nil);
+        show(view,"chat 1 3",growing);
+        expect(top(view)==anchored && NSEqualRanges(text.selectedRange,match),
+            "streaming moved the reader or lost the selected match inside a changing block");
+        expect(axio_find(view,"Continuing",10,2,&current)==1 && current==0 &&
+            top(view)==anchored, "a passive recount must not jump to a new match");
+        text.searching=NO;
+        axio_transcript_latest(view);
+        expect([text atEnd] && NSEqualRanges(text.selectedRange,match),
+            "jump to latest must keep the selection and show the end");
 
         // Another conversation replaces the text outright.
         show(view, "chat 1 2", @[prompt]);

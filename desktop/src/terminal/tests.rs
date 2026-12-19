@@ -19,6 +19,7 @@ fn until(t: &mut Terminal, expected: &str) {
 }
 
 #[test]
+#[cfg(unix)]
 fn real_shell_owns_a_tty_in_project_and_handles_resize_interrupt_and_exit() {
     let dir = fixture();
     let mut t = Terminal::launch(&dir, &dir, 16, 86).unwrap();
@@ -44,6 +45,7 @@ fn real_shell_owns_a_tty_in_project_and_handles_resize_interrupt_and_exit() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_shell_started_while_the_app_ignores_interrupts_can_interrupt_its_commands() {
     let dir = fixture();
     let mut t = crate::work::ignoring_interrupts(|| Terminal::launch(&dir, &dir, 16, 86)).unwrap();
@@ -60,6 +62,7 @@ fn a_shell_started_while_the_app_ignores_interrupts_can_interrupt_its_commands()
 }
 
 #[test]
+#[cfg(unix)]
 fn setup_check_is_typed_at_an_idle_prompt_and_left_for_the_user_to_run() {
     let dir = fixture();
     let mut t = Terminal::launch(&dir, &dir, 16, 86).unwrap();
@@ -82,6 +85,7 @@ fn setup_check_is_typed_at_an_idle_prompt_and_left_for_the_user_to_run() {
 }
 
 // The shell only reads on while its output is read, so wait by pumping.
+#[cfg(unix)]
 fn until_idle(t: &mut Terminal, idle: bool) {
     let end = Instant::now() + Duration::from_secs(4);
     while t.idle() != idle {
@@ -108,6 +112,7 @@ fn terminal_key_translation_respects_modes_and_does_not_swallow_app_shortcuts() 
 }
 
 #[test]
+#[cfg(unix)]
 fn project_shells_are_independent_and_drop_reaps_the_child() {
     let one = fixture();
     let two = fixture();
@@ -139,6 +144,7 @@ fn project_shells_are_independent_and_drop_reaps_the_child() {
 }
 
 #[test]
+#[cfg(unix)]
 fn interrupt_takes_priority_over_pending_paste() {
     let dir = fixture();
     let mut shell = Terminal::launch(&dir, &dir, 14, 72).unwrap();
@@ -149,6 +155,7 @@ fn interrupt_takes_priority_over_pending_paste() {
 }
 
 #[test]
+#[cfg(unix)]
 fn closing_shell_hangs_up_its_managed_background_job() {
     let dir = fixture();
     let mut shell = Terminal::launch(&dir, &dir, 16, 78).unwrap();
@@ -171,4 +178,93 @@ fn closing_shell_hangs_up_its_managed_background_job() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "background job survived");
+}
+
+#[test]
+fn output_keeps_logical_lines_across_pages_without_moving_the_shell() {
+    let mut parser = vt100::Parser::new(3u16.try_into().unwrap(), 8u16.try_into().unwrap(), 2000);
+    parser.process("top\r\n12345678λ界\r\n\r\nline 4\r\nline 5\r\nend".as_bytes());
+    parser.screen_mut().set_scrollback(1);
+    assert_eq!(
+        output(parser.screen()),
+        "top\n12345678λ界\n\nline 4\nline 5\nend"
+    );
+    assert_eq!(parser.screen().scrollback(), 1);
+    for n in 0..2100 {
+        parser.process(format!("\r\n{n}").as_bytes());
+    }
+    let copy = output(parser.screen());
+    assert_eq!(copy.lines().count(), 2003);
+    assert_eq!(copy.lines().next(), Some("97"));
+    assert_eq!(copy.lines().last(), Some("2099"));
+}
+
+#[test]
+fn local_scrolling_leaves_application_keys_and_paste_alone() {
+    let mut parser = vt100::Parser::new(4u16.try_into().unwrap(), 24u16.try_into().unwrap(), 2000);
+    for n in 0..24 {
+        parser.process(format!("{n}\r\n").as_bytes());
+    }
+    for (key, consumed, offset) in [
+        ("shift-pageup", true, 3),
+        ("cmd-up", true, 21),
+        ("shift-pagedown", true, 18),
+        ("pageup", false, 18),
+        ("cmd-v", false, 18),
+        ("cmd-down", true, 0),
+    ] {
+        assert_eq!(
+            scroll_key(&Keystroke::parse(key).unwrap(), parser.screen_mut()),
+            consumed
+        );
+        assert_eq!(parser.screen().scrollback(), offset);
+    }
+}
+
+#[test]
+fn selection_joins_soft_wraps_and_preserves_wide_characters_in_either_direction() {
+    let mut parser = vt100::Parser::new(5u16.try_into().unwrap(), 8u16.try_into().unwrap(), 8);
+    parser.process("xy 12345λ界\r\nend here".as_bytes());
+    let screen = parser.screen();
+    for (a, b) in [((0, 3), (2, 2)), ((2, 2), (0, 3))] {
+        assert_eq!(
+            Selection::between(screen, a, b).text(screen),
+            "12345λ界\nend"
+        );
+    }
+    assert_eq!(
+        Selection::between(screen, (1, 2), (1, 2)).text(screen),
+        "界"
+    );
+    assert_eq!(Selection::word(screen, (2, 6)).text(screen), "here");
+    assert_eq!(Selection::word(screen, (0, 5)).text(screen), "12345λ界");
+    assert_eq!(Selection::word(screen, (1, 1)).text(screen), "12345λ界");
+}
+
+#[test]
+fn output_never_includes_main_history_while_in_alternate_screen() {
+    let mut parser = vt100::Parser::new(3u16.try_into().unwrap(), 8u16.try_into().unwrap(), 8);
+    parser.process(b"main\r\nrows\r\n3\r\n4\x1b[?1049h\x1b[Halt");
+    assert_eq!(output(parser.screen()), "alt");
+    parser.process(b"\x1b[?1049l");
+    assert!(output(parser.screen()).starts_with("main"));
+}
+
+#[cfg(windows)]
+#[test]
+fn console_starts_in_disposable_project_resizes_and_exits() {
+    let dir = fixture();
+    let mut term = Terminal::launch(&dir, &dir, 20, 80).unwrap();
+    term.send(b"type README.md\r").unwrap();
+    until(&mut term, "read me");
+    term.resize(24, 90);
+    let (rows, cols) = term.parser.screen().size();
+    assert_eq!((rows.get(), cols.get()), (24, 90));
+    term.send(b"exit 7\r").unwrap();
+    let limit = Instant::now() + Duration::from_secs(4);
+    while term.running() && Instant::now() < limit {
+        term.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(term.exit, Some(7));
 }
