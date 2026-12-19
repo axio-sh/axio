@@ -1,6 +1,8 @@
-// Read-only view of saved Git changes. Git only lists the index and HEAD
+// Read-only view of saved Git changes. Git lists paths and objects
 // and prints stored blobs, so no filter, diff driver, monitor or hook in
 // the project can run. Axio compares raw bytes on disk itself.
+mod navigation;
+pub use navigation::{Location, PREVIEW_LINES, PREVIEW_WIDTH, PatchTarget, numbered};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
@@ -22,6 +24,14 @@ const CELLS: usize = 2_000_000;
 const CONTEXT: usize = 3;
 const TIME: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    Tracked,
+    Staged,
+    Unstaged,
+    Untracked,
+}
 pub struct Snapshot {
     pub branch: String,
     pub base: String,
@@ -29,6 +39,7 @@ pub struct Snapshot {
     pub truncated: bool,
 }
 pub struct Change {
+    stamp: Option<String>,
     pub path: String,
     pub added: usize,
     pub removed: usize,
@@ -44,13 +55,19 @@ struct Entry {
     stat: Option<[i64; 6]>,
 }
 enum Side {
+    Blob(String, Option<usize>),
     Missing,
     Bytes(Vec<u8>),
     Large(usize),
     Other,
 }
 
-pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
+#[cfg(test)]
+fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
+    inspect_scope(root, Scope::Tracked)
+}
+
+pub fn inspect_scope(root: &Path, scope: Scope) -> Result<Snapshot, &'static str> {
     let deadline = Instant::now() + TIME;
     let root = root
         .canonicalize()
@@ -102,10 +119,13 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
     } else {
         String::new()
     };
+    if scope == Scope::Untracked {
+        return untracked(&root, branch, base, deadline);
+    }
     let mut truncated = false;
 
     let mut head = BTreeMap::new();
-    if !base.is_empty() {
+    if !base.is_empty() && scope != Scope::Unstaged {
         let tree = git(
             &root,
             &["ls-tree", "-r", "-l", "-z", "HEAD", "--", "."],
@@ -175,6 +195,9 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
         let (Some(mode), Some(oid)) = (parts.next(), parts.next()) else {
             continue;
         };
+        if scope != Scope::Tracked && parts.next() != Some("0") {
+            return Err("Resolve the merge conflicts before comparing the index.");
+        }
         if !index.contains_key(path) {
             // Conflicts repeat a path; the first stage is kept.
             let entry = Entry {
@@ -193,12 +216,22 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
     paths.dedup();
     paths.retain(|p| crate::project::visible(Path::new(p)));
 
-    // Read worktree sides first, then fetch only the HEAD blobs that differ.
+    // Use object IDs from this listing throughout, even if the index changes.
     let mut spent = 0;
     let mut pending = Vec::new();
     for path in paths {
-        let old = head.get(path);
         let new = index.get(path);
+        let old = if scope == Scope::Unstaged {
+            new
+        } else {
+            head.get(path)
+        };
+        if scope == Scope::Staged {
+            if !old.is_some_and(|a| new.is_some_and(|b| a.mode == b.mode && a.oid == b.oid)) {
+                pending.push((path.clone(), object(old), object(new)));
+            }
+            continue;
+        }
         if old.is_some_and(|o| new.is_some_and(|n| o.mode == n.mode && o.oid == n.oid))
             && !matches!(old, Some(e) if regular(&e.mode))
         {
@@ -234,51 +267,54 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
         {
             continue;
         }
-        pending.push((path.clone(), old.cloned(), disk));
+        pending.push((path.clone(), object(old), disk));
     }
 
     let mut wanted = Vec::new();
-    for (_, old, _) in &pending {
-        if let Some(o) = old
-            && regular(&o.mode)
-            && o.size.is_some_and(|s| s <= LIMIT)
-        {
-            let size = o.size.unwrap_or(0);
-            if spent + size > BUDGET {
-                truncated = true;
-                break;
+    let sizes = index_sizes(&root, &pending, deadline)?;
+    let mut planned = 0;
+    'plan: for (_, left, right) in &mut pending {
+        for side in [left, right] {
+            if let Side::Blob(oid, size) = side {
+                let size = size
+                    .or_else(|| sizes.get(oid).copied())
+                    .ok_or("Git could not read a staged file.")?;
+                if size > LIMIT {
+                    *side = Side::Large(size);
+                } else if spent + size > BUDGET {
+                    truncated = true;
+                    break 'plan;
+                } else {
+                    spent += size;
+                    wanted.push((oid.clone(), size));
+                }
             }
-            spent += size;
-            wanted.push((o.oid.clone(), size));
         }
+        planned += 1;
     }
     let blobs = blobs(&root, &wanted, deadline)?;
-    let fetched: Vec<String> = wanted.into_iter().map(|(oid, _)| oid).collect();
-
+    let resolve = |side: Side| -> Result<Side, &'static str> {
+        match side {
+            Side::Blob(id, _) => blobs
+                .get(&id)
+                .cloned()
+                .map(Side::Bytes)
+                .ok_or("Git could not read a saved file."),
+            value => Ok(value),
+        }
+    };
     let mut files = Vec::new();
     let mut written = 0;
-    for (path, old, disk) in pending {
-        let before = match &old {
-            None => Side::Missing,
-            Some(o) if !regular(&o.mode) => Side::Other,
-            Some(o) => match o.size {
-                Some(n) if n > LIMIT => Side::Large(n),
-                _ => match blobs.get(&o.oid).cloned() {
-                    Some(b) => Side::Bytes(b),
-                    None if !fetched.contains(&o.oid) => {
-                        // Over budget: the blob was never fetched.
-                        truncated = true;
-                        continue;
-                    }
-                    None => Side::Other,
-                },
-            },
-        };
+    for (path, left, right) in pending.into_iter().take(planned) {
+        let before = resolve(left)?;
+        let disk = resolve(right)?;
         let change = match (text(&before), text(&disk)) {
             _ if matches!((&before, &disk), (Side::Bytes(a), Side::Bytes(b)) if a == b) => continue,
             (Some(a), Some(b)) => {
                 let (added, removed, patch) = diff(a, b);
                 Change {
+                    stamp: matches!(disk, Side::Bytes(_))
+                        .then(|| crate::drafts::fingerprint(b.as_bytes())),
                     path,
                     added,
                     removed,
@@ -286,6 +322,7 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
                 }
             }
             _ => Change {
+                stamp: None,
                 path,
                 added: 0,
                 removed: 0,
@@ -305,6 +342,128 @@ pub fn inspect(root: &Path) -> Result<Snapshot, &'static str> {
         files,
         truncated,
     })
+}
+
+fn object(entry: Option<&Entry>) -> Side {
+    match entry {
+        None => Side::Missing,
+        Some(e) if regular(&e.mode) => Side::Blob(e.oid.clone(), e.size),
+        Some(_) => Side::Other,
+    }
+}
+
+// ls-files has no reliable staged size. Ask for sizes before reading any bytes.
+fn index_sizes(
+    root: &Path,
+    pending: &[(String, Side, Side)],
+    deadline: Instant,
+) -> Result<BTreeMap<String, usize>, &'static str> {
+    let mut input = String::new();
+    for (_, a, b) in pending {
+        for side in [a, b] {
+            if let Side::Blob(oid, None) = side {
+                input.push_str(oid);
+                input.push('\n');
+            }
+        }
+    }
+    let mut sizes = BTreeMap::new();
+    if input.is_empty() {
+        return Ok(sizes);
+    }
+    let check = git(
+        root,
+        &["cat-file", "--batch-check"],
+        Some(input.into_bytes()),
+        LISTING,
+        deadline,
+    )?;
+    if !check.ok || check.capped {
+        return Err("Git could not size the staged files.");
+    }
+    for line in String::from_utf8_lossy(&check.out).lines() {
+        if let Some((id, len)) = line.split_once(" blob ")
+            && let Ok(size) = len.parse()
+        {
+            sizes.insert(id.to_owned(), size);
+        }
+    }
+    Ok(sizes)
+}
+
+fn untracked(
+    root: &Path,
+    branch: String,
+    base: String,
+    deadline: Instant,
+) -> Result<Snapshot, &'static str> {
+    let run = git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ],
+        None,
+        LISTING,
+        deadline,
+    )?;
+    if !run.ok {
+        return Err("Git could not list new files.");
+    }
+    let mut snapshot = Snapshot {
+        branch,
+        base,
+        files: Vec::new(),
+        truncated: run.capped,
+    };
+    let data_root = crate::drafts::data_root();
+    let (mut bytes, mut written) = (0, 0);
+    for name in records(&run.out, run.capped) {
+        if snapshot.files.len() == FILES || bytes >= BUDGET || Instant::now() >= deadline {
+            snapshot.truncated = true;
+            break;
+        }
+        if !crate::project::visible(Path::new(name))
+            || crate::drafts::sensitive_path(name)
+            || data_root
+                .as_ref()
+                .is_some_and(|data| root.join(name).starts_with(data))
+        {
+            continue;
+        }
+        let Side::Bytes(data) = read(root, name) else {
+            continue;
+        };
+        bytes += data.len();
+        if bytes > BUDGET {
+            snapshot.truncated = true;
+            break;
+        }
+        let Ok(content) = std::str::from_utf8(&data) else {
+            continue;
+        };
+        if crate::drafts::sensitive("", content) {
+            continue;
+        }
+        let (added, removed, patch) = diff("", content);
+        written += patch.len();
+        if written > PATCHES {
+            snapshot.truncated = true;
+            break;
+        }
+        snapshot.files.push(Change {
+            stamp: Some(crate::drafts::fingerprint(content.as_bytes())),
+            path: name.into(),
+            added,
+            removed,
+            patch,
+        });
+    }
+    Ok(snapshot)
 }
 
 fn regular(mode: &str) -> bool {
@@ -560,10 +719,8 @@ fn git(
     }
 }
 
-fn diff(old: &str, new: &str) -> (usize, usize, String) {
-    let a: Vec<&str> = old.split_inclusive('\n').collect();
-    let b: Vec<&str> = new.split_inclusive('\n').collect();
-    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+pub(super) fn line_edits<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(u8, &'a str)> {
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let end = a[start..]
         .iter()
         .rev()
@@ -572,7 +729,7 @@ fn diff(old: &str, new: &str) -> (usize, usize, String) {
         .count();
     let (x, y) = (&a[start..a.len() - end], &b[start..b.len() - end]);
     let mut ops: Vec<(u8, &str)> = a[..start].iter().map(|l| (b' ', *l)).collect();
-    if x.len().saturating_mul(y.len()) <= CELLS {
+    if !x.is_empty() && !y.is_empty() && x.len().saturating_mul(y.len()) <= CELLS {
         // Longest common subsequence over the changed middle.
         let w = y.len() + 1;
         let mut table = vec![0u32; (x.len() + 1) * w];
@@ -601,17 +758,45 @@ fn diff(old: &str, new: &str) -> (usize, usize, String) {
             }
         }
     } else {
-        // Too large to align: show the middle as replaced.
-        ops.extend(x.iter().map(|l| (b'-', *l)));
-        ops.extend(y.iter().map(|l| (b'+', *l)));
+        // Stay linear for large files. Distant edits often leave most lines
+        // aligned from one end, even with a block inserted at the other.
+        let overlap = x.len().min(y.len());
+        let offsets = (x.len() - overlap, y.len() - overlap);
+        let matches =
+            |(dx, dy): (usize, usize)| x[dx..].iter().zip(&y[dy..]).filter(|(a, b)| a == b).count();
+        let (dx, dy) = if offsets != (0, 0) && matches(offsets) > matches((0, 0)) {
+            offsets
+        } else {
+            (0, 0)
+        };
+        let (mut from, mut to) = (0, 0);
+        for n in 0..overlap {
+            let (i, j) = (dx + n, dy + n);
+            if x[i] == y[j] {
+                ops.extend(x[from..i].iter().map(|l| (b'-', *l)));
+                ops.extend(y[to..j].iter().map(|l| (b'+', *l)));
+                ops.push((b' ', x[i]));
+                (from, to) = (i + 1, j + 1);
+            }
+        }
+        ops.extend(x[from..].iter().map(|l| (b'-', *l)));
+        ops.extend(y[to..].iter().map(|l| (b'+', *l)));
     }
     ops.extend(a[a.len() - end..].iter().map(|l| (b' ', *l)));
 
+    ops
+}
+
+fn diff(old: &str, new: &str) -> (usize, usize, String) {
+    let a: Vec<&str> = old.split_inclusive('\n').collect();
+    let b: Vec<&str> = new.split_inclusive('\n').collect();
+    let ops = line_edits(&a, &b);
     let added = ops.iter().filter(|(t, _)| *t == b'+').count();
     let removed = ops.iter().filter(|(t, _)| *t == b'-').count();
     let changed: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].0 != b' ').collect();
     let mut patch = String::new();
     let mut k = 0;
+    let (mut inserted, mut deleted) = (0, 0);
     while k < changed.len() {
         let first = changed[k];
         let mut last = first;
@@ -624,8 +809,11 @@ fn diff(old: &str, new: &str) -> (usize, usize, String) {
         let hi = (last + CONTEXT + 1).min(ops.len());
         let count =
             |range: &[(u8, &str)], skip: u8| range.iter().filter(|(t, _)| *t != skip).count();
-        let (old_at, new_at) = (count(&ops[..lo], b'+'), count(&ops[..lo], b'-'));
+        // Hunk ranges never overlap. Count each edit only once.
+        let (old_at, new_at) = (lo - inserted, lo - deleted);
         let (old_n, new_n) = (count(&ops[lo..hi], b'+'), count(&ops[lo..hi], b'-'));
+        inserted += hi - lo - old_n;
+        deleted += hi - lo - new_n;
         let from = |at: usize, n: usize| if n == 0 { at } else { at + 1 };
         patch += &format!(
             "@@ -{},{old_n} +{},{new_n} @@\n",
@@ -708,6 +896,111 @@ mod tests {
     }
     fn paths(snap: &Snapshot) -> Vec<&str> {
         snap.files.iter().map(|c| c.path.as_str()).collect()
+    }
+
+    #[test]
+    fn separates_index_from_worktree_even_when_the_combined_patch_is_empty() {
+        let repo = Repo::new();
+        repo.write("plan", "original\n");
+        repo.write("delete", "gone\n");
+        repo.commit();
+        repo.write("plan", "staged\n");
+        repo.write("new", "one\n");
+        repo.git(&["add", "plan", "new"]);
+        repo.git(&["rm", "-q", "delete"]);
+        repo.write("plan", "original\n");
+        repo.write("new", "two\n");
+        let staged = inspect_scope(&repo.0, Scope::Staged).unwrap();
+        let local = inspect_scope(&repo.0, Scope::Unstaged).unwrap();
+        assert_eq!(paths(&staged), ["delete", "new", "plan"]);
+        assert_eq!(paths(&local), ["new", "plan"]);
+        assert!(find(&staged, "plan").patch.contains("-original\n+staged"));
+        assert!(find(&local, "plan").patch.contains("-staged\n+original"));
+        assert!(find(&local, "new").patch.contains("-one\n+two"));
+        assert_eq!(paths(&inspect(&repo.0).unwrap()), ["delete", "new"]);
+        assert!(!local.truncated && !staged.truncated);
+        let mut project = crate::Project::open(&repo.0).unwrap();
+        let index = fs::read(repo.0.join(".git/index")).unwrap();
+        assert!(find(&staged, "delete").location(1).is_none());
+        let at = find(&staged, "plan").location(1).unwrap();
+        assert!(project.open_change(&at).is_err());
+        assert!(project.active.is_none());
+        let current = find(&local, "plan").location(1).unwrap();
+        assert_eq!(project.open_change(&current).unwrap(), 1);
+        assert_eq!(project.current().unwrap().text, "original\n");
+        repo.write("plan", "staged\n");
+        assert_eq!(project.open_change(&at).unwrap(), 1);
+        assert_eq!(project.current().unwrap().text, "staged\n");
+        assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
+    fn staged_handles_unborn_branch_and_large_blobs_without_opening_worktree_files() {
+        let repo = Repo::new();
+        repo.write("first", "ready\n");
+        repo.write("huge", &"x".repeat(LIMIT + 1));
+        repo.git(&["add", "first", "huge"]);
+        fs::remove_file(repo.0.join("first")).unwrap();
+        let staged = inspect_scope(&repo.0, Scope::Staged).unwrap();
+        assert_eq!(paths(&staged), ["first", "huge"]);
+        assert!(find(&staged, "first").patch.contains("+ready"));
+        assert!(find(&staged, "huge").patch.contains("1 MiB"));
+        let local = inspect_scope(&repo.0, Scope::Unstaged).unwrap();
+        assert!(find(&local, "first").patch.contains("-ready"));
+    }
+
+    #[test]
+    fn untracked_keeps_the_axio_data_folder_out_of_previews() {
+        const FIXTURE: &str = "AXIO_TEST_UNTRACKED_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let snapshot = inspect_scope(Path::new(&root), Scope::Untracked).unwrap();
+            assert_eq!(paths(&snapshot), ["notes.txt"]);
+            return;
+        }
+        let repo = Repo::new();
+        repo.write("notes.txt", "show");
+        repo.write("state/history.txt", "private");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "changes::tests::untracked_keeps_the_axio_data_folder_out_of_previews",
+            ])
+            .env(FIXTURE, &repo.0)
+            .env("AXIO_DIR", repo.0.join("state"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn untracked_is_explicit_scoped_and_skips_ignored_hidden_linked_and_sensitive_text() {
+        let repo = Repo::new();
+        repo.write(".gitignore", "*.tmp\n");
+        repo.write("folder/old", "kept");
+        repo.commit();
+        for name in [
+            "folder/new file",
+            "folder/ignored.tmp",
+            "folder/.secret",
+            "folder/id_rsa",
+            "outside",
+        ] {
+            repo.write(name, "text\n");
+        }
+        repo.write("folder/password.txt", "example");
+        repo.write("folder/Token.json", "example");
+        repo.write("folder/Private_Key", "example");
+        repo.write("folder/token.rs", "pub struct Token;");
+        repo.write("folder/private", "password=example");
+        repo.write("folder/binary", "a\0b");
+        fs::hard_link(repo.0.join("outside"), repo.0.join("folder/link")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../outside", repo.0.join("folder/symlink")).unwrap();
+        let root = repo.0.join("folder");
+        assert!(inspect(&root).unwrap().files.is_empty());
+        let extra = inspect_scope(&root, Scope::Untracked).unwrap();
+        assert_eq!(paths(&extra), ["new file", "token.rs"]);
+        assert_eq!(find(&extra, "new file").added, 1);
     }
 
     #[test]
@@ -821,6 +1114,9 @@ mod tests {
         );
 
         let snap = inspect(&repo.0).unwrap();
+        for scope in [Scope::Untracked, Scope::Staged, Scope::Unstaged] {
+            inspect_scope(&repo.0, scope).unwrap();
+        }
         assert!(!marker.exists());
         assert_eq!(
             (
@@ -896,6 +1192,37 @@ mod tests {
     }
 
     #[test]
+    fn large_sparse_edits_preserve_both_versions_and_skip_unchanged_lines() {
+        let middle = (1..=2500)
+            .map(|i| format!("line {i}\n"))
+            .collect::<String>();
+        let old = format!("one\n{middle}end\n");
+        for (head, tail, added) in [
+            ("two\n", "last\n", 2),
+            ("two\nmore\n", "last\n", 3),
+            ("two\n", "more\nlast\n", 3),
+            ("", "last\n", 1),
+        ] {
+            let new = format!("{head}{middle}{tail}");
+            let (a, r, patch) = diff(&old, &new);
+            assert_eq!((a, r), (added, 2));
+            assert!(patch.contains("@@ -2499,4 +"));
+            assert!(!patch.contains("line 1000"));
+            let review = crate::project::diff(&old, &new);
+            for (skip, expect) in [(b'-', &new), (b'+', &old)] {
+                let copy: String = review
+                    .text
+                    .split_inclusive('\n')
+                    .zip(&review.marks)
+                    .filter(|(_, tag)| **tag != skip)
+                    .map(|(s, _)| s)
+                    .collect();
+                assert_eq!(&copy, expect);
+            }
+        }
+    }
+
+    #[test]
     fn diff_keeps_context_splits_hunks_and_marks_missing_newlines() {
         let old: String = (1..=20).map(|n| format!("{n}\n")).collect();
         let new: String = (1..=20)
@@ -917,5 +1244,111 @@ mod tests {
             "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"
         );
         assert_eq!(diff("same\n", "same\n"), (0, 0, String::new()));
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    #[test]
+    fn only_complete_visible_patches_can_be_added_to_the_selected_draft() {
+        let root = crate::project::fixture();
+        let mut p = crate::Project::open(&root).unwrap();
+        p.dock = Some(crate::project::Dock::Changes);
+        p.change_scope = Scope::Staged;
+        p.patch = Some(0);
+        let patch = diff("first\n", "```\n").2;
+        p.snapshot = Some(Ok(Snapshot {
+            files: vec![Change {
+                path: "story.md".into(),
+                patch: patch.clone(),
+                stamp: None,
+                added: 1,
+                removed: 1,
+            }],
+            branch: String::new(),
+            base: String::new(),
+            truncated: false,
+        }));
+        p.chat_mut().note = "Explain".into();
+        let target = p.patch_target(1).unwrap();
+        assert_eq!(
+            p.patch_context(1, &target).unwrap(),
+            format!("\n\nstory.md · Staged patch (snapshot)\n````diff\n{patch}````\n")
+        );
+        assert!(p.patch_context(2, &target).is_err());
+        p.new_chat();
+        assert!(p.patch_context(1, &target).is_err());
+        p.choose_chat(0);
+        p.stale = true;
+        assert!(p.patch_context(1, &target).is_err());
+        p.stale = false;
+        p.chat_mut().note = "x".repeat(65530);
+        assert!(p.patch_context(1, &target).is_err());
+        p.chat_mut().note.clear();
+        for rejected in [
+            "Binary file".to_string(),
+            diff("a", "password=private").2,
+            diff("a", &"x".repeat(1001)).2,
+            diff("", &"a\n".repeat(400)).2,
+            diff("a", "b\u{202e}").2,
+        ] {
+            p.snapshot.as_mut().unwrap().as_mut().unwrap().files[0].patch = rejected;
+            assert!(p.patch_context(1, &target).is_err());
+            if let Some(new) = p.patch_target(1) {
+                assert!(p.patch_context(1, &new).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn patch_rows_count_insertions_deletions_and_hunk_boundaries() {
+        let original = (1..=22).map(|line| format!("{line}\n")).collect::<String>();
+        let edited = original
+            .replacen("2\n", "new\n@@ +not a header\n", 1)
+            .replace("21\n22\n", "last");
+        let (_, _, patch) = diff(&original, &edited);
+        let rows = numbered(&patch)
+            .map(|r| (r.old, r.new, r.text))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.iter().filter(|r| r.2.starts_with("@@")).count(), 2);
+        assert!(rows.contains(&(Some(2), None, "-2")));
+        assert!(rows.contains(&(None, Some(2), "+new")));
+        assert!(rows.contains(&(None, Some(3), "+@@ +not a header")));
+        assert!(rows.contains(&(Some(3), Some(4), " 3")));
+        assert!(rows.contains(&(Some(20), Some(21), " 20")));
+        assert!(rows.contains(&(None, Some(22), "+last")));
+        assert_eq!(
+            rows.last(),
+            Some(&(None, None, "\\ No newline at end of file"))
+        );
+        let (_, _, removed) = diff("first\nsecond\n", "");
+        assert!(numbered(&removed).all(|r| r.new.is_none()));
+    }
+
+    #[test]
+    fn line_navigation_verifies_the_working_copy_and_keeps_unrelated_edits() {
+        let root = crate::project::fixture();
+        let mut p = crate::Project::open(&root).unwrap();
+        p.select("README.md").unwrap();
+        p.edit("my notes".into());
+        let target = "src/clock.rs";
+        let body = "first\r\nsecond\u{2028}extra\n👩‍💻\n";
+        let at = Location {
+            path: target.into(),
+            stamp: crate::drafts::fingerprint(body.as_bytes()),
+            line: 3,
+        };
+        assert!(p.open_change(&at).is_err());
+        assert_eq!(p.active.as_deref(), Some("README.md"));
+        assert!(!p.buffers.contains_key(target));
+        std::fs::write(root.join(target), body).unwrap();
+        assert_eq!(p.open_change(&at).unwrap(), 4);
+        assert!(p.editing());
+        p.edit("do not disturb".into());
+        p.select("README.md").unwrap();
+        assert!(p.open_change(&at).is_err());
+        assert_eq!(p.current().unwrap().text, "my notes");
+        assert_eq!(p.buffers[target].text, "do not disturb");
     }
 }

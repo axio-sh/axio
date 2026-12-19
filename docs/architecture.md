@@ -34,9 +34,33 @@ for the composer, editor, review and conversation.
 For each confirmed agent turn the [agent adapter](../desktop/src/agent.rs) starts the bundled
 CLI in the project directory, passes the prompt on stdin and reads the
 versioned JSON Lines stream. The CLI owns credentials, tool permissions
-and session storage. The adapter denies `shell`, `write_file` and
-`edit_file` and checks the final result against the turn and process
-outcomes. Stop asks for confirmation and checks the turn ID again.
+and session storage. By default the adapter denies `shell`, `write_file`
+and `edit_file`. It checks the final result against the turn and process
+outcomes.
+
+The [desktop coordinator](../desktop/src/work.rs) checks the selected
+project, chat, session and requested mode before starting a turn. Two
+read-only turns can share a project in separate chats. A turn that can
+request changes runs alone in that project until its child exits.
+Status counts individual turns. Voice navigation requires the current
+turn or a single unambiguous running chat in the selected project.
+
+For a turn with individual reviews, the bundled pair uses a private
+[duplex protocol](../src/ask/desktop.rs) over `--print --json --strict
+--desktop-review`. The first input line is a JSON string containing the
+draft. Each `desktop.review` event carries a numbered request and the full
+file hunk or foreground command. Desktop waits for each request before
+writing exactly one answer. It never pipelines decisions. Both sides
+[check the text](../src/ask/review_text.rs) for invisible formatting
+controls, fillers and variation selectors in paths, diffs and commands.
+The adapter checks the active run, open review and editor state. The CLI
+checks the rules before asking and rechecks the path and file snapshot
+before applying. A denial stands, even in review mode. Closure or an
+invalid answer stops the run. Commands have the user's permissions,
+including access outside the project. Normal headless invocations keep
+their existing stdin and refusal behaviour.
+
+Stop asks for confirmation and checks the turn ID again.
 On macOS and Linux it sends SIGINT and allows a bounded wait for cleanup.
 On Windows it terminates the selected child, which can leave a partial
 session.
@@ -44,18 +68,48 @@ session.
 Each project owns its chats, file buffers and terminal. On request the
 [history reader](../desktop/src/saved.rs) runs the bundled CLI's
 `sessions` and `sessions export` commands in that folder. It checks the
-exact session ID and ready state before export and verifies the returned
-ID before display. The [workspace](../desktop/src/workspace.rs) keeps
-background results with their original project. The read-only
+exact session ID and ready state before export. It checks the returned
+ID, format, damage flag and message roles before display. The reader
+keeps a 51st ID to check the boundary between adjacent 50-session pages.
+It rejects a moved boundary or repeated ID and asks for a refresh.
+[Conversation Find](../desktop/src/find/pages.rs) initially searches
+the visible messages in a paged chat. On an explicit step, a worker
+reads the redacted page stream and counts matches on the rendered text
+of each question, reply block and fragment using the platform matcher.
+The query stays in Desktop. It retains only per-page counts while that
+query is open. New turns follow the saved matches once, even though
+the same new turns are visible below each page. Changing pages reads
+the destination with the same snapshot. A changed query, different
+chat, new review or cancelled search cannot navigate on a late result.
+The [workspace](../desktop/src/workspace.rs) keeps background results
+with their original project and discards obsolete searches. The read-only
 [change inspector](../desktop/src/changes.rs) compares stored Git blobs
-with files on disk without running project filters. Unsaved edits have
+from HEAD or the index with each other or with files on disk. It sizes
+index objects before fetching them and leaves Git filters disabled.
+The [patch navigator](../desktop/src/changes/navigation.rs) maps Git's
+line numbers to the editor's line breaks and verifies the file contents
+before switching tabs. Adding an expanded patch to a draft checks the
+project, chat, comparison, path and patch digest again before insertion.
+Only the explicit untracked view lists nonignored new files and reads
+eligible local text through the same guarded file reader. Unsaved edits have
 a separate comparison against the editor's last loaded or saved text.
+It uses the same line alignment as Git previews. After trimming a shared
+prefix and suffix, both compare at most two million pairs of lines in
+the longest common subsequence calculation. For larger inputs a linear
+pass preserves exact matches aligned from the start or end, choosing
+the side with more matches. Draft review passes source text and line
+markers separately to both editors. Copy and Find operate on the text.
 
 [Project search](../desktop/src/picker/search.rs) includes open edits.
 It runs locally and bounds both the directory walk and the text it reads.
 [Draft recovery](../desktop/src/drafts.rs) is off by default. When enabled,
 it stores unsent prompts and unsaved file edits separately from CLI sessions.
-Restoring a copy opens an unsent draft or an unsaved buffer. See the
+Restoring a copy opens an unsent draft or an unsaved buffer. Optional
+[layout metadata](../desktop/src/drafts/layout.rs) shares the same lease,
+atomic write and deletion rules. It expires independently and contains
+relative paths, positions, pane dimensions and text size. Restoring
+a layout cannot start a command. Restoring clean
+tabs rechecks them against the open project. See the
 [recovery guide](../desktop/README.md#opt-in-to-project-recovery) for retention,
 storage protections and deletion.
 
@@ -74,7 +128,9 @@ has no tool access. Generated replies cannot authorize an action.
 The [Apple speech adapter](../desktop/src/LocalSpeech.swift) and
 [portable adapter](../desktop/src/local/mod.rs) default to generated input.
 Microphone capture needs an explicit launch setting and a foreground
-gesture. The ordinary app has no voice controls.
+gesture. The ordinary app has no voice controls. A separate launch opt-in
+in the local voice build allows a manual send of the idle draft through
+the same confirmation. Voice events have no send or approval operation.
 
 ## Data flow
 
@@ -1347,13 +1403,37 @@ too noisy to gate them.
 ### Listing and export
 
 `axio sessions` reads the headers of the logs in the data folder and
-lists those created in the current folder, newest first, as
-`Store::sessions` summarises them: id, last write time in UTC,
-turns and first prompt, with `in use`, `newer format` or `damaged`
-where that applies. `--search` reads each of them in full and keeps the
+lists those created in the current folder, newest first. Each row shows
+the ID, last write time in UTC, turn count and first prompt, with
+`in use`, `newer format` or `damaged` where that applies.
+`Store::session_page_matching` lets the CLI exclude IDs that redaction
+would change before applying the offset and limit. Paged exports refuse
+these IDs because the reader must verify the exact ID. Ordinary exports
+still redact them. `--search` reads each eligible log in full and keeps the
 sessions with a prompt on any branch that contains the phrase, ignoring
-case; `--limit` bounds the rows, 50 by default, and an older remainder
-is counted on stderr. `--json` writes one object per line with the
+case. `--search-stdin` accepts the same phrase as one piped UTF-8 line
+of up to 4096 bytes, keeping Desktop queries out of process arguments.
+`--select-stdin` instead accepts 1–128 distinct lowercase SHA-256 hashes
+of UTF-8 session IDs, one per line. The selector filters names before
+opening headers and still checks the workspace. Desktop uses it only on
+explicit history requests to include organized chats outside the current
+page and recheck an exact match before export.
+
+The optional Desktop organization file lives under
+`desktop/chats/<project hash>/chats.json` in the data directory.
+It has its own lease, version check, atomic replacement and expiry,
+separate from draft recovery. It records session ID hashes, manually
+entered names, pins, archive flags and change times. Each row expires
+after seven days without changes. Opening a project prunes expired
+metadata without loading session logs. Removing the project also
+deletes this file. The file can contain sensitive names even with the
+draft store’s text filter. It uses owner-only permissions on Unix and
+per-user encryption on Windows. Session logs remain unchanged.
+
+`--offset` skips matching sessions in this folder. `--limit` bounds the
+remaining rows, 50 by default, and an older remainder is counted on
+stderr. Each request sees the current order. Resuming a session can move
+it between requests. `--json` writes one object per line with the
 fields `id`, `modified` (RFC 3339, UTC), `turns`, `partial` (the log
 goes on past the 128 KiB read, so `turns` may be low), `state`
 (`ready`, `in_use`, `newer_format` or `damaged`) and `first` (the first
@@ -1369,6 +1449,49 @@ redacted: saved provider keys, configured endpoint key values and values of envi
 `*_TOKEN`, `*_SECRET` or `*_PASSWORD`, private-key blocks and common key
 and token shapes become `[redacted]`. `--output` creates a new file,
 private to its owner on Unix, and refuses with exit 2 to replace one.
+
+`axio sessions export ID --json` outputs a single object on stdout
+for sessions from the current folder. It has `version` (1), `id`,
+`damaged` (boolean) and `parts` in active branch order. Each part has
+`kind` equal to `question`, `reply` or `interrupted`. Questions and replies
+carry `text`. Replies include the same tool summaries as the default
+Markdown export. The same redaction applies. The CLI rejects `--full`
+and `--output` with this format.
+
+For a bounded response, use `axio sessions export ID --json --page latest`
+with an exact ID from the current folder. The result also includes
+`page` (1 for the oldest), `pages` and an opaque `snapshot`. Supply
+`--page N --snapshot TOKEN` for subsequent reads. A later append can
+leave the old view intact. Axio rejects a changed redacted prefix,
+a different active branch without the original endpoint, a busy or
+damaged session, and an incomplete tail. The token identifies the
+visible content and endpoint. It grants no access to another project.
+
+The CLI reads the log and redacts whole parts before splitting them.
+It packs pages from the end with up to 200 parts and 128 KiB of UTF-8
+text each. Long parts split at a line or character boundary and carry
+`continued` and `continues` booleans. Concatenate fragments verbatim.
+Desktop renders them as plain text so partial Markdown cannot create
+links or copy controls. The reader bounds the JSON response at 2 MiB
+including escaping, part metadata and optional recall.
+
+For one sequential read of the same snapshot, use
+`--page all --snapshot TOKEN` with the exact ID and `--json`.
+This requires a token and excludes prompt recall and search input.
+The CLI emits one JSON object per line, oldest page first. Each
+frame has the same size bounds as a numbered page. The full stream
+can be much larger. Readers must verify consecutive page numbers,
+the session ID, snapshot and total page count through the final
+newline, followed by a successful exit. Discard incomplete results.
+
+With `--page latest`, `--search-stdin` selects the first page containing
+a matching question on the active branch, falling back to the latest
+page when none matches. The phrase follows the listing input rules.
+`--with-recall` separately adds `recall`, the last 64 distinct consecutive
+nonempty questions that fit within 64 KiB, oldest first. It stops at
+the first question that would exceed the budget. This keeps the
+composer’s recall order independent of the displayed page. Neither
+option changes the stored log.
 
 ## Provider credentials
 

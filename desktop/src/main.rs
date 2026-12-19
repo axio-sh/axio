@@ -38,10 +38,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use project::{Dock, Project};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 actions!(
     axio,
@@ -51,6 +48,10 @@ actions!(
         QuickOpen,
         ProjectSearch,
         Commands,
+        Settings,
+        NewFile,
+        NextReview,
+        NextUnread,
         PickNext,
         PickPrevious,
         PickSelected,
@@ -71,6 +72,9 @@ actions!(
         CancelField,
         AskAgent,
         StopAgent,
+        LargerText,
+        SmallerText,
+        DefaultText,
         Narrower,
         Wider,
         Open,
@@ -118,6 +122,15 @@ enum Command {
     ProjectSearch,
     OpenHit(picker::search::Hit),
     Commands,
+    Settings,
+    NewFile,
+    CreateFile(usize, String),
+    NextReview,
+    NextUnread,
+    LargerText,
+    SmallerText,
+    DefaultText,
+    ResetLayout,
     #[cfg(feature = "voice-demo")]
     Voice(voice::Input),
     #[cfg(feature = "voice-local")]
@@ -144,12 +157,17 @@ enum Command {
     Interrupt,
     Restart,
     Ask,
+    AddSelection,
+    AddPatch(changes::PatchTarget),
+    ReviewAction(u64, u64, bool),
+    DecideAction(u64, u64, bool),
     Stop,
-    #[cfg(not(feature = "voice-demo"))]
+    #[cfg(any(not(feature = "voice-demo"), feature = "voice-local"))]
     Model,
     NewChat,
     Chat(usize, usize),
     Pin,
+    ChatOrganization,
     Archive,
     Archived,
     Rename,
@@ -157,10 +175,15 @@ enum Command {
     Search,
     CancelField,
     LoadSaved,
-    Restore(usize),
+    SearchSaved,
+    SavedPage(usize, saved::Direction),
+    Restore(usize, String),
     Files,
     Changes,
     Compare,
+    CompareScope(changes::Scope),
+    ChangedLines,
+    OpenChange(usize, changes::Location),
     Patch(usize),
     ReviewDraft(String),
     HideDock,
@@ -180,6 +203,7 @@ enum Command {
     Save,
     CopyTo,
     ActivityList,
+    ActivityFilter(picker::Filter),
     DraftRecovery,
     RemoveProject,
     SaveDraft,
@@ -202,6 +226,15 @@ enum Command {
     Reveal,
     Refresh,
     Reload,
+}
+
+impl Command {
+    fn changes_text_size(&self) -> bool {
+        matches!(
+            self,
+            Self::LargerText | Self::SmallerText | Self::DefaultText
+        )
+    }
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -250,6 +283,7 @@ struct Axio {
     replacement: Option<Editor>,
     find: Option<find::Surface>,
     find_count: String,
+    page_find: find::History,
     field: Editor,
     picker: Option<picker::Picker>,
     transcript: transcript::Transcript,
@@ -258,10 +292,10 @@ struct Axio {
     input: Option<Field>,
     archived: bool,
     manage: bool,
-    positions: BTreeMap<(usize, String), usize>,
     tabs_scroll: gpui::ScrollHandle,
     dock_width: gpui::Pixels,
     sidebar: bool,
+    text_size: theme::TextSize,
     sidebar_width: gpui::Pixels,
     notice: Notice,
     closing: bool,
@@ -271,6 +305,8 @@ struct Axio {
     terminal_height: Option<gpui::Pixels>,
     grid_origin: std::rc::Rc<std::cell::Cell<gpui::Point<gpui::Pixels>>>,
     sidebar_focus: gpui::FocusHandle,
+    chat_browser: ui::Browser,
+    file_browser: ui::Browser,
     dock_focus: gpui::FocusHandle,
     confirming: bool,
     watching: bool,
@@ -291,6 +327,10 @@ impl Axio {
         native.reserve_action::<QuickOpen>();
         native.reserve_action::<ProjectSearch>();
         native.reserve_action::<Commands>();
+        native.reserve_action::<Settings>();
+        native.reserve_action::<NewFile>();
+        native.reserve_action::<NextReview>();
+        native.reserve_action::<NextUnread>();
         native.reserve_action::<ShowFiles>();
         native.reserve_action::<ShowChanges>();
         native.reserve_action::<FindChat>();
@@ -329,6 +369,9 @@ impl Axio {
         native.reserve_action::<PreviousRegion>();
         native.reserve_action::<Review>();
         native.reserve_action::<Sidebar>();
+        native.reserve_action::<LargerText>();
+        native.reserve_action::<SmallerText>();
+        native.reserve_action::<DefaultText>();
         native.reserve_action::<Narrower>();
         native.reserve_action::<Wider>();
         native.reserve_action::<Close>();
@@ -367,7 +410,7 @@ impl Axio {
                 if app.project().review {
                     let b = app.project().current().unwrap();
                     app.document
-                        .set(&project::diff(b.baseline(), &b.text), 2, 0, "", cx);
+                        .review(project::diff(b.baseline(), &b.text), cx);
                     app.update_find(2);
                 }
                 cx.notify();
@@ -477,6 +520,7 @@ impl Axio {
             replacement: None,
             find: None,
             find_count: String::new(),
+            page_find: find::History::default(),
             field,
             picker: None,
             transcript,
@@ -487,6 +531,7 @@ impl Axio {
             tabs_scroll: gpui::ScrollHandle::default(),
             dock_width: px(400.),
             sidebar: true,
+            text_size: theme::TextSize::default(),
             sidebar_width: px(242.),
             notice: Notice::default(),
             closing: false,
@@ -496,10 +541,11 @@ impl Axio {
             terminal_height: None,
             grid_origin: Default::default(),
             sidebar_focus: cx.focus_handle(),
+            chat_browser: ui::Browser::new(cx),
+            file_browser: ui::Browser::new(cx),
             dock_focus: cx.focus_handle(),
             confirming: false,
             watching: false,
-            positions: BTreeMap::new(),
         };
         if let Some(path) = std::env::args_os()
             .skip(1)
@@ -531,10 +577,8 @@ impl Axio {
     }
     fn capture(&mut self) {
         self.capture_prompt();
+        self.capture_layout();
         if self.project().editing() && !self.project().review {
-            let name = self.project().active.clone().unwrap();
-            self.positions
-                .insert((self.index, name), self.document.cursor());
             let text = self.document.text();
             self.project_mut().edit(text);
         }
@@ -548,7 +592,7 @@ impl Axio {
             &format!("chat {} {}", self.index, self.project().selected),
             cx,
         );
-        self.editor.set_prompts(&chat.prompts());
+        self.editor.set_prompts(&chat.recall());
         self.focus_editor(window, cx);
     }
     fn file_key(&self) -> String {
@@ -569,11 +613,11 @@ impl Axio {
             }
             if p.review {
                 self.document
-                    .set(&project::diff(buf.baseline(), &buf.text), 2, 0, "", cx);
+                    .review(project::diff(buf.baseline(), &buf.text), cx);
             } else {
-                let cursor = self
+                let cursor = p
                     .positions
-                    .get(&(self.index, p.active.clone().unwrap()))
+                    .get(p.active.as_ref().unwrap())
                     .copied()
                     .unwrap_or(0);
                 self.document
@@ -581,10 +625,15 @@ impl Axio {
             }
         }
         self.focus_surface(window, cx);
+        // Native editors may attach on the following frame. Don't take
+        // focus back if a keyboard or pointer action already moved it.
+        let original = window.focused(cx);
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = this.update(cx, |app, cx| {
-                if !app.terminal_focus.is_focused(window) {
+                if !app.terminal_focus.is_focused(window)
+                    && original.is_some_and(|focus| focus.is_focused(window))
+                {
                     app.focus_surface(window, cx);
                 }
             });
@@ -888,13 +937,14 @@ impl Axio {
             chat: self.project().selected,
             stamp: self.editor.draft_stamp(),
             turn: self.project().chat().agent.target(),
-            project_turn: self.work().chats.iter().find_map(|c| c.agent.target()),
+            project_turn: self.project().visible_turn(),
         }
     }
 
     #[cfg(feature = "voice-demo")]
     fn voice_allowed(&self, window: &Window) -> bool {
         window.is_window_active()
+            && self.project().chat().agent.pending_review().is_none()
             && !window.has_active_prompt()
             && !self.confirming
             && self.input.is_none()
@@ -1038,7 +1088,28 @@ impl Axio {
         self.voice_message(message);
     }
 
+    fn set_text_size(&mut self, size: theme::TextSize) {
+        if self.text_size == size {
+            return;
+        }
+        self.text_size = size;
+        #[cfg(axio_appkit)]
+        {
+            for editor in [&self.editor, &self.document, &self.find_box, &self.field]
+                .into_iter()
+                .chain(self.replacement.iter())
+                .chain(self.output.iter())
+            {
+                editor.set_scale(size.factor());
+            }
+            self.transcript.set_scale(size.factor());
+        }
+    }
+
     fn prepare(&mut self, cmd: &Command) {
+        if cmd.changes_text_size() {
+            return;
+        }
         #[cfg(feature = "voice-local")]
         {
             if matches!(
@@ -1059,8 +1130,9 @@ impl Axio {
                     | Command::Project(_)
                     | Command::RemoveProject
                     | Command::DraftRecovery
+                    | Command::ChatOrganization
                     | Command::Pick
-                    | Command::Restore(_)
+                    | Command::Restore(..)
                     | Command::CloseWindow
                     | Command::Ask
                     | Command::Stop
@@ -1098,6 +1170,8 @@ impl Axio {
         if !matches!(
             cmd,
             Command::Ask
+                | Command::SearchSaved
+                | Command::SavedPage(..)
                 | Command::ApplyTitle
                 | Command::Search
                 | Command::CancelField
@@ -1111,6 +1185,26 @@ impl Axio {
     }
 
     fn act(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Check before prepare can cancel a hold, clear the input or silence a reply.
+        #[cfg(feature = "voice-local")]
+        if matches!(cmd, Command::Ask)
+            && self.input.is_none()
+            && !work::scripted()
+            && !self.agent_draft_ready()
+        {
+            self.tell("Agent sends need an enabled, idle draft.");
+            return;
+        }
+        if let Command::CreateFile(owner, path) = &cmd
+            && (self.index != *owner
+                || !self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.creating == Some(*owner))
+                || self.field.text() != *path)
+        {
+            return;
+        }
         if matches!(&cmd, Command::OpenHit(_))
             && !self
                 .picker
@@ -1124,16 +1218,28 @@ impl Axio {
             Command::File(_) => self.picker.as_ref().and_then(|p| p.position),
             _ => None,
         };
-        let search = (matches!(cmd, Command::Chat(..)) && self.input == Some(Field::Search))
-            .then(|| self.field.text().trim().to_owned())
-            .filter(|s| !s.is_empty());
+        let search = (matches!(
+            cmd,
+            Command::Chat(..)
+                | Command::Restore(..)
+                | Command::SearchSaved
+                | Command::SavedPage(..)
+        ) && self.input == Some(Field::Search))
+        .then(|| self.field.text().trim().to_owned())
+        .filter(|s| !s.is_empty());
         if self.picker.is_some()
+            && !cmd.changes_text_size()
             && !matches!(
                 cmd,
                 Command::Commands
+                    | Command::ChangedLines
+                    | Command::NewFile
+                    | Command::CreateFile(..)
+                    | Command::Settings
                     | Command::QuickOpen
                     | Command::ProjectSearch
                     | Command::ActivityList
+                    | Command::ActivityFilter(_)
             )
         {
             self.dismiss_picker(window, cx);
@@ -1172,16 +1278,35 @@ impl Axio {
             | Command::CloseFind => self.find_action(cmd, window, cx),
             Command::Latest => {
                 self.act(Command::Draft, window, cx);
-                self.transcript.latest();
+                if let Some(cursor) = &self.project().chat().saved_cursor
+                    && cursor.page < cursor.pages
+                {
+                    self.read_saved_page(cursor.pages, None, window, cx);
+                } else {
+                    self.transcript.latest();
+                }
             }
-            Command::QuickOpen | Command::ProjectSearch if self.index == 0 => {
+            Command::CreateFile(_, name) => match self.project_mut().create_file(&name) {
+                Ok(()) => {
+                    self.dismiss_picker(window, cx);
+                    self.document.forget(&self.file_key());
+                    self.tell(format!("Created {name}"));
+                    reload = true;
+                }
+                Err(error) => self.fail(format!("Could not create the file. {error}")),
+            },
+            Command::QuickOpen | Command::ProjectSearch | Command::NewFile if self.index == 0 => {
                 self.pick(false, window, cx)
             }
             Command::OpenHit(hit) => self.open_hit(hit, &self.field.text(), window, cx),
             Command::QuickOpen
             | Command::ProjectSearch
             | Command::Commands
-            | Command::ActivityList => self.open_picker(cmd, window, cx),
+            | Command::Settings
+            | Command::NewFile
+            | Command::ChangedLines
+            | Command::ActivityList
+            | Command::ActivityFilter(_) => self.open_picker(cmd, window, cx),
             Command::Pick => self.pick(false, window, cx),
             Command::Terminal => self.toggle_terminal(window, cx),
             Command::TallerTerminal | Command::ShorterTerminal if self.work().panel => {
@@ -1215,17 +1340,32 @@ impl Axio {
             }
             Command::Ask if self.input == Some(Field::Rename) => self.apply_title(window, cx),
             Command::Ask if self.input.is_some() => self.cancel_field(window, cx),
-            Command::Ask if cfg!(feature = "voice-demo") && !work::scripted() => {
-                self.tell("Sending is off in the voice demo.")
-            }
+            #[cfg(all(feature = "voice-demo", not(feature = "voice-local")))]
+            Command::Ask if !work::scripted() => self.tell("Sending is off in the voice demo."),
             Command::Ask if self.index == 0 => self.pick(false, window, cx),
+            Command::AddSelection => self.add_selection(window, cx),
+            Command::AddPatch(target) => {
+                if !self.confirming && !self.work().expanded && self.index != 0 {
+                    let block = self.project().patch_context(self.index, &target);
+                    self.append_to_draft(block, "Patch added", window, cx);
+                }
+            }
             Command::Ask => self.confirm_agent(window, cx),
+            Command::ReviewAction(id, request, open) => {
+                self.project_mut()
+                    .chat_mut()
+                    .agent
+                    .show_review(id, request, open);
+            }
+            Command::DecideAction(id, request, allow) => {
+                self.review_action(id, request, allow, window, cx);
+            }
             Command::Stop => {
                 if let Some(id) = self.project().chat().agent.target() {
                     self.confirm_stop(id, window, cx);
                 }
             }
-            #[cfg(not(feature = "voice-demo"))]
+            #[cfg(any(not(feature = "voice-demo"), feature = "voice-local"))]
             Command::Model => self.choose_model(window, cx),
             Command::ReusePrompt(i) => {
                 if let Some(a) = self.project().chat().agent.history.get(i)
@@ -1246,31 +1386,39 @@ impl Axio {
             Command::CancelField => self.cancel_field(window, cx),
             Command::Pin => {
                 self.project_mut().chat_mut().pinned = !self.project().chat().pinned;
+                self.remember_current(self.project().selected);
             }
             Command::Archive => {
+                let archived = self.project().selected;
                 self.project_mut().archive_chat();
+                if self.project().work.chats[archived].archived {
+                    self.remember_current(archived);
+                }
                 self.switch_to_chat(window, cx);
             }
             Command::Archived => self.archived = !self.archived,
             Command::Chat(i, n) => {
                 let switched = self.index != i;
                 self.index = i;
+                let restoring = self.project().work.chats[n].archived;
                 self.project_mut().choose_chat(n);
+                if restoring {
+                    self.remember_current(n);
+                }
                 if switched {
                     self.display(window, cx);
                 }
                 self.switch_to_chat(window, cx);
-                if let Some(query) = search
-                    && self
-                        .project()
-                        .chat()
-                        .prompt_preview(&query.to_lowercase())
-                        .is_some()
-                {
-                    self.sync_transcript();
-                    self.find_box.set(&query, 6, 0, "", cx);
-                    self.find_action(Command::ShowFind, window, cx);
-                    self.update_find(0);
+                if let Some(query) = search {
+                    let lower = query.to_lowercase();
+                    let chat = self.project().chat();
+                    if self.project().saved_hit(chat, &lower)
+                        && chat.prompt_preview(&lower).is_none()
+                    {
+                        self.read_saved_page(0, Some(query), window, cx);
+                    } else {
+                        self.find_saved_prompt(&query, window, cx);
+                    }
                 }
             }
             Command::NewChat if self.index == 0 => self.pick(false, window, cx),
@@ -1278,8 +1426,22 @@ impl Axio {
                 self.project_mut().new_chat();
                 self.switch_to_chat(window, cx);
             }
-            Command::LoadSaved => self.load_saved(None, window, cx),
-            Command::Restore(n) => self.load_saved(Some(n), window, cx),
+            Command::LoadSaved => self.load_saved(None, None, None, window, cx),
+            Command::SavedPage(owner, direction) => {
+                if owner == self.index {
+                    self.load_saved(None, search, Some(direction), window, cx);
+                }
+            }
+            Command::SearchSaved => {
+                if let Some(query) = search {
+                    self.load_saved(None, Some(query), None, window, cx);
+                }
+            }
+            Command::Restore(index, id) => {
+                if index == self.index {
+                    self.load_saved(Some(id), search, None, window, cx);
+                }
+            }
             Command::Files | Command::Changes if self.index == 0 => self.pick(false, window, cx),
             Command::Files | Command::Changes => {
                 let dock = if matches!(cmd, Command::Files) {
@@ -1297,7 +1459,35 @@ impl Axio {
                 if p.dock == Some(Dock::Changes) && p.snapshot.is_none() {
                     self.compare(window, cx);
                 }
-                self.focus_editor(window, cx);
+                if self.project().dock == Some(Dock::Files) {
+                    window.focus(&self.file_browser.focus, cx);
+                } else {
+                    self.focus_editor(window, cx);
+                }
+            }
+            Command::OpenChange(owner, at) => {
+                if self.index == owner {
+                    match self.project_mut().open_change(&at) {
+                        Ok(line) => {
+                            self.display(window, cx);
+                            if !self.document.jump_to(line, 1) {
+                                self.tell("The line is outside the editor.");
+                            }
+                        }
+                        Err(e) => self.fail(e.to_string()),
+                    }
+                }
+            }
+            Command::CompareScope(scope) => {
+                if self.index != 0 && !self.project().comparing {
+                    let p = self.project_mut();
+                    p.work.expanded = false;
+                    p.dock = Some(Dock::Changes);
+                    p.change_scope = scope;
+                    self.compare(window, cx);
+                } else if self.project().comparing {
+                    self.tell("Finish the current comparison first.");
+                }
             }
             Command::Compare => self.compare(window, cx),
             Command::ReviewDraft(path) => reload = self.project_mut().review_draft(&path),
@@ -1419,16 +1609,17 @@ impl Axio {
                 self.focus_editor(window, cx);
             }
             Command::FocusFile if self.index == 0 => self.pick(false, window, cx),
+            Command::FocusFile if self.project().editing() && !self.work().expanded => {
+                self.focus_region(keys::Region::Dock, window, cx);
+            }
             Command::FocusFile => {
                 self.work_mut().expanded = false;
                 if self.project().active.is_some() {
                     self.project_mut().dock = Some(Dock::Editor);
                     reload = true;
                 } else {
-                    // Its controls join the tab order once the dock is drawn, so
-                    // focus waits on the dock itself and Tab enters from there.
                     self.project_mut().dock = Some(Dock::Files);
-                    window.focus(&self.dock_focus, cx);
+                    window.focus(&self.file_browser.focus, cx);
                 }
             }
             // Inside the conversation Tab walks its links before moving on.
@@ -1469,12 +1660,33 @@ impl Axio {
                 }
                 Err(e) => self.fail(e.to_string()),
             },
+            Command::ChatOrganization => self.manage_organization(window, cx),
             Command::DraftRecovery | Command::RemoveProject => {
                 self.manage_drafts(matches!(cmd, Command::RemoveProject), window, cx)
             }
             Command::CopyTo | Command::Save | Command::SaveDraft => self.copy_to(cmd, window, cx),
             Command::Recover | Command::RecoverDraft => {
                 self.recover_copy(matches!(cmd, Command::Recover), window, cx)
+            }
+            Command::NextReview => self.next_activity(picker::Filter::Review, window, cx),
+            Command::NextUnread => self.next_activity(picker::Filter::Unread, window, cx),
+            Command::LargerText | Command::SmallerText | Command::DefaultText => {
+                let size = if matches!(cmd, Command::DefaultText) {
+                    theme::TextSize::default()
+                } else {
+                    self.text_size.step(matches!(cmd, Command::LargerText))
+                };
+                self.set_text_size(size);
+                self.refresh_text_settings();
+                self.capture_layout();
+                #[cfg(axio_appkit)]
+                transcript::announce(&format!("Text size {} percent", size.percent()));
+                window.refresh();
+            }
+            Command::ResetLayout => {
+                self.apply_panes(drafts::Panes::default());
+                self.work_mut().expanded = false;
+                self.tell("Restored the default layout and text size.");
             }
             Command::Sidebar => self.sidebar = !self.sidebar,
             Command::Narrower | Command::Wider => {
@@ -1536,9 +1748,14 @@ fn main() -> std::process::ExitCode {
         .run(move |cx: &mut App| {
             cx.bind_keys(keys::bindings());
             cx.set_menus([
-                Menu::new("Axio").items([MenuItem::action("Quit Axio", Quit)]),
+                Menu::new("Axio").items([
+                    MenuItem::action("Settings…", Settings),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Axio", Quit),
+                ]),
                 Menu::new("File").items([
                     MenuItem::action("Open Project…", Open),
+                    MenuItem::action("New File…", NewFile),
                     MenuItem::action("Quick Open…", QuickOpen),
                     MenuItem::action("Find in Project…", ProjectSearch),
                     MenuItem::action("New Chat", StartChat),
@@ -1580,6 +1797,8 @@ fn main() -> std::process::ExitCode {
                 ]),
                 Menu::new("Agent").items([
                     MenuItem::action("Activity…", ActivityList),
+                    MenuItem::action("Next Pending Review", NextReview),
+                    MenuItem::action("Next Unread Reply", NextUnread),
                     #[cfg(not(feature = "voice-demo"))]
                     MenuItem::action("Send Prompt…", AskAgent),
                     #[cfg(all(feature = "voice-demo", not(feature = "voice-local")))]
@@ -1598,6 +1817,9 @@ fn main() -> std::process::ExitCode {
                     MenuItem::action("Decrease Terminal Height", ShorterTerminal),
                     MenuItem::action("Reset Terminal Height", ResetTerminal),
                     MenuItem::action("Toggle Sidebar", Sidebar),
+                    MenuItem::action("Larger Text", LargerText),
+                    MenuItem::action("Smaller Text", SmallerText),
+                    MenuItem::action("Actual Size", DefaultText),
                     MenuItem::action("Narrow Sidebar", Narrower),
                     MenuItem::action("Widen Sidebar", Wider),
                     MenuItem::action("Review Edits", Review),
@@ -1627,6 +1849,14 @@ fn main() -> std::process::ExitCode {
                 Ok(_window) => {
                     #[cfg(feature = "window-trial")]
                     if trial {
+                        if std::env::args_os().nth(3).as_deref()
+                            == Some(std::ffi::OsStr::new("--test-history"))
+                        {
+                            window_trial::history::run(_window, cx).await;
+                            cx.update(|cx| cx.quit());
+                            startup.set(ExitCode::SUCCESS);
+                            return;
+                        }
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             window_trial::run(_window, cx);
                         }));

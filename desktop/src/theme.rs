@@ -6,6 +6,40 @@
 
 use gpui::Rgba;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TextSize(u8);
+impl Default for TextSize {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+impl TextSize {
+    const STEPS: [u8; 8] = [85, 90, 100, 110, 120, 130, 140, 150];
+    pub fn read(n: u64) -> Option<Self> {
+        let n = u8::try_from(n).ok()?;
+        Self::STEPS.contains(&n).then_some(Self(n))
+    }
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 100.
+    }
+    pub fn step(self, larger: bool) -> Self {
+        let i = Self::STEPS.binary_search(&self.0).unwrap();
+        let next = if larger {
+            (i + 1).min(Self::STEPS.len() - 1)
+        } else {
+            i.saturating_sub(1)
+        };
+        Self(Self::STEPS[next])
+    }
+}
+
+pub fn type_size(points: f32) -> gpui::Rems {
+    gpui::rems(points / 16.)
+}
+
 const fn solid(rgb: u32) -> Rgba {
     tint(rgb, 0xff)
 }

@@ -1,14 +1,14 @@
 # Axio Desktop
 
-Open a project, ask about saved code and make your own edits in one window.
+Ask about your project, review proposed edits and run checks in one window.
 This experimental source build includes the Axio CLI from the same checkout.
 It leaves installed commands alone. The alpha archives contain only the CLI.
 
 | To try | Start here |
 | --- | --- |
-| Edit files, review changes or ask an agent | [Build the regular app](#build-and-open). Confirm each provider request before it starts. |
+| Edit files, review changes or ask an agent | [Build the regular app](#build-and-open). Confirm each agent turn and choose whether to review proposed actions. |
 | Test dictation controls without audio | [Run the fixed-text demo](#try-the-voice-demo-offline). |
-| Talk to a local model | Build with `--voice-local` for [macOS](#macos-local-voice-trial) or [Windows and Linux](#windows-and-linux-local-voice-trial). The trial starts with generated speech and disables live provider sends. |
+| Talk to a local model | Build with `--voice-local` for [macOS](#macos-local-voice-trial) or [Windows and Linux](#windows-and-linux-local-voice-trial). The trial starts with generated speech. Sending a draft to an agent requires a separate opt-in. |
 
 ## Build and open
 
@@ -131,9 +131,11 @@ AXIO_DIR="$review" AXIO_DEV_SCRIPT="$review/script.json" "$app" path/to/project
   alone and **Load saved chats** lists only sessions from that folder.
 
 The composer shows **Offline fixture** in place of the model, and each
-send asks **Run the offline fixture?** first. The agent still refuses
-shell commands and file changes. The terminal does not inherit either
-variable, so `axio doctor` there checks your usual setup.
+send asks **Run the offline fixture?** first. **Read only** blocks shell
+commands and file changes. **Review actions** can apply real edits and
+run real commands after confirmation. Use a disposable folder for that
+test. The terminal does not inherit either variable, so `axio doctor`
+there checks your usual setup.
 
 ## Try the voice demo offline
 
@@ -249,7 +251,9 @@ installed compact US English voice. From the repository root, run
   answer. Status checks and spoken questions leave the draft intact.
 - Only a configured offline script enables **Run fixture**. Choose it
   and confirm to run the bundled engine. In another chat in that project,
-  ask `show running turn` to return. Ask `stop this turn` to open the
+  ask `show running turn` to return. If there are two running turns
+  and neither is selected, choose one in **Activity** first.
+  Ask `stop this turn` to open the
   same confirmation as ⌘. The turn must still be the one you asked about.
   Only a manual confirmation stops it. To exercise the spoken stop request
   with generated audio, set `AXIO_VOICE_SOURCE=sample-stop` on launch.
@@ -308,6 +312,21 @@ The model has no access to files, agent history, the screen or tools.
 Its answers can be wrong. The exact agent requests above are handled
 separately. Generated replies cannot run actions or approve anything.
 
+### Send a dictated draft to an agent
+
+For a mixed workflow, launch the `--voice-local` build with
+`AXIO_VOICE_AGENT=1`. This opt-in lasts for that launch. With an idle
+composer, dictate or type a draft and edit it. Choose **Send to agent…**
+or press ⌘Return (Ctrl+Enter on Windows and Linux). Check the model and
+project in the [send confirmation](#ask-about-a-project). The agent
+receives the draft and can see its own session history. Axio does not
+attach the local voice conversation. Copied or recalled text in the
+draft will be included.
+
+**Ask text**, **Hold to ask** and hands-free questions still use local
+processing. Speech cannot send the draft or approve a tool. End a
+conversation and finish recording or playback before sending.
+
 ### Use a microphone for a local trial
 
 Set `AXIO_VOICE_SOURCE=microphone` on the trial launch only if you want
@@ -322,8 +341,8 @@ For a hold, wait for
 the microphone. Escape or leaving the window cancels. A hold times out
 after 30 seconds and finalization after eight seconds. Audio stays in
 memory during recognition. Axio saves no audio, has no cloud fallback
-and accepts only final text. The trial does not enable live provider sends,
-background listening or screen capture.
+and accepts only final text. Enabling the microphone leaves agent sends
+off. There is no background listening or screen capture.
 
 ## Navigate from the keyboard
 
@@ -331,6 +350,31 @@ Press ⇧⌘P to search common workspace commands. Use ↑ and ↓ to select
 a result, Return to open it or Escape to go back. Tab and ⇧Tab also
 step through the results. Shortcut hints appear
 next to the commands.
+
+Open **Settings** with Command-comma or Ctrl-comma to change recovery, adjust
+text size, resize the sidebar and terminal or reset the layout. The same
+menu offers the chat model when it can be changed and spoken replies in
+the local voice trial. These choices apply to the open window or chat.
+Only project recovery can keep layout information after quit.
+
+Use ⌘+ or ⌘− to change text size from 85% to 150%. ⌘= also zooms
+in. ⌘0 returns to 100%. On Windows and Linux use Ctrl in place of ⌘.
+The editor, conversation, review, controls and terminal resize together.
+Zooming keeps the current selection, undo history and search text.
+It also changes the number of rows and columns the shell can use.
+
+The project list and Files each take one Tab stop. Use ↑ and ↓ to
+browse, Home or End to reach the first or last control and Return to
+open the focused item. In Files, opening a folder puts focus on
+**Up from**. Press Return to go back to that folder in the parent list.
+Moving focus leaves the open file and chat alone.
+
+Use **Files → New file** or ⌥⌘N (Ctrl+Alt+N) to create an empty file.
+Enter a project-relative path such as `src/notes.md`. The field starts
+in the folder shown in Files. Press Return to create the file and open
+it, or Escape to cancel. The parent folder must exist. Axio refuses
+hidden paths, linked folders, existing destinations and names that are
+invalid on Windows. Creating a file leaves the Git index unchanged.
 
 Press ⌘P in a project to open a file by name or part of its path.
 Type `src/clock.rs:42` to place the caret on line 42, or
@@ -383,6 +427,19 @@ or ⌘G moves to the next match. ⇧Return or ⇧⌘G goes back. Both wrap.
 Escape returns focus. A growing reply updates the count without scrolling
 to newly arriving matches. Press ⇧⌘L to jump to the latest reply.
 
+In a long restored conversation, **This page** searches messages on
+screen as you type. Press Return or ⇧Return to search **All pages** of
+this chat. Find moves to the next or previous match, wraps around and
+counts new replies once. It searches the words shown in questions,
+replies and code, excluding navigation labels and hidden link addresses.
+No match leaves the current page and selection in place.
+
+While a turn is running, wait for it to finish before searching other
+pages. Limit the phrase to one line of up to 4 KiB. A phrase must fit
+inside one displayed message block or fragment. Changing the phrase or
+closing Find cancels the pending search and clears its match counts.
+The search runs locally and never sends a prompt.
+
 Use ⌥⌘F in the file editor to open **Find and Replace**. Replace
 changes the selected match and advances. With no match selected it
 selects the first match. Replace all applies one undoable edit. An empty
@@ -407,7 +464,12 @@ is an undoable edit. It never sends a prompt or writes to the open file.
 ### Opt in to project recovery
 
 **File → Draft Recovery…** asks before keeping copies for the current
-project in this window. When enabled, Axio checks for edits about every
+project in this window. Choose **Drafts only** for unsent prompts and
+unsaved edits. **Drafts + layout** also records up to 16 visible file
+tabs, their order, the active file, cursor positions, sidebar visibility,
+pane sizes and text size. It keeps the active tab and the most recently opened
+eligible tabs. Clean file contents stay out of the recovery copy.
+When enabled, Axio checks for edits about every
 two seconds and again when you close the window. A crash can lose the
 latest changes. The sidebar reports failures and skipped drafts.
 Scratchpad, replies, undo history and terminal output stay out of these
@@ -423,18 +485,23 @@ and sensitive filenames, but detection is imperfect. Keep recovery off
 for sensitive work. Each project can keep up to 128 drafts and 4 MiB
 of text, with 64 KiB per prompt and 1 MiB per file.
 
-Reopen the same folder and choose **Recover drafts…**. Review the
-choice to restore and enable recovery for this window, or delete the
-copies. Recovered prompts start in separate unsent chats. Recovered
+Reopen the same folder and choose **Recover workspace…**. Restore
+drafts alone, include the layout or delete the copies. Restoring a
+layout reads clean tabs from disk again, skips unavailable files and
+adjusts cursors to fit. It never restarts a shell or agent. Choosing
+drafts alone discards any stored layout. Recovered prompts start in separate unsent chats. Recovered
 file edits open in memory. If the file changed on disk, save a copy
 or reload it. Copies expire seven days after the last change to that
-draft. Axio removes expired copies while recovery is active or on the
+draft. The layout expires separately after seven days without a
+layout change. Axio removes expired copies while recovery is active or on the
 next open of that project. They can remain on disk until then.
 
-Select **Recovery on** or use **File → Draft Recovery…** again to turn
-it off and delete the project’s copies while keeping your edits open.
-**File → Remove Project…** also discards the project’s open chats and
-edits after confirmation. Finish active work and exit its shell first.
+Select **Recovery on** to change whether the layout is included.
+**Turn off and delete** removes the recovery copies and leaves your
+edits open.
+**File → Remove Project…** also discards the project’s open chats,
+edits and saved chat organization after confirmation. Finish active
+work and exit its shell first.
 Project files, manually saved copies and saved sessions stay on disk.
 
 ## Work beside a chat
@@ -453,6 +520,11 @@ open when the window has room for both. **⌘W** closes the pane.
   Axio keeps the current text and warns you. **Review** compares it
   with the changed version on disk. Save a copy before reloading.
   Missing or unreadable files keep their last available text.
+  In **Review**, the margin shows additions (+), removals (−) and
+  **EOF** for a line with no final line break. Find and Copy use the
+  displayed text without the margin. Selecting across a replacement
+  includes both its old and new lines. Choose **Edit** to return to
+  the draft with its undo history intact.
 - In a Git working tree, the first visit also compares tracked files
   on disk with HEAD. Expand a file to inspect its patch. **Refresh**
   takes a new snapshot. The snapshot is marked out of date after you
@@ -461,9 +533,41 @@ open when the window has room for both. **⌘W** closes the pane.
   switching branches or changing files elsewhere, which can go
   undetected.
 
-The snapshot combines staged and unstaged changes. It skips hidden and
-untracked paths, submodules and mode-only changes. It compares raw bytes
-without running filters, so line endings and filtered files can differ
+Use the four views to check exactly what you are about to commit.
+
+| View | What it compares |
+| --- | --- |
+| Tracked | Tracked files on disk with HEAD, including staged deletions |
+| Staged | The Git index with HEAD, even if later edits cancel out the staged change |
+| Unstaged | Saved working files with the Git index |
+| Untracked | New text files Git lists after applying ignore rules |
+
+**Untracked** reads files only when you request that view. It skips
+Axio’s data folder and linked, binary, oversized or sensitive-looking
+files. Secret detection can miss sensitive text or hide ordinary files.
+Use the command palette to switch comparisons from the keyboard.
+**Open working copy** opens the file on disk. These views never stage
+files or write the Git index.
+
+Expand a file to see old and new line numbers. Click a line with a new
+number to open it in the editor. **Jump to line** (or **Jump to changed
+line** in Commands) searches added lines by path, line number or text.
+It searches the first 1,000 additions, using up to 160 characters per
+line, and lists up to 80 matches. A jump requires the saved file to match
+the right side of the comparison, with no unsaved edits. For a staged
+patch, later edits on disk can prevent a jump.
+
+Choose **Add patch to draft** on an expanded file to append a labelled
+snapshot of that file's patch, including deletions and context. Undo
+removes it in one step. This requires a complete text preview with no
+shortened lines and a draft under the 64 KiB limit. Refresh a comparison
+marked stale first. The snapshot reflects the last comparison, even if
+another program has since changed the file. Check for sensitive content
+before sending. Axio can miss secrets.
+
+The comparison skips hidden paths and can miss submodule or mode-only
+changes. It compares raw bytes without running filters, so line endings
+and filtered files can differ
 from Git's own diff. Large comparisons may be partial. The view lists up
 to 500 changes and shows up to 400 patch lines per file. Binary files
 and files over 1 MiB have no text preview.
@@ -484,11 +588,46 @@ Click **Send** or press **⌘Return** and review the project and model.
 The provider may receive the prompt, previous conversation, instructions
 and saved files, including hidden files that the editor omits. Usage may
 incur charges. Only use folders you trust. Unsaved buffers and terminal
-output are not attached automatically. The app denies shell commands and
-file changes to the agent. This restriction does not apply to you.
+output are not attached automatically.
 
-One turn can run per project. While it runs, type a follow-up and send
-it yourself when ready. **View run** returns to the active chat.
+To include an unsaved excerpt, select text in a file and choose
+**Add selection** in the file footer or **Add file selection to draft**
+from Commands. Axio appends the project-relative file name, starting
+line and exact selection. Undo removes it in one step. The whole draft
+must fit in 64 KiB. Axio skips likely secrets, but detection is imperfect.
+Read the draft before sending.
+
+Choose **Read only** to block file changes and shell commands for the
+turn. Choose **Review actions** to consider each proposal individually.
+
+- **Review change** shows the full hunk for a project file. Choose
+  **Apply…** and confirm **Apply once** to write it to disk. Save any
+  unsaved edits to that file first. A changed base requires a fresh
+  proposal. Hidden paths, links and previews over 32 KiB are refused.
+- **Review command** shows the full command. **Run…** and **Run once**
+  run it from the project folder with your account permissions. It can
+  read or change other files and use the network. The command runs
+  outside the manual terminal. Only single-line foreground requests up
+  to 4 KiB are offered. Output can go to the provider.
+- **Chat** returns to the conversation without deciding. **Decline**
+  skips only that action. **Tool refused** can mean you declined or a
+  rule blocked the action. An allow rule cannot skip review. **Stop**
+  asks to interrupt the turn.
+- Command results include a short, redacted excerpt. Redaction can miss
+  secrets. **Finished with errors** means a tool failed during the turn,
+  even if a later retry succeeded. Check each result.
+
+Axio refuses commands, paths and changes containing invisible formatting
+controls, fillers or variation selectors. Even a legitimate emoji can
+include a variation selector. Check the original text before making
+such a change by hand.
+
+Two read-only turns can run in separate chats in the same open project.
+Each requires its own confirmation, uses a separate session and can
+incur provider charges. A turn with **Review actions** needs the project
+to itself until the engine exits. You can type a follow-up while waiting.
+**View run** returns to the only running chat. With two turns running,
+use **Activity** to choose one.
 Choose **Stop** and confirm to interrupt that turn and keep the partial reply visible.
 The prompt grows to fit up to eight lines, including wrapped text. It
 scrolls sooner if space is tight. **Use prompt again** fills an empty
@@ -527,20 +666,61 @@ Choose **New chat** to keep a separate draft. In an empty prompt, ↑
 recalls the last question in this chat. Keep pressing ↑ for older prompts
 or ↓ to return to a newer one and then the empty draft. Editing exits
 recall. Each step is undoable. Recall uses the last 64 nonempty prompts
-from the conversation, collapsing consecutive repeats.
+from the conversation, collapsing consecutive repeats. For saved history
+Axio keeps up to 64 KiB of whole recent questions for recall. Browsing
+earlier pages keeps the same recall order.
 
 **Search chats** (⌘K) filters by title, project path and questions in
 loaded conversations. Return opens the first matching active chat. If a
-question matches, Find selects the text in the conversation. Saved chats
-that have only been listed can be searched by title until you open them.
-Use the title menu to pin, rename or archive
-a chat. Choose a row in **Archived chats** to restore it. These choices
-last only for this window. Archiving leaves the saved session intact.
+question matches, Find selects the text in the conversation. To search
+the current project's saved prompts, type a phrase and choose **Search
+saved**. The phrase travels to the bundled CLI over a pipe. Results
+include questions on any branch, even when the title differs. Replies
+are excluded. Open a ready result to jump to the first matching question
+on the active branch. Find can then step through replies too.
+
+Use the title menu to pin, rename or archive a chat. Clear a custom
+name and choose **Reset** to use the original title again. Choose a row
+in **Archived chats** to restore it. These choices last only for this
+window by default. Archiving leaves the saved session intact.
+
+To keep these choices after a restart, open **Settings → Saved chat
+organization…** and choose **Remember in this project**. This applies
+to current and future choices for up to 128 saved chats in this folder.
+A new chat needs a saved session before it can be remembered. This
+setting works independently of draft recovery. It never saves unsent
+text, generated titles or messages.
+
+Axio keeps the names you enter, pins and archive choices in its data
+folder. On macOS and Linux these are private, unencrypted files.
+On Windows they are encrypted for your account. Avoid secrets in names.
+Axio skips some sensitive names but cannot detect all of them.
+Each chat’s settings expire seven days after you last change them.
+Axio prunes expired entries on the next change or reopen. After seven
+days without changes, reopening also turns the setting off. To remove
+these choices sooner, choose **Turn off and delete**. Open chats keep
+their current labels and order for this window.
 
 After restarting, open the same folder and choose **Load saved chats**.
-The bundled CLI lists up to 50 recent sessions for that folder.
-Choose a ready chat to read its redacted history and continue it.
-**Refresh history** updates the list. Chats in use, damaged logs and
+Remembered pins appear first, including older sessions. Search by a
+custom name or open **Archived chats** to find a hidden chat.
+Use **Older chats** and **Newer chats** to browse this folder's history
+or saved search results in pages of 50. Pins from other pages can add
+rows. Open and archived sessions count toward the page size and are
+hidden from the saved list. If chats
+move between pages, use **Refresh history** or repeat the search.
+Choose a ready chat to read its redacted history and continue it. In a
+long chat, use **Show earlier messages** at the top or **Show newer
+messages** at the bottom. **Jump to latest** returns to the end when
+several newer pages remain. Each page shows its number and the total.
+Scrolling through pages leaves your draft alone. A long message that
+spans pages appears as plain text with a continuation label.
+
+Use **Find** and Return for questions and replies across pages of the
+open chat. Use **Search saved** to locate a question across chats in
+this project. Each read checks that the saved
+conversation still matches. If another writer changes the earlier
+history, Axio keeps the current page. Chats in use, damaged logs and
 newer formats cannot be opened here. Loading history sends no prompt.
 
 To continue in the CLI, choose **Copy ID** from the title menu and use
@@ -550,12 +730,22 @@ settings when you resume there.
 ## Check on a running turn
 
 Open **Activity** (⇧⌘A) to see the latest agent turn in each open,
-unarchived chat across this window. Running turns come first, followed
-by unread results. Search by project or title, then press Return to
-open that exact chat. The list stays in order as statuses update. It
-shows elapsed time and, after 15 seconds without an engine event, how
-long the turn has been quiet. A quiet turn may still be working.
-Returning to the chat clears its unread mark. Stop still asks for
+unarchived chat across this window. Pending reviews appear first,
+followed by other running turns and unread results. The sidebar counts
+waiting reviews even in collapsed projects. Press ⌥⌘A (Ctrl+Alt+A)
+to cycle directly through pending proposals. This only opens a preview.
+Approving or declining still takes a separate action. Filter by **Running**,
+**Needs review** or **Unread**, or use the corresponding Activity command
+in the command palette. Running includes turns waiting for review.
+Search for a phrase in the project name or chat title, then press Return
+to open that chat. Changing filters keeps your search. The list stays
+in order as statuses update. It
+shows elapsed time and marks a turn that needs your review. Other running
+turns show how long they have been quiet after 15 seconds without an
+engine event. A quiet turn may still be working.
+Press ⌥⌘U (Ctrl+Alt+U) to jump to the next unread reply, including
+in a collapsed project. Returning to the chat clears its unread mark.
+Stop still asks for
 confirmation and checks the selected turn.
 
 ## Terminal and shortcuts
@@ -579,7 +769,8 @@ or double-click a word. ⌘C copies the selection or the visible screen.
 New output can clear the grid selection. For a stable selection, press
 ⌘F in the terminal or click **Find**. The snapshot includes scrollback
 and joins wrapped rows. ⌘A in the grid selects the entire snapshot.
-The shell keeps running. Use **Refresh** for newer output, or press
+The shell keeps running. The live terminal exposes the visible screen
+as its accessibility value. Use **Refresh** for newer snapshot output, or press
 Escape to return to the live shell. ⇧Page Up and ⇧Page Down scroll a
 page. ⌘↑ and ⌘↓ jump to the oldest retained row and back to the prompt.
 
@@ -592,12 +783,18 @@ page. ⌘↑ and ⌘↓ jump to the oldest retained row and back to the prompt.
 | Start a new chat or search chats | ⌘N or ⌘K |
 | Focus the prompt or the open file | ⌘L or ⇧⌘E |
 | Move to the next or previous control | Tab or ⇧Tab |
+| Browse projects, chats or files | ↑, ↓, Home or End, then Return |
+| Make text larger, smaller or return to 100% | ⌘+ or ⌘=, ⌘−, ⌘0 |
 | Follow the link selected in the conversation | Return |
 | Move to the next or previous region | ⌃Tab or ⌃⇧Tab |
 | Close the open pane, or the window | ⌘W or ⇧⌘W |
 | Toggle Files or Changes | ⌘1 or ⌘2 |
 | Review a prompt before sending | ⌘Return |
 | See agent activity | ⇧⌘A |
+| Visit the next pending review | ⌥⌘A |
+| Visit the next unread reply | ⌥⌘U |
+| Open Settings | ⌘, |
+| Create a file | ⌥⌘N |
 | Switch to the previous or next file | ⇧⌘[ or ⇧⌘] |
 | Close or reopen a file | ⌥⌘W or ⇧⌘T |
 | Find in a file, review, conversation or terminal | ⌘F |
@@ -637,8 +834,10 @@ jobs that ignore hangup may survive closing the window.
 
 - Each chat displays up to 100 new turns, with a 4 MiB limit per message
   or event, and lists up to 128 tool steps per turn. Failure details
-  read the first 16 KiB of the engine's error output. Saved history shows the last 200 parts of an export up to
-  4 MiB. To keep drafts across restarts, save copies or opt in to
+  read the first 16 KiB of the engine's error output. Each page of saved
+  history displays up to 200 parts and 128 KiB of text. The CLI still
+  reads the log for each page. A read taking over 20 seconds times out.
+  To keep drafts across restarts, save copies or opt in to
   project recovery.
 - Replies show images as links and never load them. Nested lists stop
   indenting after seven levels.
@@ -650,8 +849,8 @@ jobs that ignore hangup may survive closing the window.
   window is open, for the 64 most recent files and the 64 most recent
   drafts. Reloading a file from disk or sending a draft starts a new
   history.
-- Draft review shows one replacement block, which can include unchanged
-  lines between edits.
+- For very large changes, draft and Git comparisons use a faster
+  alignment that can group nearby insertions and removals together.
 - Save checks for external changes before replacing a file. If it detects
   a conflict, use **Save copy** before **Reload**. A simultaneous write
   can still race the replacement. Mode bits are preserved, extended
@@ -667,10 +866,28 @@ tests use real local shells and a scripted provider with isolated settings.
 They need no sign-in or live call.
 
 Run `./desktop/check.sh --window` in a graphical session for the Rust
-editor interaction test. It opens a hidden GPUI window on a temporary
-project, dispatches keyboard and pointer events inside that window and
-checks that the file on disk is unchanged. It supplies paste text in
-memory and leaves the system clipboard alone. On Linux without a desktop,
+editor interaction test. It dispatches keyboard and pointer events to a
+hidden GPUI window with disposable projects. It checks two separate
+edits in review, returns to the draft and undoes them. It searches
+changed lines, undoes a patch insertion, filters Activity, visits an unread reply,
+switches between two scripted reviews, rejects a stale decision, declines
+both edits and checks the original files. The trial changes text size
+with a selection, a filtered list and a running shell. On Unix it compares
+the shell’s reported dimensions with the visible grid. A second process
+checks that recovery waits for a choice, restores the layout and drafts,
+then browses 100 chats, more than 100 files and a nested folder by keyboard.
+A third process pages through 53 sessions made with the bundled CLI,
+searches and opens an older chat, then pins, names and archives chats.
+A fourth process checks these choices after restart, resets a name,
+leaves the archive during a restore, reopens a chat and deletes the
+settings. It also follows message links, searches for a question on a
+different page, checks recall and discards a late page after switching
+chats. Return and ⇧Return visit matches across pages, skip hidden link
+addresses and count a new reply once. The trial changes the query during
+a search, checks cancellation and compares all session logs byte for byte.
+On macOS the trial requests its own accessibility tree to check Send,
+list positions and terminal text. It leaves the system clipboard alone
+and uses in-memory paste text. On Linux without a desktop,
 use `xvfb-run -a ./desktop/check.sh --window` with Xvfb, xauth, fonts and
 a Vulkan driver such as Mesa's software renderer. On macOS this command
 exercises the Rust views separately from the regular AppKit checks.

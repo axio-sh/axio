@@ -66,6 +66,15 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind(shortcut!("p"), QuickOpen, None),
         bind(shortcut!("shift-f"), ProjectSearch, None),
         bind(shortcut!("shift-p"), Commands, None),
+        bind(shortcut!(","), Settings, None),
+        bind(shortcut!("="), LargerText, Some("Axio")),
+        bind(shortcut!("shift-="), LargerText, Some("Axio")),
+        bind(shortcut!("+"), LargerText, Some("Axio")),
+        bind(shortcut!("-"), SmallerText, Some("Axio")),
+        bind(shortcut!("0"), DefaultText, Some("Axio")),
+        bind(shortcut!("alt-n"), NewFile, None),
+        bind(shortcut!("alt-a"), NextReview, None),
+        bind(shortcut!("alt-u"), NextUnread, None),
         bind("up", PickPrevious, Some("Picker")),
         bind("down", PickNext, Some("Picker")),
         bind("enter", PickSelected, Some("Picker")),
@@ -90,6 +99,12 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind(shortcut!("enter"), AskAgent, Some("!Picker")),
         #[cfg(feature = "voice-demo")]
         bind(shortcut!("enter"), AskAgent, Some("ChatField")),
+        #[cfg(feature = "voice-local")]
+        bind(
+            shortcut!("enter"),
+            AskAgent,
+            Some("VoicePrompt && AgentDraft && !Holding"),
+        ),
         #[cfg(feature = "voice-demo")]
         bind(shortcut!("shift-enter"), DemoStatus, Some("VoicePrompt")),
         bind(shortcut!("."), StopAgent, None),
@@ -195,6 +210,17 @@ mod tests {
         let (found, _) = Keymap::new(bindings()).bindings_for_input(&[stroke], &stack);
         found.first().map(|b| b.action().name().to_owned())
     }
+    #[cfg(feature = "voice-local")]
+    #[test]
+    fn the_agent_shortcut_requires_an_enabled_idle_draft() {
+        assert_eq!(
+            bound("cmd-enter", &["Axio", "VoicePrompt AgentDraft"]),
+            action("AskAgent")
+        );
+        assert_eq!(bound("cmd-enter", &["Axio", "VoicePrompt Holding"]), None);
+        assert_eq!(bound("cmd-enter", &["Axio", "VoicePrompt"]), None);
+    }
+
     fn action(name: &str) -> Option<String> {
         Some(format!("axio::{name}"))
     }
@@ -271,8 +297,31 @@ mod tests {
     }
 
     #[test]
+    fn text_size_keys_work_from_editor_search_chat_and_terminal() {
+        for area in [
+            "FileEditor",
+            "VoicePrompt",
+            "Picker",
+            "Terminal TerminalGrid",
+            "Transcript",
+        ] {
+            for (key, name) in [
+                ("cmd-=", "LargerText"),
+                ("cmd-shift-=", "LargerText"),
+                ("cmd--", "SmallerText"),
+                ("cmd-0", "DefaultText"),
+            ] {
+                assert_eq!(bound(key, &["Axio", area]), action(name), "{key} in {area}");
+            }
+        }
+    }
+
+    #[test]
     fn picker_has_global_shortcuts_and_local_navigation() {
         for area in ["FileEditor", "VoicePrompt", "Terminal", "Transcript"] {
+            assert_eq!(bound("cmd-,", &["Axio", area]), action("Settings"));
+            assert_eq!(bound("cmd-alt-a", &["Axio", area]), action("NextReview"));
+            assert_eq!(bound("cmd-alt-u", &["Axio", area]), action("NextUnread"));
             assert_eq!(bound("cmd-p", &["Axio", area]), action("QuickOpen"));
             assert_eq!(
                 bound("cmd-shift-f", &["Axio", area]),

@@ -120,8 +120,10 @@ for local speech changes. For Rust editor changes, also run
 `./desktop/check.sh --window` in a graphical session. The
 [desktop checks](desktop/README.md#check-the-build) describe how to run
 that test on a virtual X server. The [Linux audio checks](desktop/README.md#windows-and-linux-local-voice-trial)
-use generated speech and a dummy output driver. The desktop CI job runs on
-Linux, Windows and macOS when the desktop tree or CI workflow changes.
+use generated speech and a dummy output driver. On desktop and CI workflow
+pull requests, Linux and Windows run the desktop job with local voice.
+Linux also runs the window trial under Xvfb. The macOS workspace job
+runs the default Desktop checks, including the AppKit text views.
 CLI builds on all platforms remain independent of GPUI.
 
 `just check` runs the formatting, lint and test commands from CI in

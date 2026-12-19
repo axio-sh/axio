@@ -20,10 +20,18 @@ Start with [your first task](docs/guides/first-task.md) or
 [troubleshooting](docs/guides/troubleshooting.md).
 
 On macOS, Linux and Windows, you can also [build Axio Desktop](desktop/README.md)
-to ask about saved code, search a project, edit files and use a terminal in
-one window. Try the [sample project](desktop/README.md#try-it-without-a-provider)
-without signing in. [Draft recovery](desktop/README.md#opt-in-to-project-recovery)
-is optional per project. [Local dictation and spoken replies](desktop/README.md#try-the-voice-demo-offline)
+to create files, search a project, jump from a Git patch to the editor
+and add a patch or selection to a draft. Run two read-only turns in
+separate chats or [review individual edits and commands](desktop/README.md#ask-about-a-project)
+in one chat. Try the [sample project](desktop/README.md#try-it-without-a-provider)
+without signing in.
+
+[Find](desktop/README.md#find-in-a-file-review-or-conversation) can reach
+earlier questions and replies across pages of a long chat. You can opt
+into [draft and layout recovery](desktop/README.md#opt-in-to-project-recovery)
+per project and [remember pins, custom names and archived chats](desktop/README.md#return-to-a-chat)
+separately.
+[Local dictation and spoken replies](desktop/README.md#try-the-voice-demo-offline)
 require a separate trial build. The alpha archives contain only the CLI.
 
 Run `axio --help` for common tasks or `axio COMMAND --help` for
@@ -372,14 +380,24 @@ folder unchanged, so Axio asks again next time.
 
 `axio sessions` lists the current folder's sessions, newest first, with
 their ids, when each was last written, their turns and first prompts.
-`--search TEXT` keeps those with a prompt that contains the text,
-`--limit N` lists more or fewer than 50, and `--json` writes one object
-per session. `axio sessions export ID` writes a session as Markdown to
-stdout, or `--latest` the latest one here; `--full` adds each tool
-call's arguments and output, and `--output FILE` writes a new file
-without replacing one. An export leaves out reasoning, settings and the
-session's environment and redacts credentials. Neither command opens a
-connection.
+`--search TEXT` keeps those with a prompt that contains the text.
+`--offset N` skips N matching sessions before applying `--limit N`
+(50 by default). For example, `axio sessions --offset 50` lists the next
+page. Add `--json` for one object per session. Lists and paged exports
+exclude session IDs that Axio would need to redact.
+
+`axio sessions export ID` writes Markdown to stdout. Use `--latest` in
+place of the ID for the latest session here. Add `--full` for each tool
+call's arguments and output or `--output FILE` to write a new file.
+`axio sessions export ID --json` writes a transcript with message roles
+to stdout only, for a session in the current folder. Both formats redact
+credentials and omit reasoning, settings and the session's environment.
+Neither command opens a connection.
+
+For long transcripts, add `--page latest` with an exact ID, then
+use the returned snapshot with `--page N --snapshot TOKEN` to read
+an earlier page. Use `--page all --snapshot TOKEN` for
+[one JSON line per page](docs/architecture.md#listing-and-export).
 
 ## Settings and project trust
 

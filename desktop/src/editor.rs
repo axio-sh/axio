@@ -10,7 +10,9 @@ use std::{
 
 unsafe extern "C" {
     fn axio_text_create(context: *mut c_void) -> *mut c_void;
+    fn axio_text_scale(view: *mut c_void, scale: f64);
     fn axio_text_release(view: *mut c_void);
+    fn axio_review_lines(view: *mut c_void, marks: *const u8, count: usize);
     fn axio_text_set(
         view: *mut c_void,
         text: *const c_char,
@@ -24,6 +26,8 @@ unsafe extern "C" {
     fn axio_text_height(view: *mut c_void, line: *mut f64) -> f64;
     fn axio_revision(view: *mut c_void) -> u64;
     fn axio_recover(view: *mut c_void, revision: u64, text: *const c_char, length: usize) -> bool;
+    fn axio_selection(view: *mut c_void, start: *mut usize, end: *mut usize) -> bool;
+    fn axio_append_context(view: *mut c_void, text: *const c_char, length: usize) -> bool;
     fn axio_draft_stamp(view: *mut c_void) -> u64;
     fn axio_draft_insert(view: *mut c_void, stamp: u64, text: *const c_char, length: usize)
     -> bool;
@@ -105,6 +109,10 @@ impl Editor {
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes.cast(), size) })
             .into_owned()
     }
+    pub fn set_scale(&self, scale: f32) {
+        // SAFETY: the view belongs to this window on the main thread.
+        unsafe { axio_text_scale(self.raw.as_ptr(), f64::from(scale)) }
+    }
     pub fn focused(&self, window: &Window, cx: &App) -> bool {
         self.view.focus_handle(cx).is_focused(window)
     }
@@ -138,6 +146,15 @@ impl Editor {
                 text.len(),
             )
         }
+    }
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let (mut start, mut end) = (0, 0);
+        // SAFETY: The attached AppKit view writes two UTF-8 offsets synchronously.
+        unsafe { axio_selection(self.raw.as_ptr(), &mut start, &mut end) }.then_some(start..end)
+    }
+    pub fn append_context(&self, text: &str) -> bool {
+        // SAFETY: The main-thread view copies the supplied bytes before returning.
+        unsafe { axio_append_context(self.raw.as_ptr(), text.as_ptr().cast(), text.len()) }
     }
     pub fn draft_stamp(&self) -> u64 {
         // SAFETY: The editor owns this view and runs on the main thread.
@@ -174,6 +191,11 @@ impl Editor {
     }
     // `key` names the buffer whose undo history this text continues. An
     // empty key starts a history that is dropped when the text is replaced.
+    pub fn review(&self, review: crate::project::Review, cx: &mut App) {
+        self.set(&review.text, 2, 0, "", cx);
+        // SAFETY: The native view copies the tag bytes on the main thread.
+        unsafe { axio_review_lines(self.raw.as_ptr(), review.marks.as_ptr(), review.marks.len()) }
+    }
     pub fn set(&self, text: &str, mode: i32, cursor: usize, key: &str, cx: &mut App) {
         let key = history_key(key);
         self.view.set_background(

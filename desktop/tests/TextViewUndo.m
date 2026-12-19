@@ -59,6 +59,15 @@ int main(void) {
         [window.contentView addSubview:(__bridge NSView *)field];
         load(chat, "", 3, "chat one");
         load(file, "source", 1, "file a");
+        load(field, "", 14, "");
+        expect(textView(field).field && [textView(field).accessibilityLabel isEqual:@"New file path"],
+               "the file path has its own accessible field");
+        load(field, "", 15, "");
+        expect(textView(field).field && [textView(field).accessibilityLabel isEqual:@"Search settings"],
+               "settings is distinct from the command palette");
+        load(field, "wave.txt:2", 16, "");
+        expect(textView(field).field && [textView(field).accessibilityLabel isEqual:@"Search changed lines"],
+               "changed line search must have a distinct accessible field");
         load(field, "", 4, "");
 
         load(chat, "", 3, "recover");
@@ -193,6 +202,36 @@ int main(void) {
         redo(chat);
         expect(shows(chat, @"an earlier prompt"), "redo failed to restore the reused prompt");
 
+        textView(chat).selectedRange=NSMakeRange(0,2);
+        expect(axio_append_context(chat,"\nexcerpt",8),"append selection to prompt");
+        expect(shows(chat,@"an earlier prompt\nexcerpt"),"context replaced draft text");
+        undo(chat);
+        expect(shows(chat,@"an earlier prompt"),"context must undo independently");
+        const char *patch="\n\nwave.txt · Staged patch (snapshot)\n```diff\n@@ -1,1 +1,1 @@\n-x\n+🌊\n```\n";
+        expect(axio_append_context(chat,patch,strlen(patch)), "append a reviewed patch");
+        expect(shows(chat, [@"an earlier prompt" stringByAppendingString:@(patch)]) &&
+               !textView(chat).undoManager.groupingLevel,"patch insertion must end its own edit");
+        undo(chat);
+        expect(shows(chat,@"an earlier prompt"),"one undo removes only the patch");
+        uint64_t beforeZoom=axio_revision(chat);
+        textView(chat).selectedRange=NSMakeRange(3,7);
+        axio_text_scale(chat,1.5);
+        expect(fabs(textView(chat).font.pointSize-22.5)<0.01 &&
+            NSEqualRanges(textView(chat).selectedRange,NSMakeRange(3,7)) &&
+            axio_revision(chat)==beforeZoom,"resizing a draft must not edit or lose selection");
+        redo(chat);
+        expect(shows(chat, [@"an earlier prompt" stringByAppendingString:@(patch)]),
+            "text size must not invalidate redo");
+        axio_text_scale(chat,1);
+        load(file,"start\nend",1,"sized");
+        axio_text_scale(file,1.5);
+        expect(textView(file).font.pointSize==21 && textView(file).enclosingScrollView.verticalRulerView.ruleThickness>=54,
+            "the editor and gutter must both scale");
+        load(file,"+ changed",2,"");
+        expect(textView(file).font.pointSize==21,"a new review must keep the selected size");
+        axio_text_scale(file,0.85);
+        expect(fabs(textView(file).font.pointSize-11.9)<0.01,"smaller review text");
+        axio_text_scale(file,1);
         load(chat, "one", 3, "measure");
         double line=0;
         double first=axio_text_height(chat, &line);

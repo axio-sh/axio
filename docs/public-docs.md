@@ -49,7 +49,12 @@ stable-only importer.
 | Local commands and keys | `src/interactive/commands.rs`, `docs/commands.txt` and terminal input tests | Export bindings by editor mode, including approval keys |
 | Models and credentials | Bundled catalogue, `src/provider.rs`, `src/models.rs`, `src/interactive/models.rs` and `src/auth.rs` | Export only bundled capabilities. Never snapshot a user’s `providers --json`, `models --json` or doctor output |
 | Settings, environment and permissions | `crates/axio-runtime/src/settings/mod.rs`, `places.rs` in that crate, `src/settings.rs` and `crates/axio-core/src/permission.rs` | Generate field and environment references from the owning definitions |
-| Sessions, usage and failures | `src/sessions.rs`, `src/ask/json.rs` and CLI tests | Keep experimental JSON Lines version 1 separate from the storage format. Document event variants and error categories before treating them as stable |
+| Sessions, usage and failures | `src/sessions.rs`, `src/sessions/pages.rs`, `src/ask/json.rs` and CLI tests | Keep experimental JSON Lines version 1 separate from the storage format. Document event variants and error categories before treating them as stable |
+
+The [Desktop guide](../desktop/README.md) remains a repository link from
+the overview. A source build includes a matching CLI helper. A published
+CLI archive does not include the Desktop app. Keep Desktop's private
+review messages out of public API examples.
 
 A future export is a checked-in UTF-8 JSON document with an independent
 format number, stable ids, sorted records, LF endings and no absolute

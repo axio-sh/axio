@@ -35,6 +35,10 @@ int main(void) {
         [NSApplication sharedApplication];
         void *file = axio_text_create(NULL);
         load(file, "🐚 tide\r\nsea\n", 1);
+        size_t from=0,to=0;
+        expect(!axio_selection(file,&from,&to),"empty selection");
+        textView(file).selectedRange=NSMakeRange(3,6);
+        expect(axio_selection(file,&from,&to) && from==5 && to==11,"selection uses UTF-8 offsets including CRLF");
         expect(axio_jump_line(file, 2) && axio_cursor(file)==9, "line jump must count Unicode and CRLF");
         expect(axio_current_line(file)==2, "current line after jump");
         expect(axio_jump_line(file, 3) && axio_cursor(file)==13, "trailing line");
@@ -86,15 +90,39 @@ int main(void) {
             load(file,"sea",mode);
             expect(axio_replace(file,"sea",3,"bay",3,true)<0 && [textView(file).string isEqualToString:@"sea"],"non-file content was editable via replace");
         }
+        load(file, "+ literal\n- literal\n", 2);
+        expect(!tintedCharacters(file), "source code was mistaken for review metadata");
         const char *review = "+ added\n  kept\n- removed\n";
 
         load(file, review, 2);
+        axio_review_lines(file,(const uint8_t *)"+ -",3);
         expect(tinted(file, 0), "an added line should be tinted in review");
         expect(!tinted(file, 9), "an unchanged line was tinted in review");
         expect(tinted(file, 16), "a removed line should be tinted in review");
 
+        expect(textView(file).enclosingScrollView.rulersVisible,"missing review gutter");
+        expect([reviewLabel('+'|0x80) isEqualToString:@"+ EOF"] &&
+               [reviewLabel('-') isEqualToString:@"−"] && !reviewLabel(' ').length, "wrong gutter labels");
+        load(file,"old\r\nnew\r\n+ literal\r\n雪",2);
+        const uint8_t marks[]={'-', '+', ' ', '+'|0x80};
+        axio_review_lines(file,marks,sizeof(marks));
+        expect(tinted(file,0) && tinted(file,5) && !tinted(file,10) && tinted(file,21),
+            "CRLF review colours must follow the supplied lines");
+        expect(axio_find(file,"+",1,0,&hit)==1,"Find picked up a gutter marker");
+        axio_select_output(file);
+        board=[NSPasteboard pasteboardWithUniqueName];
+        copied=[textView(file) writeSelectionToPasteboard:board types:textView(file).writablePasteboardTypes];
+        clip=[board stringForType:NSPasteboardTypeString];
+        [board releaseGlobally];
+        expect(copied && [clip isEqualToString:@"old\r\nnew\r\n+ literal\r\n雪"],
+            "review copy included markers or changed the source");
+        axio_text_scale(file,1.5);
+        expect(tinted(file,0) && !tinted(file,10), "zoom lost review tint");
+        axio_text_scale(file,1.0);
+
         // Returning to the editor must not inherit the first line's tint.
         load(file, "added\nkept\n", 1);
+        expect(!textView(file).reviewMarks, "review gutter leaked into editor");
         expect(tintedCharacters(file) == 0, "review tint leaked into the editor");
         expect(textView(file).typingAttributes[NSBackgroundColorAttributeName] == nil,
             "new text would be typed with the review tint");
@@ -103,6 +131,7 @@ int main(void) {
         expect(tintedCharacters(file) == 0, "typed text picked up the review tint");
 
         load(file, review, 2);
+        axio_review_lines(file,(const uint8_t *)"+ -",3);
         expect(tintedCharacters(file) == strlen("+ added") + strlen("- removed"),
             "a second review tinted lines that did not change");
         load(file, "", 3);

@@ -15,6 +15,10 @@ fn main() {
             );
         }
     }
+    if target.as_deref() == Ok("macos") && env::var_os("CARGO_FEATURE_WINDOW_TRIAL").is_some() {
+        compile_view("Accessibility", "tests/window/Accessibility.m", false);
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
     if target.as_deref() != Ok("macos") || env::var_os("CARGO_FEATURE_PORTABLE_UI").is_some() {
         return;
     }
@@ -24,32 +28,9 @@ fn main() {
         println!("cargo:rustc-cfg=axio_apple_voice");
     }
     println!("cargo:rerun-if-changed=src/Match.h");
+    println!("cargo:rerun-if-changed=src/TextScale.h");
     for name in ["TextView", "Transcript", "Find"] {
-        let source = format!("src/{name}.m");
-        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{name}.o"));
-        println!("cargo:rerun-if-changed={source}");
-        assert!(
-            Command::new("xcrun")
-                .args([
-                    "clang",
-                    if local {
-                        "-DAXIO_VOICE_LOCAL=1"
-                    } else {
-                        "-DAXIO_VOICE_LOCAL=0"
-                    },
-                    "-fobjc-arc",
-                    "-Wall",
-                    "-Werror",
-                    "-c",
-                    &source,
-                    "-o"
-                ])
-                .arg(&out)
-                .status()
-                .unwrap()
-                .success()
-        );
-        println!("cargo:rustc-link-arg={}", out.display());
+        compile_view(name, &format!("src/{name}.m"), local);
     }
     println!("cargo:rustc-link-lib=framework=AppKit");
     if local {
@@ -92,4 +73,31 @@ fn main() {
         );
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
+}
+
+fn compile_view(name: &str, source: &str, local: bool) {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{name}.o"));
+    println!("cargo:rerun-if-changed={source}");
+    assert!(
+        Command::new("xcrun")
+            .args([
+                "clang",
+                if local {
+                    "-DAXIO_VOICE_LOCAL=1"
+                } else {
+                    "-DAXIO_VOICE_LOCAL=0"
+                },
+                "-fobjc-arc",
+                "-Wall",
+                "-Werror",
+                "-c",
+                source,
+                "-o"
+            ])
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success()
+    );
+    println!("cargo:rustc-link-arg={}", out.display());
 }

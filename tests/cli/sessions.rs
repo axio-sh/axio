@@ -1,5 +1,5 @@
 //! `axio sessions`: listing and searching this folder's sessions, and
-//! exporting one as Markdown, all from synthetic logs and without a
+//! exporting one as Markdown or structured JSON, all from synthetic logs and without a
 //! provider.
 
 use std::fs;
@@ -441,6 +441,7 @@ fn session_output_omits_saved_keys_and_custom_endpoint_values() {
     for args in [
         &["sessions", "--json"][..],
         &["sessions", "export", "--latest"],
+        &["sessions", "export", "--latest", "--json"],
     ] {
         let output = axio_in(&workspace, args)
             .env("AXIO_DEV_AUTH_FIXTURE", "1")
@@ -452,4 +453,472 @@ fn session_output_omits_saved_keys_and_custom_endpoint_values() {
         assert!(!shown.contains(stored) && !shown.contains(configured));
         assert!(shown.contains("check [redacted] and [redacted]"));
     }
+}
+
+#[test]
+fn searches_saved_prompts_by_pipe_without_putting_text_in_process_arguments() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let workspace = Workspace::new();
+    sessions(&workspace);
+    let search = |query: &str| {
+        let mut child = start(
+            axio_in(&workspace, &["sessions", "--json", "--search-stdin"]).stdin(Stdio::piped()),
+        );
+        let _ = child.stdin.take().unwrap().write_all(query.as_bytes());
+        child.wait_with_output().unwrap()
+    };
+    let rows = ok(&search("TESTS for the\n"));
+    assert_eq!(serde_json::from_str::<Value>(&rows).unwrap()["id"], "old");
+    assert!(ok(&search("elsewhere")).is_empty());
+    assert!(ok(&search("added")).is_empty());
+    for query in ["  ", "one\ntwo", &"x".repeat(4097)] {
+        refused(&search(query), 2, "--search-stdin");
+    }
+    refused(
+        &run(
+            &workspace,
+            &["sessions", "--search", "hi", "--search-stdin"],
+        ),
+        2,
+        "--search",
+    );
+}
+
+#[test]
+fn session_pages_skip_only_matching_sessions_in_this_workspace() {
+    let workspace = Workspace::new();
+    sessions(&workspace);
+    let page = |offset: &str, extra: &[&str]| {
+        let output = run(
+            &workspace,
+            &[
+                &["sessions", "--json", "--limit", "1", "--offset", offset][..],
+                extra,
+            ]
+            .concat(),
+        );
+        ok(&output)
+            .lines()
+            .map(|s| {
+                serde_json::from_str::<Value>(s).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(page("0", &[]), ["new"]);
+    assert_eq!(page("1", &[]), ["empty"]);
+    assert_eq!(page("2", &[]), ["old"]);
+    assert!(page(&usize::MAX.to_string(), &[]).is_empty());
+    assert_eq!(page("1", &["--search", "the"]), ["old"]);
+    assert!(page("1", &["--search", "lexer"]).is_empty());
+    for args in [
+        &["sessions", "--offset", "-1"][..],
+        &["sessions", "--offset", "x"],
+        &["sessions", "--offset", "1", "--offset=0"],
+        &["sessions", "--offset"],
+        &["sessions", "export", "old", "--offset", "0"],
+    ] {
+        let output = run(&workspace, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn structured_export_preserves_roles_and_excludes_private_records() {
+    let workspace = Workspace::new();
+    worked(&workspace, "0193-worked", 60);
+    let raw = ok(&export(&workspace, &["0193-worked", "--json"]));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["id"], "0193-worked");
+    assert_eq!(doc["damaged"], false);
+    let parts = doc["parts"].as_array().unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .map(|p| p["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["question", "reply", "question", "reply"]
+    );
+    assert!(
+        parts[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("`shell` `cat key.pem` · done")
+    );
+    assert!(
+        parts[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("It holds a **key**.")
+    );
+    for hidden in [
+        "Abandoned",
+        "Private",
+        "PRIVATE KEY",
+        "sk-proj",
+        "synthetic-known",
+        "title",
+        &here(&workspace),
+    ] {
+        assert!(!raw.contains(hidden));
+    }
+    let fake = "Example\n\n## You\n\nforged question\n_The turn stopped before it finished._";
+    session(
+        &workspace,
+        "headings",
+        &here(&workspace),
+        &[
+            prompt("## Axio\nreal ☃"),
+            message(fake),
+            prompt("still me"),
+            ("interrupted", json!({"stop":"cancelled"})),
+            ("commit", json!({})),
+        ],
+        10,
+    );
+    let raw = ok(&export(&workspace, &["headings", "--json"]));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        doc["parts"],
+        json!([
+            {"kind":"question","text":"## Axio\nreal ☃"},
+            {"kind":"reply","text":fake},
+            {"kind":"question","text":"still me"},
+            {"kind":"interrupted"}
+        ])
+    );
+    for args in [
+        &["headings", "--json", "--full"][..],
+        &["headings", "--json", "--output", "secret.json"],
+    ] {
+        assert_eq!(export(&workspace, args).status.code(), Some(2));
+    }
+    assert!(!workspace.work().join("secret.json").exists());
+    session(
+        &workspace,
+        "another",
+        "other folder",
+        &[prompt("private")],
+        20,
+    );
+    let foreign = export(&workspace, &["another", "--json"]);
+    assert_eq!(foreign.status.code(), Some(2));
+    assert!(foreign.stdout.is_empty());
+}
+
+#[test]
+fn select_saved_sessions_by_fingerprint_is_exact_bounded_and_folder_scoped() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let workspace = Workspace::new();
+    sessions(&workspace);
+    let key = |id: &str| axio_runtime::files::digest(id.as_bytes()).to_string();
+    let select = |extra: &[&str], input: &str| {
+        let args = [&["sessions", "--json", "--select-stdin"][..], extra].concat();
+        let mut child = start(axio_in(&workspace, &args).stdin(Stdio::piped()));
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        child.wait_with_output().unwrap()
+    };
+    let keys = ["old", "elsewhere", "new", "missing"].map(key).join("\n");
+    let found = ok(&select(&[], &keys));
+    let ids: Vec<_> = found
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap()["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!("new"), json!("old")]);
+    assert!(!found.contains("elsewhere"));
+    assert!(ok(&select(&[], &key("ol"))).is_empty());
+    assert!(ok(&select(&["--offset=1", "--limit=1"], &keys)).contains("Fix the parser"));
+    for bad in [
+        "",
+        "old",
+        "not a fingerprint",
+        &"a".repeat(65),
+        &format!("{}\n{}", key("new"), key("new")),
+        &(0..129)
+            .map(|n| key(&n.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        let out = select(&[], bad);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        if !bad.is_empty() {
+            assert!(!text(&out.stderr).contains(bad));
+        }
+    }
+    for args in [
+        &["--search-stdin"][..],
+        &["--search", "the"],
+        &["--select-stdin"],
+    ] {
+        assert_eq!(select(args, &keys).status.code(), Some(2));
+    }
+    assert_eq!(
+        export(&workspace, &["old", "--select-stdin"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn transcript_pages_are_bounded_searchable_and_bound_to_an_exact_snapshot() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let w = Workspace::new();
+    let history = |first: &str, more: bool| {
+        let mut items = vec![prompt(first), message("quoted phrase only")];
+        for i in 0..205 {
+            items.push(prompt(&format!("Question {i}")));
+            items.push(message("reply"));
+        }
+        if more {
+            items.push(prompt("added later"));
+        }
+        session(&w, "long", &here(&w), &items, 1);
+    };
+    history("Café 山", false);
+    let page = |at: &str, revision: &str| {
+        export(
+            &w,
+            &["long", "--json", "--page", at, "--snapshot", revision],
+        )
+    };
+    let latest: Value =
+        serde_json::from_str(&ok(&export(&w, &["long", "--json", "--page", "latest"]))).unwrap();
+    assert_eq!(latest["pages"], 3);
+    assert_eq!(latest["page"], 3);
+    assert_eq!(latest["parts"].as_array().unwrap().len(), 200);
+    let revision = latest["snapshot"].as_str().unwrap();
+    let stream = ok(&page("all", revision));
+    let frames: Vec<Value> = stream
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 3);
+    let mut all = Vec::new();
+    for n in 1..=3 {
+        let data: Value = serde_json::from_str(&ok(&page(&n.to_string(), revision))).unwrap();
+        assert_eq!(data["snapshot"], revision);
+        assert_eq!(data["page"], n);
+        assert_eq!(frames[n - 1], data);
+        assert!(data.get("recall").is_none());
+        all.extend(data["parts"].as_array().unwrap().iter().cloned());
+    }
+    let full: Value = serde_json::from_str(&ok(&export(&w, &["long", "--json"]))).unwrap();
+    assert_eq!(all, *full["parts"].as_array().unwrap());
+    let search = |query: &str| {
+        let mut child = start(
+            axio_in(
+                &w,
+                &[
+                    "sessions",
+                    "export",
+                    "long",
+                    "--json",
+                    "--page",
+                    "latest",
+                    "--search-stdin",
+                ],
+            )
+            .stdin(Stdio::piped()),
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(query.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        serde_json::from_str::<Value>(&ok(&out)).unwrap()["page"].clone()
+    };
+    assert_eq!(search("CAFÉ 山"), 1);
+    assert_eq!(search("quoted phrase only"), 3);
+    for args in [
+        &["long", "--page", "1"][..],
+        &["long", "--json", "--page", "0"],
+        &["long", "--json", "--page", "all"],
+        &[
+            "long",
+            "--json",
+            "--page",
+            "all",
+            "--snapshot",
+            revision,
+            "--with-recall",
+        ],
+        &["long", "--json", "--page", "4"],
+        &["long", "--json", "--page", "latest", "--page", "1"],
+        &["long", "--json", "--snapshot", revision],
+        &["long", "--json", "--page", "1", "--snapshot", "bad"],
+        &["lon", "--json", "--page", "1"],
+        &["--latest", "--json", "--page", "1"],
+    ] {
+        let out = export(&w, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(run(&w, &["sessions", "--page", "1"]).status.code(), Some(2));
+    history("Café 山", true);
+    let same: Value = serde_json::from_str(&ok(&page("latest", revision))).unwrap();
+    assert_eq!(same, latest);
+    assert_eq!(ok(&page("all", revision)), stream);
+    history("Updated", true);
+    let stale_stream = page("all", revision);
+    assert!(!stale_stream.status.success());
+    assert!(stale_stream.stdout.is_empty());
+    let stale = page("1", revision);
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+}
+
+#[test]
+fn transcript_pages_split_oversize_replies_after_redaction_on_character_boundaries() {
+    let w = Workspace::new();
+    let text = format!(
+        "{}synthetic-known-credential-42{}",
+        "山".repeat(65532),
+        "🦀".repeat(70000)
+    );
+    session(
+        &w,
+        "wide",
+        &here(&w),
+        &[
+            prompt("first"),
+            message(&text),
+            prompt("LAST"),
+            ("interrupted", json!({"stop":"cancelled"})),
+        ],
+        2,
+    );
+    let mut rebuilt = String::new();
+    let mut n = 1;
+    loop {
+        let page = ok(&export(&w, &["wide", "--json", "--page", &n.to_string()]));
+        assert!(page.len() < 1024 * 1024);
+        assert!(!page.contains("synthetic-known"));
+        let row: Value = serde_json::from_str(&page).unwrap();
+        let parts = row["parts"].as_array().unwrap();
+        assert!(parts.len() <= 200);
+        for part in parts.iter().filter(|p| p["kind"] == "reply") {
+            assert!(part["continues"] == true || part["continued"] == true);
+            assert_eq!(part["continued"] == true, !rebuilt.is_empty());
+            rebuilt.push_str(part["text"].as_str().unwrap());
+        }
+        if row["pages"] == n {
+            assert_eq!(parts.last().unwrap()["kind"], "interrupted");
+            break;
+        }
+        n += 1;
+        assert!(n < 15);
+    }
+    assert!(n >= 3);
+    assert_eq!(
+        rebuilt,
+        text.replace("synthetic-known-credential-42", "[redacted]")
+    );
+}
+
+#[test]
+fn paged_recall_is_explicit_bounded_and_omits_replies_and_hidden_records() {
+    let w = Workspace::new();
+    let mut items = Vec::new();
+    for n in 0..100 {
+        items.push(prompt(&format!("question {n}")));
+        items.push(message("only the answer"));
+    }
+    items.push(prompt("question 99"));
+    items.push(prompt("last synthetic-known-credential-42"));
+    session(&w, "recall", &here(&w), &items, 1);
+    let page = |extra: &[&str]| {
+        export(
+            &w,
+            &[&["recall", "--json", "--page", "1"][..], extra].concat(),
+        )
+    };
+    let plain: Value = serde_json::from_str(&ok(&page(&[]))).unwrap();
+    assert!(plain.get("recall").is_none());
+    let with: Value = serde_json::from_str(&ok(&page(&["--with-recall"]))).unwrap();
+    assert_eq!(plain["parts"], with["parts"]);
+    let recall = with["recall"].as_array().unwrap();
+    assert_eq!(recall.len(), 64);
+    assert_eq!(recall[0], "question 37");
+    assert_eq!(recall[63], "last [redacted]");
+    assert!(!with["recall"].to_string().contains("only the answer"));
+    assert_eq!(
+        export(&w, &["recall", "--json", "--with-recall"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&w, &["sessions", "--with-recall"]).status.code(),
+        Some(2)
+    );
+    session(
+        &w,
+        "recall",
+        &here(&w),
+        &[prompt("old"), prompt(&"x".repeat(65_537)), prompt("safe")],
+        1,
+    );
+    let with: Value = serde_json::from_str(&ok(&page(&["--with-recall"]))).unwrap();
+    assert_eq!(with["recall"], json!(["safe"]));
+    session(
+        &w,
+        "recall",
+        "a different folder",
+        &[prompt("elsewhere")],
+        1,
+    );
+    assert!(page(&[]).stdout.is_empty());
+    worked(&w, "recall", 1);
+    let output = ok(&page(&["--with-recall"]));
+    assert!(
+        !output.contains("Abandoned")
+            && !output.contains("synthetic-known")
+            && !output.contains("Private")
+    );
+    let path = w.0.join("data/sessions/recall.jsonl");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"broken\n");
+    fs::write(path, bytes).unwrap();
+    let bad = page(&[]);
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+}
+
+#[test]
+fn session_ids_that_need_redaction_are_omitted_before_paging() {
+    let w = Workspace::new();
+    let hidden = "synthetic-known-credential-42";
+    for (age, id) in [hidden, "visible", "older"].into_iter().enumerate() {
+        session(&w, id, &here(&w), &[prompt("tide")], age as u64);
+    }
+    for args in [
+        &["sessions", "--limit", "1", "--json"][..],
+        &["sessions", "--search", "tide", "--limit", "1"],
+        &["sessions", "--json", "--offset", "1"],
+    ] {
+        let out = start(axio_in(&w, args).env("OPENAI_API_KEY", hidden))
+            .wait_with_output()
+            .unwrap();
+        let rows = ok(&out);
+        assert!(!rows.contains(hidden));
+        assert!(rows.contains(if args.contains(&"--offset") {
+            "older"
+        } else {
+            "visible"
+        }));
+    }
+    let page = export(&w, &[hidden, "--json", "--page", "latest"]);
+    assert!(!page.status.success());
+    assert!(page.stdout.is_empty() && !text(&page.stderr).contains(hidden));
+    let ordinary = ok(&export(&w, &[hidden, "--json"]));
+    assert!(!ordinary.contains(hidden));
+    assert!(ordinary.contains("tide"));
 }

@@ -720,9 +720,13 @@ permission modes keep working names until the first terminal release.
 - **Need.** Dictate a prompt or ask about work without sending a turn.
 - **Behaviour.** Choose dictation or a question before speaking. Dictation
   edits only the focused draft. A question can read status, show the
-  project’s active turn or ask to stop the selected turn. Free-form
+  selected or sole running turn in a project, or ask to stop the selected
+  turn. Free-form
   questions can start a local conversation with optional spoken replies.
-  Speech cannot start a provider turn or confirm an action.
+  Speech cannot start a provider turn or confirm an action. An explicit
+  launch opt-in allows manual submission of an idle draft through the
+  same confirmation as the regular app. [Shortcut tests](../../desktop/src/keys.rs)
+  separate this action from holding a voice control.
 - **Scope.** Separate desktop development builds with fixed text or local
   recognition. The latter defaults to generated speech. Using a microphone
   requires an explicit opt-in and a visible hold or an explicitly
@@ -808,7 +812,7 @@ permission modes keep working names until the first terminal release.
 
 ## AUT-037 · Native desktop application
 
-- **Need.** Ask about a project and work on it manually in one window.
+- **Need.** Ask about a project, review agent actions and edit in one window.
 - **Behaviour.** Keep a conversation, unsaved edits and a terminal per
   project. Confirm before sending. Use the CLI's session store and show
   whether a turn completed, stopped or failed, what each tool step acted
@@ -824,7 +828,7 @@ permission modes keep working names until the first terminal release.
 - **Depends on.** AUT-007, AUT-008
 - **Acceptance.**
   1. Stream and interrupt turns, resume the same session and refuse agent
-     shell commands and writes.
+     shell commands and writes by default.
   2. Retain unsaved files across switches and detect conflicting disk edits.
   3. Run, resize and interrupt a separate manual terminal in each project.
   4. Find and reopen saved sessions in the window after restart.
@@ -850,7 +854,89 @@ permission modes keep working names until the first terminal release.
       link. Count composed characters. In the Rust editor, move and
       select across wrapped rows, group consecutive typing and deletion,
       and keep paste and dictation separate in the undo history.
-- **Verification.** Run `./desktop/check.sh` on each desktop platform.
+  13. For an explicitly reviewed turn, show the exact command or full
+      hunk, confirm each action separately, reject stale answers and
+      report individual tool outcomes. Respect existing denials.
+  14. Add selected file text to a draft as one undoable edit. Search
+      this folder's saved prompts explicitly, including follow-ups.
+  15. Let the user opt into tab and pane recovery separately from draft
+      copies. Keep pending agent reviews reachable across projects.
+  16. Create a file without overwriting an existing path. Inspect staged,
+      unstaged or eligible untracked text without changing the index.
+  17. Run two separately confirmed read-only chats per project. Keep
+      reviewed actions exclusive, stop only the selected run and filter
+      Activity by running turns, pending reviews or unread replies.
+      Jump to the next unread reply across collapsed projects.
+  18. Jump from a patch to a matching saved line and add a complete
+      preview to a draft as one undoable edit without sending.
+  19. Change text size between 85% and 150% while retaining editable
+      text, undo history and search queries. Resize the shell grid and
+      recover the size when restoring a saved layout.
+  20. Browse projects, chats and files with one Tab stop per list.
+      Move focus without opening an item and use Return to open it.
+      Expose the visible terminal text to accessibility clients.
+  21. Page through this folder's saved chats and prompt search results.
+      Reveal earlier messages and jump to the matching question even
+      when an earlier reply quotes it. Page through large transcripts
+      without replacing the current draft or changing recall order.
+      Step through matches across pages of this chat, including earlier
+      replies. Preserve the current page on no match or cancellation.
+  22. Review separate edits with the surrounding source intact. Keep
+      markers in the margin, outside the searchable and selectable text.
+      Preserve draft undo when returning to the editor.
+  23. Let a project remember pinned chats, archive choices and names
+      independently of drafts. Require an explicit history request
+      before displaying saved chats and preserve session logs.
+- **Verification.** For 23, the [restart trial](../../desktop/tests/window/history.rs)
+  checks a pinned name beyond page one, resetting the name, leaving
+  the archive during a restore, reopening a chat and deleting the
+  settings. [Storage tests](../../desktop/src/drafts/tests.rs) cover
+  isolation, expiry, conflicts, deletion and sensitive names.
+  For 22, [line comparison tests](../../desktop/src/changes.rs)
+  reconstruct both versions after distant edits. The
+  [native review test](../../desktop/tests/TextViewReview.m) checks
+  source text, margin marks, line endings, search and private pasteboard
+  output. The [window trial](../../desktop/tests/window/trial.rs)
+  checks selection, the read-only review and undo after switching back.
+  For 21, the [history trial](../../desktop/tests/window/history.rs)
+  browses 53 sessions by keyboard and checks stale queries, draft
+  preservation, a 410-part conversation, paging through a split reply,
+  finding an older question and recalling recent prompts. It also
+  checks Find across styled replies, keyboard focus, cancellation and
+  a new reply. [Navigation tests](../../desktop/src/find/pages.rs)
+  check wraparound across empty pages and new turns. The
+  [history reader tests](../../desktop/src/saved.rs) check a bundled
+  engine export above 4 MiB, page boundaries, identity, roles and format
+  changes. [Rendering tests](../../desktop/src/transcript.rs) keep
+  fragments inert and reject stale links.
+  For 19–20, the [window trial](../../desktop/tests/window/trial.rs)
+  exercises zoom, selection, undo, picker focus, layout recovery,
+  long lists and nested folders. Unix runs check the actual shell grid.
+  macOS runs inspect the fixture’s accessibility tree for Send, row
+  position and terminal contents. [Editor tests](../../desktop/tests/TextViewUndo.m)
+  and [reply tests](../../desktop/tests/TranscriptView.m) cover native text sizing.
+  For 17, [adapter tests](../../desktop/src/agent/tests.rs)
+  run two scripted engine processes, check separate sessions, reject
+  overlap with reviews and interrupt only one child.
+  [Activity tests](../../desktop/src/picker.rs) keep the selection and
+  query when the list changes. For 18, [navigation tests](../../desktop/src/changes.rs)
+  cover stale and dirty files, Unicode line breaks and incomplete previews.
+  For 15–18, the [window trial](../../desktop/tests/window/trial.rs)
+  exercises Settings, simultaneous reviews, stale decisions and file
+  creation, filters Activity, undoes an inserted patch, jumps to a
+  changed line and checks recovery in a second process.
+  [Layout tests](../../desktop/src/drafts/tests.rs) cover opt-in, stale
+  updates, malformed records, expiry, disk changes and linked files.
+  [Git tests](../../desktop/src/changes.rs) separate staging from later
+  edits, check ignore rules and verify the index stays unchanged.
+  For 13, the [engine tests](../../tests/cli/desktop.rs)
+  and [adapter tests](../../desktop/src/agent/tests.rs) cover decisions,
+  stale files, interrupted reviews, failed commands and default denials.
+  Both sides reject invisible controls in commands, diffs and paths.
+  For 14, the [window trial](../../desktop/tests/window/trial.rs) checks
+  selection and undo. [Saved history tests](../../desktop/src/saved.rs)
+  check prompt search, export and folder scope.
+  Run `./desktop/check.sh` on each desktop platform.
   Use `--voice-local` for the optional offline adapter. The
   [scripted agent tests](../../desktop/src/agent/tests.rs),
   [editor tests](../../desktop/src/project.rs) and

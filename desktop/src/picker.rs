@@ -4,17 +4,38 @@ use super::*;
 use std::sync::Arc;
 pub mod search;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Running,
+    Review,
+    Unread,
+}
+
+impl Filter {
+    pub fn includes(self, chat: &project::Chat) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => chat.agent.running(),
+            Self::Review => chat.agent.pending_review().is_some(),
+            Self::Unread => chat.unread,
+        }
+    }
+}
+
 pub struct Entry {
     pub label: String,
     pub hint: &'static str,
     pub command: Command,
     searchable: String,
+    hidden: bool,
 }
 
 impl Entry {
     fn new(label: String, hint: &'static str, command: Command) -> Self {
         Self {
             searchable: label.to_lowercase(),
+            hidden: false,
             label,
             hint,
             command,
@@ -32,7 +53,10 @@ pub struct Picker {
     pub position: Option<(usize, usize)>,
     active_file: Option<String>,
     pub files: bool,
-    pub activity: bool,
+    pub activity: Option<Filter>,
+    pub settings: bool,
+    pub changed_lines: bool,
+    pub creating: Option<usize>,
     pub project_search: bool,
     pub scroll: gpui::ScrollHandle,
     pub loading: Option<Arc<()>>,
@@ -44,6 +68,35 @@ impl Picker {
     pub fn current_search(&self, query: &str) -> bool {
         self.project_search && self.loading.is_none() && self.query.as_deref() == Some(query)
     }
+    fn changes(owner: usize, snapshot: &changes::Snapshot) -> Self {
+        let mut picker = Self {
+            changed_lines: true,
+            partial: snapshot.truncated,
+            ..Default::default()
+        };
+        'files: for file in &snapshot.files {
+            for row in changes::numbered(&file.patch) {
+                let (Some(content), Some(line)) = (row.text.strip_prefix('+'), row.new) else {
+                    continue;
+                };
+                if picker.entries.len() == 1000 {
+                    picker.partial = true;
+                    break 'files;
+                }
+                if let Some(at) = file.location(line) {
+                    let preview = content.trim().chars().take(160).collect::<String>();
+                    picker.entries.push(Entry::new(
+                        format!("{}:{line}  {preview}", file.path),
+                        "",
+                        Command::OpenChange(owner, at),
+                    ));
+                }
+            }
+        }
+        picker.search("");
+        picker
+    }
+
     fn activity(projects: &[Project]) -> Self {
         let mut rows = Vec::new();
         for (i, p) in projects.iter().enumerate().skip(1) {
@@ -58,6 +111,7 @@ impl Picker {
                     Command::Chat(i, n),
                 );
                 let order = (
+                    chat.agent.pending_review().is_none(),
                     !chat.agent.running(),
                     !chat.unread,
                     std::cmp::Reverse(chat.agent.latest_id),
@@ -68,7 +122,7 @@ impl Picker {
         // Keep row order stable while navigating, even as a run finishes.
         rows.sort_by_key(|r| r.0);
         let mut picker = Self {
-            activity: true,
+            activity: Some(Filter::All),
             entries: rows.into_iter().map(|r| r.1).collect(),
             ..Default::default()
         };
@@ -76,14 +130,78 @@ impl Picker {
         picker
     }
 
+    pub fn filter_activity(&mut self, filter: Filter, projects: &[Project]) {
+        let Some(previous) = self.activity else {
+            return;
+        };
+        self.activity = Some(filter);
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if let Command::Chat(i, n) = entry.command {
+                let chat = &projects[i].work.chats[n];
+                let hidden = chat.archived || !filter.includes(chat);
+                changed |= hidden != entry.hidden;
+                entry.hidden = hidden;
+            }
+        }
+        if changed {
+            // A reply may arrive while the user is about to press Return.
+            // Anchor the selection to its chat when earlier rows change.
+            let anchor = self.matches.get(self.selected).copied();
+            let query = self.query.take().unwrap_or_default();
+            self.search(&query);
+            if previous == filter
+                && let Some(index) = anchor
+                && let Some(row) = self.matches.iter().position(|&i| i == index)
+            {
+                self.selected = row;
+                self.scroll.scroll_to_item(row);
+            }
+        }
+    }
+
     fn commands(project: bool) -> Self {
         use Command::*;
         let mut choices = vec![
+            ("Settings…", keys::hint("⌘,", "Ctrl+,"), Settings),
+            (
+                "Next pending review",
+                keys::hint("⌥⌘A", "Ctrl+Alt+A"),
+                NextReview,
+            ),
+            (
+                "Next unread reply",
+                keys::hint("⌥⌘U", "Ctrl+Alt+U"),
+                NextUnread,
+            ),
+            ("Larger text", keys::hint("⌘+", "Ctrl++"), LargerText),
+            ("Smaller text", keys::hint("⌘−", "Ctrl+−"), SmallerText),
+            (
+                "Actual size (100%)",
+                keys::hint("⌘0", "Ctrl+0"),
+                DefaultText,
+            ),
+            ("Reset window layout", "", ResetLayout),
             ("Open project…", keys::hint("⌘O", "Ctrl+O"), Pick),
             (
                 "Agent activity",
                 keys::hint("⇧⌘A", "Ctrl+Shift+A"),
                 ActivityList,
+            ),
+            (
+                "Activity: running agents",
+                "",
+                ActivityFilter(Filter::Running),
+            ),
+            (
+                "Activity: waiting for review",
+                "",
+                ActivityFilter(Filter::Review),
+            ),
+            (
+                "Activity: unread replies",
+                "",
+                ActivityFilter(Filter::Unread),
             ),
             ("Save draft copy…", "", SaveDraft),
             ("Recover draft…", "", RecoverDraft),
@@ -101,6 +219,7 @@ impl Picker {
                         keys::hint("⇧⌘F", "Ctrl+Shift+F"),
                         ProjectSearch,
                     ),
+                    ("New file…", keys::hint("⌥⌘N", "Ctrl+Alt+N"), NewFile),
                     ("New chat", keys::hint("⌘N", "Ctrl+N"), NewChat),
                     (
                         "Search chats and prompts",
@@ -110,6 +229,7 @@ impl Picker {
                     ("Toggle files", keys::hint("⌘1", "Ctrl+1"), Files),
                     ("Recover File Edits…", "", Recover),
                     ("Draft recovery…", "", DraftRecovery),
+                    ("Saved chat organization…", "", ChatOrganization),
                     ("Remove project…", "", RemoveProject),
                     ("Next File", keys::hint("⇧⌘]", "Ctrl+Shift+]"), NextFile),
                     (
@@ -124,6 +244,27 @@ impl Picker {
                         ReopenFile,
                     ),
                     ("Toggle changes", keys::hint("⌘2", "Ctrl+2"), Changes),
+                    (
+                        "Review staged files",
+                        "",
+                        CompareScope(changes::Scope::Staged),
+                    ),
+                    (
+                        "Review unstaged files",
+                        "",
+                        CompareScope(changes::Scope::Unstaged),
+                    ),
+                    (
+                        "Review untracked files",
+                        "",
+                        CompareScope(changes::Scope::Untracked),
+                    ),
+                    (
+                        "Review all tracked files",
+                        "",
+                        CompareScope(changes::Scope::Tracked),
+                    ),
+                    ("Add file selection to draft", "", AddSelection),
                     ("Focus file", keys::hint("⇧⌘E", "Ctrl+Shift+E"), FocusFile),
                     (
                         "Find in file or conversation",
@@ -158,6 +299,24 @@ impl Picker {
     }
 
     fn search(&mut self, query: &str) {
+        if let Some(owner) = self.creating {
+            self.selected = 0;
+            self.entries.clear();
+            self.matches.clear();
+            if !query.trim().is_empty()
+                && !query.ends_with('/')
+                && !query.chars().any(char::is_control)
+            {
+                self.entries.push(Entry::new(
+                    format!("Create {query}"),
+                    "Empty file",
+                    Command::CreateFile(owner, query.into()),
+                ));
+                self.matches.push(0);
+            }
+            self.total = self.matches.len();
+            return;
+        }
         let query = query.trim().to_lowercase();
         if self.query.as_ref() == Some(&query) {
             return;
@@ -180,8 +339,18 @@ impl Picker {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| !current_only || self.active_file.as_ref() == Some(&e.label))
-            .filter_map(|(i, e)| rank(&e.searchable, search).map(|score| (score, i)))
+            .filter(|(_, e)| {
+                !e.hidden && (!current_only || self.active_file.as_ref() == Some(&e.label))
+            })
+            .filter_map(|(i, e)| {
+                // Fuzzy matching across a project and a title, or a path
+                // and source text, can assemble an unrelated match.
+                if self.activity.is_some() || self.changed_lines {
+                    e.searchable.contains(search).then_some((0, i))
+                } else {
+                    rank(&e.searchable, search).map(|score| (score, i))
+                }
+            })
             .collect();
         hits.sort_unstable();
         self.total = hits.len();
@@ -280,8 +449,102 @@ fn files(root: &Path, cancelled: impl Fn() -> bool) -> (Vec<String>, bool) {
 }
 
 impl Axio {
+    fn settings(&self) -> Picker {
+        use Command::*;
+        let mut picker = Picker {
+            settings: true,
+            ..Default::default()
+        };
+        let mut add =
+            |label: &str, hint, cmd| picker.entries.push(Entry::new(label.into(), hint, cmd));
+        if self.index != 0 {
+            let p = self.project();
+            let state = if p.panes.is_some() {
+                "Drafts + layout"
+            } else if p.drafts.is_some() {
+                "Drafts only"
+            } else if p.recoverable {
+                "Copies found"
+            } else {
+                "Off"
+            };
+            add("Project recovery…", state, DraftRecovery);
+            let state = if p.organization_unavailable {
+                "Unavailable"
+            } else if p.organization.is_some() {
+                "On"
+            } else {
+                "Off"
+            };
+            add("Saved chat organization…", state, ChatOrganization);
+            #[cfg(any(not(feature = "voice-demo"), feature = "voice-local"))]
+            if !work::scripted() && !p.chat().agent.running() {
+                add(
+                    "Chat model…",
+                    if p.chat().agent.chatgpt {
+                        "ChatGPT"
+                    } else {
+                        "Default"
+                    },
+                    Model,
+                );
+            }
+        }
+        #[cfg(feature = "voice-local")]
+        add(
+            "Spoken replies",
+            if self.replies.muted { "Muted" } else { "On" },
+            ToggleReplies,
+        );
+        add(
+            if self.sidebar {
+                "Hide sidebar"
+            } else {
+                "Show sidebar"
+            },
+            keys::hint("⌘B", "Ctrl+B"),
+            Sidebar,
+        );
+        add("Widen sidebar", "", Wider);
+        add("Narrow sidebar", "", Narrower);
+        if self.work().panel {
+            add("Increase terminal height", "", TallerTerminal);
+            add("Decrease terminal height", "", ShorterTerminal);
+        }
+        let mut zoom = |name: &str, shortcut, command| {
+            add(
+                &format!("{name} · {}%", self.text_size.percent()),
+                shortcut,
+                command,
+            )
+        };
+        if self.text_size.percent() < 150 {
+            zoom("Larger text", keys::hint("⌘+", "Ctrl++"), LargerText);
+        }
+        if self.text_size.percent() > 85 {
+            zoom("Smaller text", keys::hint("⌘−", "Ctrl+−"), SmallerText);
+        }
+        add(
+            "Actual size (100%)",
+            keys::hint("⌘0", "Ctrl+0"),
+            DefaultText,
+        );
+        add("Reset window layout", "", ResetLayout);
+        picker.search("");
+        picker
+    }
+
     pub fn open_picker(&mut self, kind: Command, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirming {
+            return;
+        }
+        if let Command::ActivityFilter(filter) = kind
+            && let Some(picker) = self.picker.as_mut().filter(|p| p.activity.is_some())
+        {
+            picker.filter_activity(filter, &self.projects);
+            window.focus(&self.field.view.focus_handle(cx), cx);
+            self.field.focus_text();
+            cx.notify();
             return;
         }
         let restore = self
@@ -290,9 +553,29 @@ impl Axio {
             .and_then(|p| p.restore)
             .or_else(|| window.focused(cx));
         let files_only = matches!(kind, Command::QuickOpen);
-        let activity = matches!(kind, Command::ActivityList);
+        let activity = matches!(kind, Command::ActivityList | Command::ActivityFilter(_));
         let in_project = matches!(kind, Command::ProjectSearch);
-        let mut picker = if in_project {
+        let creating = matches!(kind, Command::NewFile);
+        let snapshot = self
+            .project()
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.as_ref().ok())
+            .filter(|s| !self.project().comparing && s.files.iter().any(|f| f.added > 0));
+        let mut picker = if matches!(kind, Command::ChangedLines) {
+            let Some(snapshot) = snapshot else {
+                self.tell("Open Changes and select a comparison with added lines first.");
+                return;
+            };
+            Picker::changes(self.index, snapshot)
+        } else if creating {
+            Picker {
+                creating: Some(self.index),
+                ..Default::default()
+            }
+        } else if matches!(kind, Command::Settings) {
+            self.settings()
+        } else if in_project {
             Picker {
                 project_search: true,
                 ..Default::default()
@@ -350,13 +633,44 @@ impl Axio {
             picker.search("");
             picker
         } else {
-            Picker::commands(self.index != 0)
+            let mut picker = Picker::commands(self.index != 0);
+            if let Some(target) = self.project().patch_target(self.index) {
+                picker.entries.push(Entry::new(
+                    "Add patch to draft".into(),
+                    "",
+                    Command::AddPatch(target),
+                ));
+            }
+            if snapshot.is_some() {
+                picker.entries.push(Entry::new(
+                    "Jump to changed line".into(),
+                    "",
+                    Command::ChangedLines,
+                ));
+            }
+            picker.query = None;
+            picker.search("");
+            picker
         };
+        if let Command::ActivityFilter(filter) = kind {
+            picker.filter_activity(filter, &self.projects);
+        }
         picker.restore = restore;
         self.picker = Some(picker);
+        let initial = if creating && !self.project().folder.as_os_str().is_empty() {
+            format!("{}/", project::relative_name(&self.project().folder))
+        } else {
+            String::new()
+        };
         self.field.set(
-            "",
-            if in_project {
+            &initial,
+            if matches!(kind, Command::ChangedLines) {
+                16
+            } else if creating {
+                14
+            } else if matches!(kind, Command::Settings) {
+                15
+            } else if in_project {
                 12
             } else if files_only {
                 7
@@ -365,10 +679,12 @@ impl Axio {
             } else {
                 8
             },
-            0,
+            initial.encode_utf16().count(),
             "",
             cx,
         );
+        // Route keys immediately, even before the native field attaches on the next frame.
+        window.focus(&self.field.view.focus_handle(cx), cx);
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = this.update(cx, |app, cx| {
@@ -402,7 +718,25 @@ impl Axio {
     pub fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_picker(0, cx);
         if let Some(command) = self.picker.as_ref().and_then(Picker::choice) {
-            self.act(command, window, cx);
+            self.select_entry(command, window, cx);
+        }
+    }
+
+    pub fn select_entry(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Picking a zoom command closes the list. A keyboard shortcut while
+        // filtering any picker keeps the field, selection and query.
+        if command.changes_text_size() {
+            self.dismiss_picker(window, cx);
+        }
+        self.act(command, window, cx);
+    }
+
+    pub fn refresh_text_settings(&mut self) {
+        if let Some(old) = self.picker.take_if(|p| p.settings) {
+            let mut settings = self.settings();
+            settings.restore = old.restore;
+            settings.search(&self.field.text());
+            self.picker = Some(settings);
         }
     }
 
@@ -418,6 +752,45 @@ impl Axio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_filters_preserve_the_query_and_target_as_other_replies_arrive() {
+        let folder = project::fixture();
+        let mut projects = vec![Project::default(), Project::open(&folder).unwrap()];
+        for (n, prompt) in ["Check health", "Check files", "Check tests", "Write docs"]
+            .into_iter()
+            .enumerate()
+        {
+            if n != 0 {
+                projects[1].new_chat();
+            }
+            let chat = projects[1].chat_mut();
+            let mut answer = agent::Answer::default();
+            answer.prompt = prompt.into();
+            answer.status = "Complete";
+            chat.agent.history.push(answer);
+            chat.unread = n > 0;
+        }
+        let mut picker = Picker::activity(&projects);
+        picker.search("check");
+        assert_eq!(picker.total, 3);
+        picker.filter_activity(Filter::Unread, &projects);
+        assert_eq!(picker.total, 2);
+        picker.step(true);
+        assert!(matches!(picker.choice(), Some(Command::Chat(1, 2))));
+        projects[1].work.chats[1].unread = false;
+        picker.filter_activity(Filter::Unread, &projects);
+        assert_eq!(picker.total, 1);
+        assert!(matches!(picker.choice(), Some(Command::Chat(1, 2))));
+        picker.filter_activity(Filter::Review, &projects);
+        assert!(picker.choice().is_none());
+        picker.filter_activity(Filter::Running, &projects);
+        assert!(picker.choice().is_none());
+        picker.filter_activity(Filter::All, &projects);
+        assert_eq!(picker.total, 3);
+        picker.search("");
+        assert_eq!(picker.total, 4);
+    }
 
     #[test]
     fn activity_ranks_live_and_unread_chats_and_never_uses_drafts_or_tool_arguments() {

@@ -110,6 +110,7 @@ struct Saved {
 
 #[derive(Default)]
 pub struct Document {
+    pub review_marks: Vec<u8>,
     pub text: String,
     pub mode: i32,
     pub key: String,
@@ -133,7 +134,7 @@ impl Document {
         !matches!(self.mode, 2 | 9 | 13)
     }
     pub fn field(&self) -> bool {
-        matches!(self.mode,4..=8|10..=12)
+        matches!(self.mode,4..=8|10..=12|14..=16)
     }
     pub fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
@@ -169,6 +170,7 @@ impl Document {
             });
         }
         self.key = key.into();
+        self.review_marks.clear();
         self.mode = mode;
         self.text = text.into();
         self.history = History::default();

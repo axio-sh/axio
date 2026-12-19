@@ -163,7 +163,7 @@ fn removing_one_project_keeps_all_other_row_targets_stable() {
     ];
     projects[1].chat_mut().note = "private draft".into();
     projects[2].chat_mut().note = "unrelated".into();
-    projects[1].enable_recovery(&base, false).unwrap();
+    projects[1].enable_recovery(&base, false, None).unwrap();
     projects[1].flush_recovery(false).unwrap();
     assert!(Store::available(&base, &projects[1].root));
     let retained = projects[1].drafts.as_ref().unwrap().store.clone();
@@ -187,13 +187,13 @@ fn existing_copies_need_an_explicit_choice_even_when_another_window_wrote_them_l
     let (root, base) = (fixture(), fixture());
     let mut p = Project::open(&root).unwrap();
     let mut other = Project::open(&root).unwrap();
-    p.enable_recovery(&base, false).unwrap();
+    p.enable_recovery(&base, false, None).unwrap();
     p.chat_mut().note = "old".into();
     p.flush_recovery(true).unwrap();
     drop(p);
-    assert!(other.enable_recovery(&base, false).is_err());
+    assert!(other.enable_recovery(&base, false, None).is_err());
     assert!(other.drafts.is_none());
-    assert_eq!(other.enable_recovery(&base, true).unwrap(), 1);
+    assert_eq!(other.enable_recovery(&base, true, None).unwrap(), 1);
     assert_eq!(other.chat().note, "old");
     other.forget(&base).unwrap();
     assert!(other.drafts.is_none());
@@ -280,4 +280,359 @@ fn dropping_the_store_releases_the_lease_even_during_a_child_launch() {
     drop(inherited);
     assert!(Store::open(&base, &p.root, 13).is_err());
     drop(next);
+}
+
+#[test]
+fn layout_is_opt_in_and_restores_only_safe_tabs_from_current_disk() {
+    let (root, data) = (fixture(), fixture());
+    for name in [
+        "plan.md",
+        "skip.txt",
+        "main.rs",
+        "gone.txt",
+        "id_rsa",
+        "notes.txt",
+    ] {
+        fs::write(root.join(name), "original-only").unwrap();
+    }
+    let mut p = Project::open(&root).unwrap();
+    for name in [
+        "plan.md",
+        "skip.txt",
+        "main.rs",
+        "gone.txt",
+        "id_rsa",
+        "notes.txt",
+    ] {
+        p.select(name).unwrap();
+    }
+    p.select("main.rs").unwrap();
+    p.positions.insert("main.rs".into(), 6);
+    p.enable_recovery(&data, false, None).unwrap();
+    p.flush_recovery(false).unwrap();
+    assert!(!Store::available(&data, &p.root));
+    p.forget(&data).unwrap();
+    p.enable_recovery(&data, false, Some(Panes::default()))
+        .unwrap();
+    p.panes.as_mut().unwrap().dock = 555;
+    p.flush_recovery(true).unwrap();
+    let store = p.drafts.as_ref().unwrap().store.lock().unwrap();
+    let raw = stored(&store.path);
+    assert!(!raw.contains("original-only") && !raw.contains("id_rsa"));
+    drop(store);
+    drop(p);
+    fs::write(root.join("main.rs"), "a🌳").unwrap();
+    fs::remove_file(root.join("gone.txt")).unwrap();
+    fs::remove_file(root.join("skip.txt")).unwrap();
+    fs::hard_link(root.join("id_rsa"), root.join("skip.txt")).unwrap();
+    let mut q = Project::open(&root).unwrap();
+    assert!(
+        q.enable_recovery(&data, false, Some(Panes::default()))
+            .is_err()
+    );
+    assert!(q.tabs.is_empty());
+    q.enable_recovery(&data, true, Some(Panes::default()))
+        .unwrap();
+    assert_eq!(q.tabs, ["plan.md", "main.rs", "notes.txt"]);
+    assert_eq!(q.active.as_deref(), Some("main.rs"));
+    assert_eq!(q.current().unwrap().text, "a🌳");
+    assert_eq!(q.positions["main.rs"], 3);
+    assert_eq!(q.panes.unwrap().dock, 555);
+    assert!(!q.dirty() && !q.work.busy());
+    q.forget(&data).unwrap();
+    assert!(q.panes.is_none() && !Store::available(&data, &q.root));
+}
+
+#[test]
+fn workspace_preserves_dirt_and_respects_draft_only_choice_and_expiry() {
+    let (root, data) = (fixture(), fixture());
+    for name in ["b", "a"] {
+        fs::write(root.join(name), "disk").unwrap();
+    }
+    let mut p = Project::open(&root).unwrap();
+    p.enable_recovery(&data, false, Some(Panes::default()))
+        .unwrap();
+    p.select("b").unwrap();
+    p.edit("dirty".into());
+    p.select("a").unwrap();
+    p.flush_recovery(true).unwrap();
+    drop(p);
+    let mut q = Project::open(&root).unwrap();
+    q.enable_recovery(&data, true, Some(Panes::default()))
+        .unwrap();
+    assert_eq!(q.tabs, ["b", "a"]);
+    assert_eq!(q.buffers["b"].text, "dirty");
+    assert_eq!(q.active.as_deref(), Some("a"));
+    drop(q);
+    let mut r = Project::open(&root).unwrap();
+    r.enable_recovery(&data, true, None).unwrap();
+    assert_eq!(r.tabs, ["b"]);
+    assert!(r.panes.is_none());
+    drop(r);
+    let s = Store::open(&data, &root.canonicalize().unwrap(), now() + TTL + 1).unwrap();
+    assert!(!s.path.exists());
+}
+
+#[test]
+fn malformed_layout_never_opens_paths_or_suppresses_valid_prompts() {
+    let (root, data) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.enable_recovery(&data, false, Some(Panes::default()))
+        .unwrap();
+    p.chat_mut().note = "keep me".into();
+    p.flush_recovery(true).unwrap();
+    let path = p
+        .drafts
+        .as_ref()
+        .unwrap()
+        .store
+        .lock()
+        .unwrap()
+        .path
+        .clone();
+    drop(p);
+    let mut doc: Value = serde_json::from_str(&stored(&path)).unwrap();
+    doc["layout"]["state"]["tabs"] = json!([["../other", 0]]);
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    #[cfg(windows)]
+    let bytes = windows::protect(bytes, true).unwrap();
+    fs::write(&path, bytes).unwrap();
+    let mut q = Project::open(&root).unwrap();
+    assert_eq!(
+        q.enable_recovery(&data, true, Some(Panes::default()))
+            .unwrap(),
+        1
+    );
+    assert!(q.tabs.is_empty());
+    assert_eq!(q.chat().note, "keep me");
+}
+
+#[test]
+fn switching_recovery_modes_preserves_drafts_and_rejects_late_layout_copies() {
+    let (root, data) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.select("README.md").unwrap();
+    p.chat_mut().note = "unsent".into();
+    p.enable_recovery(&data, false, None).unwrap();
+    p.set_layout(Some(Panes::default())).unwrap();
+    let stale = Batch::collect(&p);
+    let path = p
+        .drafts
+        .as_ref()
+        .unwrap()
+        .store
+        .lock()
+        .unwrap()
+        .path
+        .clone();
+    assert!(stored(&path).contains("README.md"));
+    p.set_layout(None).unwrap();
+    let store = p.drafts.as_ref().unwrap().store.lock().unwrap();
+    assert!(!store.accepts(&stale));
+    assert!(store.accepts(&Batch::collect(&p)));
+    store.unchanged().unwrap();
+    let raw = stored(&path);
+    assert!(raw.contains("unsent") && !raw.contains("README.md"));
+}
+
+#[test]
+fn layout_retains_the_active_tab_in_a_bounded_set_and_expires_while_idle() {
+    let (root, data) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    for i in 0..20 {
+        let name = format!("note-{i}.txt");
+        fs::write(root.join(&name), "text").unwrap();
+        p.select(&name).unwrap();
+    }
+    p.select("note-0.txt").unwrap();
+    p.panes = Some(Panes::default());
+    let mut store = Store::open(&data, &p.root, 12).unwrap();
+    store.save(&p, 12).unwrap();
+    let doc: Value = serde_json::from_str(&stored(&store.path)).unwrap();
+    let tabs = doc["layout"]["state"]["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), 16);
+    assert_eq!(tabs.first().unwrap()[0], "note-0.txt");
+    assert_eq!(tabs.last().unwrap()[0], "note-19.txt");
+    store.save(&p, 12 + TTL).unwrap();
+    store.save(&p, 13 + TTL).unwrap();
+    assert!(!store.path.exists());
+    p.positions.insert("note-0.txt".into(), 2);
+    store.save(&p, 14 + TTL).unwrap();
+    assert!(store.path.exists());
+}
+
+fn history_row(name: &str) -> crate::saved::Saved {
+    crate::saved::Saved {
+        id: name.into(),
+        title: "private prompt".into(),
+        turns: 1,
+        state: "ready",
+    }
+}
+
+#[test]
+fn organization_never_keeps_generated_names_drafts_or_session_ids() {
+    let (root, base, other) = (fixture(), fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    let i = p.restore(history_row("identity"), vec![]);
+    p.choose_chat(i);
+    p.chat_mut().pinned = true;
+    p.chat_mut().note = "draft contents".into();
+    p.remember_chat(i, 10).unwrap();
+    assert!(!base.join("desktop").exists());
+    p.enable_organization(&base, 10).unwrap();
+    let path = CHAT_FILE.path(&base, &p.root);
+    let raw = stored(&path);
+    for hidden in ["identity", "private prompt", "draft contents"] {
+        assert!(!raw.contains(hidden));
+    }
+    assert!(raw.contains(&fingerprint(b"identity")));
+    assert!(!Store::available(&base, &p.root));
+    assert!(p.drafts.is_none());
+    let mut second = Project::open(&root).unwrap();
+    assert!(second.enable_organization(&base, 10).is_err());
+    assert!(second.remove(&base).is_err());
+    assert!(path.exists());
+    p.chat_mut().custom_title = "Custom 山".into();
+    p.remember_chat(i, 11).unwrap();
+    p.new_chat();
+    p.chat_mut().custom_title = "unsaved chat".into();
+    p.remember_chat(p.selected, 12).unwrap();
+    assert!(!stored(&path).contains("unsaved chat"));
+    drop(p);
+    let mut different = Project::open(&other).unwrap();
+    different.open_organization(&base, 12).unwrap();
+    assert!(different.organization.is_none());
+    second.open_organization(&base, 12).unwrap();
+    assert!(second.catalog.is_none() && second.organized.is_empty());
+    let i = second.restore(history_row("identity"), vec![]);
+    second.choose_chat(i);
+    assert_eq!(second.chat().label(), "Custom 山");
+    assert!(second.chat().pinned && second.chat().custom_title == "Custom 山");
+    second.enable_recovery(&base, false, None).unwrap();
+    second.forget(&base).unwrap();
+    assert!(path.exists());
+    second.remove(&base).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn organization_prunes_each_chat_and_refuses_unrecognized_or_modified_files() {
+    let (root, base) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.enable_organization(&base, 10).unwrap();
+    let path = CHAT_FILE.path(&base, &p.root);
+    for (id, t) in [("old", 11), ("new", 12)] {
+        let i = p.restore(history_row(id), vec![]);
+        p.choose_chat(i);
+        p.chat_mut().pinned = true;
+        p.chat_mut().custom_title = "Bearer example".into();
+        assert!(p.remember_chat(i, t).unwrap());
+    }
+    assert!(!stored(&path).contains("Bearer"));
+    drop(p);
+    let mut p = Project::open(&root).unwrap();
+    p.open_organization(&base, 11 + TTL).unwrap();
+    assert_eq!(p.organized_keys(), [fingerprint(b"new")]);
+    assert!(!stored(&path).contains(&fingerprint(b"old")));
+    drop(p);
+    let mut p = Project::open(&root).unwrap();
+    p.open_organization(&base, 12 + TTL).unwrap();
+    assert!(p.organization.is_none() && !path.exists());
+    p.enable_organization(&base, 70).unwrap();
+    fs::write(&path, b"not a settings file").unwrap();
+    let i = p.restore(history_row("old"), vec![]);
+    p.work.chats[i].archived = true;
+    assert!(p.remember_chat(i, 71).is_err());
+    drop(p);
+    let mut p = Project::open(&root).unwrap();
+    assert!(p.open_organization(&base, 80).is_err());
+    assert!(p.enable_organization(&base, 80).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"not a settings file");
+    p.forget_organization(&base).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn remembered_chats_stay_visible_across_pages_without_duplicates_or_archives() {
+    let (root, base) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.enable_organization(&base, 10).unwrap();
+    for id in ["first", "old", "archived"] {
+        let i = p.restore(history_row(id), vec![]);
+        let c = &mut p.work.chats[i];
+        c.pinned = true;
+        c.archived = id == "archived";
+        c.custom_title = format!("Lagoon {id}");
+        p.remember_chat(i, 11).unwrap();
+    }
+    drop(p);
+    let mut p = Project::open(&root).unwrap();
+    p.open_organization(&base, 12).unwrap();
+    assert!(p.saved_rows("").is_empty());
+    p.organized = ["first", "old", "archived"].map(history_row).to_vec();
+    let rows = p.saved_rows("");
+    assert_eq!(
+        rows.iter().map(|s| p.saved_label(s)).collect::<Vec<_>>(),
+        ["Lagoon first", "Lagoon old"]
+    );
+    assert_eq!(p.saved_rows("lagoon old").len(), 1);
+    let i = p.restore(history_row("first"), vec![]);
+    p.choose_chat(i);
+    assert_eq!(p.saved_rows("").len(), 1);
+    p.forget_organization(&base).unwrap();
+    assert!(p.saved_rows("").is_empty());
+    assert!(p.chat().pinned);
+}
+
+#[test]
+fn organization_preflight_keeps_draft_copies_if_settings_changed() {
+    let (root, base) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.enable_organization(&base, 10).unwrap();
+    p.enable_recovery(&base, false, None).unwrap();
+    p.chat_mut().note = "unsent example".into();
+    p.flush_recovery(false).unwrap();
+    let draft = DRAFT_FILE.path(&base, &p.root);
+    let before = fs::read(&draft).unwrap();
+    fs::write(
+        CHAT_FILE.path(&base, &p.root),
+        b"changed outside the window",
+    )
+    .unwrap();
+    assert!(p.remove(&base).is_err());
+    assert_eq!(fs::read(draft).unwrap(), before);
+    assert!(p.drafts.is_some() && p.organization.is_some());
+}
+
+#[test]
+fn organization_capacity_is_atomic_and_sessionless_choices_wait_for_an_id() {
+    let (root, base) = (fixture(), fixture());
+    let mut p = Project::open(&root).unwrap();
+    p.chat_mut().pinned = true;
+    p.remember_chat(0, 9).unwrap();
+    assert!(p.chat().remember_pending);
+    p.enable_organization(&base, 10).unwrap();
+    assert!(p.organized_keys().is_empty());
+    p.chat_mut().agent.session = Some("assigned".into());
+    p.remember_chat(0, 11).unwrap();
+    assert!(!p.chat().remember_pending);
+    assert_eq!(p.organized_keys(), [fingerprint(b"assigned")]);
+    for n in 1..MAX_COUNT {
+        let i = p.restore(history_row(&n.to_string()), vec![]);
+        p.work.chats[i].pinned = true;
+    }
+    p.forget_organization(&base).unwrap();
+    p.enable_organization(&base, 12).unwrap();
+    let path = CHAT_FILE.path(&base, &p.root);
+    let before = fs::read(&path).unwrap();
+    let i = p.restore(history_row("extra"), vec![]);
+    p.work.chats[i].archived = true;
+    assert!(p.remember_chat(i, 13).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(p.organized_keys().len(), MAX_COUNT);
+    p.chat_mut().pinned = false;
+    p.remember_chat(0, 14).unwrap();
+    p.remember_chat(i, 15).unwrap();
+    assert_eq!(p.organized_keys().len(), MAX_COUNT);
 }

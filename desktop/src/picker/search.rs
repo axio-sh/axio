@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 const LIMIT: usize = 80;
 const BUDGET: usize = 32 * 1024 * 1024;
@@ -64,7 +65,7 @@ impl Scan {
             return (hits, false);
         }
         let (paths, mut partial) = files(&self.root, &cancelled);
-        let data = drafts::data_dir().ok().and_then(|p| p.canonicalize().ok());
+        let data = drafts::data_root();
         let names = self
             .edits
             .keys()

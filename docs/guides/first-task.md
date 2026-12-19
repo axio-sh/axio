@@ -51,6 +51,21 @@ saved keys and session history. Changing the executable name alone leaves
 these locations unchanged. Environment variables and project settings
 can still affect the trial.
 
+## Try Desktop offline
+
+Axio Desktop builds separately from the CLI. Follow the Desktop link in
+the [overview](../../README.md) for platform requirements and launch
+commands. Choose **Try Nocturne** to explore a disposable sample without
+signing in. Change a line, open **Changes** and review the unsaved edit.
+Select text in the editor and choose **Add selection**. Read the draft,
+then undo the insertion. Nothing goes to a provider during these steps.
+
+For an agent turn, check the project and model in the send confirmation.
+**Read only** blocks file changes and shell commands. **Review actions**
+lets you review each proposed change or command separately. Approving a
+command runs it with your account permissions and can return its output
+to the provider. Both modes can send project data and incur charges.
+
 ## Choose a model
 
 With a build from source, you can use your ChatGPT plan or credits.
@@ -134,6 +149,13 @@ the launcher name with your absolute executable path or trial alias.
 Keep any `--model` argument to reuse your selection. To switch models,
 use `/model` before the next prompt. The new model receives the earlier
 conversation and a note about the change with that prompt.
+
+In Desktop, open the same project and choose **Load saved chats**.
+Use **Search saved** to find a question across chats in that folder.
+Within a long chat, open Find and press Return to include replies on
+other pages. Shift-Return goes back. A restored chat keeps its session
+ID. Choose **Copy ID** in the title menu and use `axio --session ID`
+in the same folder to continue in the CLI.
 
 Use `/resume` to choose another or `/branch`
 to revise an earlier prompt. See [local commands](../commands.txt) and
