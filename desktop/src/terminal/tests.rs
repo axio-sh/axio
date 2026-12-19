@@ -12,7 +12,8 @@ fn until(t: &mut Terminal, expected: &str) {
         }
         assert!(
             start.elapsed() < Duration::from_secs(4),
-            "missing {expected:?} on {screen:?}"
+            "missing {expected:?} on {screen:?}, shell exit {:?}",
+            t.exit
         );
         std::thread::sleep(Duration::from_millis(10));
     }

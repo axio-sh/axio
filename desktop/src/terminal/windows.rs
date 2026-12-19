@@ -3,7 +3,7 @@
 use super::{Position, Selection};
 use std::{
     ffi::OsStr,
-    io::{self, Read, Write},
+    io,
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::mpsc::{Receiver, SyncSender, sync_channel},
-    thread,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -65,6 +64,7 @@ fn start(console: HPCON, root: &Path, home: &Path) -> io::Result<(OwnedHandle, O
         ("ComSpec", exe.as_path()),
         ("HOME", home),
         ("PATH", Path::new(&path)),
+        ("PROMPT", Path::new("$P$G")),
         ("SystemRoot", &system),
         ("USERPROFILE", home),
     ] {
@@ -123,7 +123,7 @@ fn start(console: HPCON, root: &Path, home: &Path) -> io::Result<(OwnedHandle, O
         ) != 0
             && CreateProcessW(
                 wide(exe).as_ptr(),
-                wide("cmd.exe /D /Q").as_mut_ptr(),
+                wide("cmd.exe /D").as_mut_ptr(),
                 null(),
                 null(),
                 0,
@@ -153,8 +153,8 @@ fn start(console: HPCON, root: &Path, home: &Path) -> io::Result<(OwnedHandle, O
 
 impl Terminal {
     pub fn launch(root: &Path, home: &Path, rows: u16, cols: u16) -> io::Result<Self> {
-        let (read, mut write) = io::pipe()?;
-        let (mut reader, writer) = io::pipe()?;
+        let (read, write) = io::pipe()?;
+        let (reader, writer) = io::pipe()?;
         let size = coord(rows, cols);
         let mut console = 0;
         // SAFETY: both handles are valid for the creation call. ConPTY retains its own copies.
@@ -173,29 +173,9 @@ impl Terminal {
             )));
         }
         let console = Console(console);
-        drop((read, writer));
-        let (tx, output) = sync_channel(16);
-        thread::Builder::new()
-            .name("terminal-output".into())
-            .spawn(move || {
-                let mut bytes = [0; 8192];
-                while let Ok(n) = reader.read(&mut bytes) {
-                    if n == 0 || tx.send(bytes[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        let (input, rx) = sync_channel::<Vec<u8>>(16);
-        thread::Builder::new()
-            .name("terminal-input".into())
-            .spawn(move || {
-                while let Ok(data) = rx.recv() {
-                    if write.write_all(&data).is_err() {
-                        break;
-                    }
-                }
-            })?;
+        let pipes = super::conpty::connect(reader, write)?;
         let (process, job) = start(console.0, root, home)?;
+        drop((read, writer));
         Ok(Self {
             anchor: None,
             selection: None,
@@ -208,8 +188,8 @@ impl Terminal {
             process,
             job,
             console,
-            input,
-            output,
+            input: pipes.input,
+            output: pipes.output,
         })
     }
     pub fn running(&self) -> bool {

@@ -568,8 +568,9 @@ the bundled `axio` first on PATH. Axio uses `-f` for zsh,
 `--noprofile --norc` for Bash and `/D` to disable AutoRun for cmd.exe.
 The shell skips user startup scripts and inherited API keys. Hiding or
 expanding the pane keeps the shell alive.
-On Windows, type the setup command yourself because the console cannot
-prove that the shell is idle. Stopping a Windows agent terminates the
+On Windows, Axio queues early keystrokes until the first command prompt
+appears. Type the setup command yourself because the console cannot
+prove that the shell is idle later. Stopping a Windows agent terminates the
 specific child process and may leave a partial session.
 
 Drag the terminal’s top edge or press ⌥⌘↑ or ⌥⌘↓ to change its

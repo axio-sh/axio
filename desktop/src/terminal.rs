@@ -11,6 +11,8 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+#[cfg(any(windows, test))]
+mod conpty;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

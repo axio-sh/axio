@@ -855,6 +855,9 @@ permission modes keep working names until the first terminal release.
   [scripted agent tests](../../desktop/src/agent/tests.rs),
   [editor tests](../../desktop/src/project.rs) and
   [PTY tests](../../desktop/src/terminal/tests.rs) cover 1–3.
+  [Windows console startup tests](../../desktop/src/terminal/conpty.rs)
+  check that the terminal answers a split device query before delivering
+  queued input and drops that input if the shell never reaches a prompt.
   The [native undo test](../../desktop/tests/TextViewUndo.m) checks that
   each file and draft keeps its own undo and redo across review and
   chat and file switches, and that only the focused editor changes.
