@@ -110,6 +110,9 @@ fn start(console: HPCON, root: &Path, home: &Path) -> io::Result<(OwnedHandle, O
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
+        // Even with inheritance disabled, Windows can duplicate redirected
+        // host streams into cmd. Explicit null handles let ConPTY supply all three.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = list;
         let mut info = PROCESS_INFORMATION::default();
         let result = UpdateProcThreadAttribute(

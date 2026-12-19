@@ -858,6 +858,8 @@ permission modes keep working names until the first terminal release.
   [Windows console startup tests](../../desktop/src/terminal/conpty.rs)
   check that the terminal answers a split device query before delivering
   queued input and drops that input if the shell never reaches a prompt.
+  On Windows the PTY tests also launch a host with redirected streams
+  and check that shell input, output and errors stay in the project console.
   The [native undo test](../../desktop/tests/TextViewUndo.m) checks that
   each file and draft keeps its own undo and redo across review and
   chat and file switches, and that only the focused editor changes.

@@ -261,6 +261,8 @@ fn console_starts_in_disposable_project_resizes_and_exits() {
     term.resize(24, 90);
     let (rows, cols) = term.parser.screen().size();
     assert_eq!((rows.get(), cols.get()), (24, 90));
+    term.send(b"type src\\clock.rs 1>&2\r").unwrap();
+    until(&mut term, "before");
     term.send(b"exit 7\r").unwrap();
     let limit = Instant::now() + Duration::from_secs(4);
     while term.running() && Instant::now() < limit {
@@ -268,4 +270,36 @@ fn console_starts_in_disposable_project_resizes_and_exits() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(term.exit, Some(7));
+}
+
+#[cfg(windows)]
+#[test]
+fn console_is_independent_of_redirected_host_streams() {
+    use std::process::{Command, Stdio};
+
+    // Reproduce a host with EOF on stdin and separate output pipes even
+    // when the developer runs the test from an interactive console.
+    let test = "terminal::tests::console_starts_in_disposable_project_resizes_and_exits";
+    let host = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--format=pretty"])
+        .stdin(Stdio::piped())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&host.stdout);
+    assert!(stdout.contains(test), "Console test did not run");
+    for stream in [&host.stdout, &host.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(
+            !text.contains("axio-window-"),
+            "Shell prompt escaped to host"
+        );
+        assert!(
+            !text.contains("read me") && !text.contains("before"),
+            "File contents escaped to host"
+        );
+    }
+    assert!(
+        host.status.success(),
+        "Console test failed under redirection"
+    );
 }
